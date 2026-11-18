@@ -1,11 +1,16 @@
 __pycache__/
+*.pyc
+.pytest_cache/
 .cloud/
 .python_env/
 _python_extract_temp/
 .runtime/
+output/
 requirements_processed.txt
 *.tar.gz
 *.ckpt
+*.part
+*.import_part
 *.wav
 *.flac
 promo_page/0

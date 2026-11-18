@@ -1,0 +1,681 @@
+"""模型与下载中心页面：国内镜像 / 海外官方 / 智能双线断点下载与 123 网盘本地导入。"""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from PySide6.QtCore import QEasingCurve, QObject, QRectF, QThread, QUrl, QVariantAnimation, Qt, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QDragEnterEvent, QDragLeaveEvent, QDropEvent, QGuiApplication, QPainter, QPaintEvent, QPen
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core.downloader import (
+    DownloadCancelledError,
+    DownloadProgress,
+    ROUTE_AUTO,
+    ROUTE_CN_MIRROR,
+    ROUTE_GLOBAL,
+    download_model,
+    import_local_model_file,
+)
+from core.model_catalog import (
+    MODEL_ORDER,
+    MODEL_SPECS,
+    NETDISK_URL,
+    ModelSpec,
+    get_all_model_statuses,
+)
+from ui.widgets import (
+    SlidingSegmentedControl,
+    SmoothProgressBar,
+    _accept_url_drag_event,
+    _extract_dropped_local_paths,
+    _lerp_color,
+    repolish,
+)
+
+
+def _format_eta(seconds: Optional[float]) -> str:
+    """将剩余秒数格式化为简洁中文时间文本。"""
+    if seconds is None or seconds < 0:
+        return "计算中"
+    sec = int(round(seconds))
+    if sec < 60:
+        return f"剩余 {sec}s"
+    mins, rem = divmod(sec, 60)
+    return f"剩余 {mins}m{rem:02d}s"
+
+
+class _DownloadWorker(QObject):
+    """在后台线程顺序执行一个或多个模型的断点下载任务。"""
+
+    progress_changed = Signal(object)  # DownloadProgress
+    model_finished = Signal(str, bool, str)  # (model_id, success, message)
+    batch_finished = Signal(bool, str)  # (all_ok, summary)
+    log_message = Signal(str)
+
+    def __init__(
+        self,
+        model_ids: List[str],
+        models_dir: Path,
+        route_mode: str,
+        cancel_event: threading.Event,
+    ) -> None:
+        super().__init__()
+        self.model_ids = model_ids
+        self.models_dir = models_dir
+        self.route_mode = route_mode
+        self.cancel_event = cancel_event
+
+    def run(self) -> None:
+        all_ok = True
+        cancelled = False
+        error_notes: List[str] = []
+
+        for mid in self.model_ids:
+            if self.cancel_event.is_set():
+                cancelled = True
+                all_ok = False
+                break
+
+            try:
+                download_model(
+                    model_id=mid,
+                    models_dir=self.models_dir,
+                    route_mode=self.route_mode,
+                    progress_cb=lambda prog: self.progress_changed.emit(prog),
+                    log_cb=lambda msg: self.log_message.emit(msg),
+                    cancel_event=self.cancel_event,
+                )
+                self.model_finished.emit(mid, True, "下载并校验完成")
+            except DownloadCancelledError as exc:
+                cancelled = True
+                all_ok = False
+                self.model_finished.emit(mid, False, str(exc))
+                break
+            except Exception as exc:
+                all_ok = False
+                msg = str(exc)
+                error_notes.append(f"{MODEL_SPECS[mid].short_name}: {msg}")
+                self.model_finished.emit(mid, False, msg)
+
+        if cancelled:
+            self.batch_finished.emit(False, "下载已暂停（断点进度已保存，可随时继续）")
+        elif all_ok:
+            self.batch_finished.emit(True, "所选模型已全部下载并校验就绪")
+        else:
+            self.batch_finished.emit(False, "\n\n".join(error_notes) or "部分模型下载失败")
+
+
+class NetdiskDropBanner(QFrame):
+    """支持直接拖入网盘 .ckpt 文件的快捷导入区（纯自绘发光虚线边框，免 repolish 冲突）。"""
+
+    files_dropped = Signal(list)
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setAcceptDrops(True)
+        self._drag_t = 0.0
+        self._drag_anim = QVariantAnimation(self)
+        self._drag_anim.setDuration(140)
+        self._drag_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._drag_anim.valueChanged.connect(self._on_anim)
+
+    def _on_anim(self, val: float) -> None:
+        self._drag_t = float(val)
+        self.update()
+
+    def _set_active(self, active: bool) -> None:
+        self._drag_anim.stop()
+        self._drag_anim.setStartValue(self._drag_t)
+        self._drag_anim.setEndValue(1.0 if active else 0.0)
+        self._drag_anim.start()
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if _accept_url_drag_event(event):
+            self._set_active(True)
+            return
+        super().dragEnterEvent(event)
+
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        if _accept_url_drag_event(event):
+            return
+        super().dragMoveEvent(event)
+
+    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # noqa: N802
+        self._set_active(False)
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        self._set_active(False)
+        if _accept_url_drag_event(event):
+            paths = _extract_dropped_local_paths(event)
+            if paths:
+                self.files_dropped.emit(paths)
+            return
+        super().dropEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        bg = _lerp_color(QColor("#221E18"), QColor("#302619"), self._drag_t)
+        border = _lerp_color(QColor("#785525"), QColor("#F2A53B"), self._drag_t)
+
+        pen = QPen(border, 1.3 if self._drag_t > 0.3 else 1.1, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.setBrush(bg)
+        painter.drawRoundedRect(QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5), 10.0, 10.0)
+
+
+class ModelCardWidget(QFrame):
+    """单个开源音频分离模型的状态展示、断点下载与网盘导入卡片。"""
+
+    download_clicked = Signal(str)
+    cancel_clicked = Signal(str)
+    import_clicked = Signal(str)
+
+    def __init__(self, spec: ModelSpec, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.spec = spec
+        self.setObjectName("ModelCard")
+        self._is_downloading = False
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 13, 16, 13)
+        layout.setSpacing(8)
+
+        # 第一行：标题 + 用途标签 + 就绪状态
+        top = QHBoxLayout()
+        top.setSpacing(8)
+
+        title = QLabel(spec.display_name)
+        title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F4F4F6;")
+        top.addWidget(title)
+
+        metric = QLabel(spec.metrics_badge)
+        metric.setObjectName("BadgeInfo")
+        top.addWidget(metric)
+
+        top.addStretch()
+
+        self.status_pill = QLabel("检测中...")
+        self.status_pill.setObjectName("BadgeMuted")
+        top.addWidget(self.status_pill)
+        layout.addLayout(top)
+
+        # 第二行：文件名、体积与功能说明
+        meta = QLabel(
+            f"权重文件：{spec.filename}（{spec.size_mb_text}）  ·  "
+            f"配置文件：{spec.yaml_filename}  ·  开源仓库：{spec.upstream_repo}"
+        )
+        meta.setObjectName("MutedHint")
+        meta.setWordWrap(True)
+        layout.addWidget(meta)
+
+        role = QLabel(spec.role_summary)
+        role.setStyleSheet("font-size: 12px; color: #D4D4D8;")
+        role.setWordWrap(True)
+        layout.addWidget(role)
+
+        # 第三行：下载进度区
+        self.progress_wrap = QWidget()
+        p_layout = QVBoxLayout(self.progress_wrap)
+        p_layout.setContentsMargins(0, 2, 0, 0)
+        p_layout.setSpacing(4)
+
+        self.progress_bar = SmoothProgressBar()
+        self.progress_text = QLabel("")
+        self.progress_text.setObjectName("MutedHint")
+
+        p_layout.addWidget(self.progress_bar)
+        p_layout.addWidget(self.progress_text)
+        self.progress_wrap.setVisible(False)
+        layout.addWidget(self.progress_wrap)
+
+        # 第四行：操作按钮
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
+
+        self.action_btn = QPushButton("下载模型")
+        self.action_btn.setObjectName("PrimaryCTA")
+        self.action_btn.clicked.connect(self._on_action_clicked)
+        btn_row.addWidget(self.action_btn)
+
+        self.import_btn = QPushButton("从本地 / 网盘导入 .ckpt")
+        self.import_btn.setObjectName("SecondaryButton")
+        self.import_btn.clicked.connect(lambda: self.import_clicked.emit(self.spec.model_id))
+        btn_row.addWidget(self.import_btn)
+
+        btn_row.addStretch()
+        layout.addLayout(btn_row)
+
+    def _on_action_clicked(self) -> None:
+        if self._is_downloading:
+            self.cancel_clicked.emit(self.spec.model_id)
+        else:
+            self.download_clicked.emit(self.spec.model_id)
+
+    def refresh_status(
+        self,
+        *,
+        is_ready: bool,
+        reason: str,
+        part_bytes: int,
+        active_model_id: Optional[str],
+        any_downloading: bool,
+    ) -> None:
+        """同步本地权重状态、断点缓存提示与下载按钮可用性。"""
+        self._is_downloading = active_model_id == self.spec.model_id
+
+        if self._is_downloading:
+            self.status_pill.setText("下载中")
+            self.status_pill.setObjectName("BadgeInfo")
+            self.progress_wrap.setVisible(True)
+            self.action_btn.setText("暂停 / 取消下载")
+            self.action_btn.setObjectName("DangerButton")
+            self.action_btn.setEnabled(True)
+            self.import_btn.setEnabled(False)
+        elif is_ready:
+            self.status_pill.setText("已就绪")
+            self.status_pill.setObjectName("BadgeReady")
+            self.progress_wrap.setVisible(False)
+            self.progress_bar.setAnimatedPercent(100, immediate=True)
+            self.action_btn.setText("模型已就绪")
+            self.action_btn.setObjectName("SecondaryButton")
+            self.action_btn.setEnabled(False)
+            self.import_btn.setEnabled(not any_downloading)
+        else:
+            self.progress_wrap.setVisible(False)
+            if part_bytes > 0:
+                mb = part_bytes / (1024 * 1024)
+                self.status_pill.setText(f"已缓存 {mb:.1f} MB")
+                self.status_pill.setObjectName("BadgeInfo")
+                self.action_btn.setText(f"继续断点下载 ({self.spec.size_mb_text})")
+            else:
+                self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未下载")
+                self.status_pill.setObjectName("BadgeMissing")
+                self.action_btn.setText(f"下载模型 ({self.spec.size_mb_text})")
+
+            self.action_btn.setObjectName("PrimaryCTA")
+            self.action_btn.setEnabled(not any_downloading)
+            self.import_btn.setEnabled(not any_downloading)
+
+        repolish(self.status_pill)
+        repolish(self.action_btn)
+
+    def apply_progress(self, prog: DownloadProgress) -> None:
+        """更新卡片内实时下载进度与速率提示。"""
+        self.progress_wrap.setVisible(True)
+        total = max(prog.total_bytes, 1)
+        pct = min((prog.downloaded_bytes / total) * 100.0, 100.0)
+        self.progress_bar.setAnimatedPercent(pct)
+        dl_mb = prog.downloaded_bytes / (1024 * 1024)
+        total_mb = total / (1024 * 1024)
+        speed_mb = prog.speed_bps / (1024 * 1024)
+        self.progress_text.setText(
+            f"{prog.route_label} · {prog.stage_text}  |  "
+            f"{dl_mb:.1f} / {total_mb:.1f} MB ({pct:.1f}%)  |  "
+            f"{speed_mb:.2f} MB/s  |  {_format_eta(prog.eta_seconds)}"
+        )
+
+
+class ModelManagerPage(QWidget):
+    """模型与下载中心主页面。"""
+
+    models_changed = Signal()
+    mode_unlocked_requested = Signal(str)
+    log_message = Signal(str)
+    activity_changed = Signal(bool)
+
+    def __init__(self, models_dir: Path, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.models_dir = models_dir
+        self._route_mode = ROUTE_AUTO
+        self._active_model_id: Optional[str] = None
+        self._is_busy = False
+        self._pending_unlock_mode: Optional[str] = None
+        self._thread: Optional[QThread] = None
+        self._worker: Optional[_DownloadWorker] = None
+        self._cancel_event = threading.Event()
+        self._cards: Dict[str, ModelCardWidget] = {}
+
+        self._build_ui()
+        self.refresh_all_statuses()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(16, 12, 16, 14)
+        outer.setSpacing(12)
+
+        # 顶部控制栏：带平滑滑动块的网络线路切换 + 批量下载 + 打开目录
+        route_card = QFrame()
+        route_card.setObjectName("SectionCard")
+        rc_layout = QHBoxLayout(route_card)
+        rc_layout.setContentsMargins(14, 10, 14, 10)
+        rc_layout.setSpacing(10)
+
+        route_title = QLabel("下载网络线路：")
+        route_title.setObjectName("SectionTitle")
+        rc_layout.addWidget(route_title)
+
+        self.route_selector = SlidingSegmentedControl(
+            [
+                (ROUTE_AUTO, "智能双线（自动测速）"),
+                (ROUTE_CN_MIRROR, "国内镜像（hf-mirror）"),
+                (ROUTE_GLOBAL, "海外官方（HuggingFace）"),
+            ],
+            initial_value=ROUTE_AUTO,
+            compact=True,
+        )
+        self.route_selector.selection_changed.connect(self._set_route_mode)
+        rc_layout.addWidget(self.route_selector)
+
+        rc_layout.addStretch()
+
+        self.btn_download_missing = QPushButton("一键下载全部缺失模型")
+        self.btn_download_missing.setObjectName("PrimaryCTA")
+        self.btn_download_missing.clicked.connect(self.download_all_missing)
+        rc_layout.addWidget(self.btn_download_missing)
+
+        btn_open_dir = QPushButton("打开 models 目录")
+        btn_open_dir.setObjectName("SecondaryButton")
+        btn_open_dir.clicked.connect(self._open_models_dir)
+        rc_layout.addWidget(btn_open_dir)
+
+        outer.addWidget(route_card)
+
+        # 123 网盘分流 + 拖放导入快捷区
+        netdisk_card = NetdiskDropBanner()
+        netdisk_card.files_dropped.connect(self._import_dropped_files)
+        nd_layout = QHBoxLayout(netdisk_card)
+        nd_layout.setContentsMargins(14, 11, 14, 11)
+        nd_layout.setSpacing(12)
+
+        nd_text_col = QVBoxLayout()
+        nd_text_col.setSpacing(3)
+        nd_title = QLabel("国内用户备用 · 123 网盘下载与本地权重导入")
+        nd_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #F5B85B;")
+        nd_desc = QLabel(
+            f"网盘地址：{NETDISK_URL}  ·  "
+            "从网盘下载 .ckpt 后，把文件直接拖到此区域，或点击右侧“导入 .ckpt”自动校验归位。"
+        )
+        nd_desc.setObjectName("MutedHint")
+        nd_desc.setWordWrap(True)
+        nd_text_col.addWidget(nd_title)
+        nd_text_col.addWidget(nd_desc)
+        nd_layout.addLayout(nd_text_col, stretch=1)
+
+        btn_copy_nd = QPushButton("复制网盘链接")
+        btn_copy_nd.setObjectName("SecondaryButton")
+        btn_copy_nd.clicked.connect(self._copy_netdisk_link)
+        nd_layout.addWidget(btn_copy_nd)
+
+        btn_open_nd = QPushButton("打开网盘")
+        btn_open_nd.setObjectName("SecondaryButton")
+        btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
+        nd_layout.addWidget(btn_open_nd)
+
+        btn_pick_ckpt = QPushButton("导入 .ckpt 文件")
+        btn_pick_ckpt.setObjectName("SecondaryButton")
+        btn_pick_ckpt.clicked.connect(lambda: self._browse_and_import(target_model_id=None))
+        nd_layout.addWidget(btn_pick_ckpt)
+
+        outer.addWidget(netdisk_card)
+
+        # 3 张模型卡片滚动区
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.viewport().setAutoFillBackground(False)
+        scroll_inner = QWidget()
+        scroll_inner.setObjectName("ScrollContent")
+        cards_layout = QVBoxLayout(scroll_inner)
+        cards_layout.setContentsMargins(0, 0, 4, 0)
+        cards_layout.setSpacing(10)
+
+        for mid in MODEL_ORDER:
+            card = ModelCardWidget(MODEL_SPECS[mid])
+            card.download_clicked.connect(self._on_download_single)
+            card.cancel_clicked.connect(lambda _mid: self.cancel_download())
+            card.import_clicked.connect(lambda m_id: self._browse_and_import(target_model_id=m_id))
+            self._cards[mid] = card
+            cards_layout.addWidget(card)
+
+        cards_layout.addStretch()
+        scroll.setWidget(scroll_inner)
+        outer.addWidget(scroll, stretch=1)
+
+    def _set_route_mode(self, route_mode: object) -> None:
+        self._route_mode = str(route_mode)
+
+    def _open_models_dir(self) -> None:
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.models_dir)))
+
+    def _copy_netdisk_link(self) -> None:
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(NETDISK_URL)
+        QMessageBox.information(self, "已复制", f"123 网盘地址已复制到剪贴板：\n{NETDISK_URL}")
+
+    def is_downloading(self) -> bool:
+        """返回后台是否正在下载模型。"""
+        return self._is_busy
+
+    def refresh_all_statuses(self) -> None:
+        """重新扫描本地 models 目录并刷新全部卡片和批量下载按钮状态。"""
+        statuses = get_all_model_statuses(self.models_dir)
+        busy = self.is_downloading()
+        missing_specs: List[ModelSpec] = []
+
+        for mid in MODEL_ORDER:
+            st = statuses[mid]
+            part_path = self.models_dir / f"{st.spec.filename}.part"
+            part_bytes = part_path.stat().st_size if part_path.is_file() else 0
+            if not st.is_ready:
+                missing_specs.append(st.spec)
+            self._cards[mid].refresh_status(
+                is_ready=st.is_ready,
+                reason=st.reason,
+                part_bytes=part_bytes,
+                active_model_id=self._active_model_id,
+                any_downloading=busy,
+            )
+
+        if busy:
+            self.btn_download_missing.setText("正在下载队列中...")
+            self.btn_download_missing.setEnabled(False)
+        elif not missing_specs:
+            self.btn_download_missing.setText("全部 3 个模型已就绪")
+            self.btn_download_missing.setEnabled(False)
+        else:
+            total_mb = sum(m.size_bytes for m in missing_specs) / (1024 * 1024)
+            self.btn_download_missing.setText(
+                f"一键下载缺失模型（{len(missing_specs)} 个 · {total_mb:.1f} MB）"
+            )
+            self.btn_download_missing.setEnabled(True)
+
+    def _on_download_single(self, model_id: str) -> None:
+        self.start_download_queue([model_id], unlock_mode_id=None)
+
+    def download_all_missing(self) -> None:
+        """下载当前所有未就绪的模型。"""
+        statuses = get_all_model_statuses(self.models_dir)
+        missing_ids = [mid for mid in MODEL_ORDER if not statuses[mid].is_ready]
+        if missing_ids:
+            self.start_download_queue(missing_ids, unlock_mode_id=None)
+
+    def start_download_queue(
+        self,
+        model_ids: List[str],
+        unlock_mode_id: Optional[str] = None,
+    ) -> None:
+        """启动后台线程按顺序断点下载指定模型列表。"""
+        if self.is_downloading():
+            QMessageBox.information(self, "下载进行中", "当前已有模型下载任务正在运行，请等待完成或先暂停。")
+            return
+
+        statuses = get_all_model_statuses(self.models_dir)
+        pending = [mid for mid in model_ids if not statuses[mid].is_ready]
+        if not pending:
+            self.refresh_all_statuses()
+            if unlock_mode_id:
+                self.mode_unlocked_requested.emit(unlock_mode_id)
+            return
+
+        self._pending_unlock_mode = unlock_mode_id
+        self._cancel_event.clear()
+        self._active_model_id = pending[0]
+        self._is_busy = True
+        self.activity_changed.emit(True)
+
+        self._thread = QThread(self)
+        self._worker = _DownloadWorker(
+            model_ids=pending,
+            models_dir=self.models_dir,
+            route_mode=self._route_mode,
+            cancel_event=self._cancel_event,
+        )
+        self._worker.moveToThread(self._thread)
+
+        self._thread.started.connect(self._worker.run)
+        self._worker.progress_changed.connect(self._on_progress_changed)
+        self._worker.model_finished.connect(self._on_single_model_finished)
+        self._worker.batch_finished.connect(self._on_batch_finished)
+        self._worker.log_message.connect(self.log_message.emit)
+        self._worker.batch_finished.connect(self._thread.quit)
+        self._thread.finished.connect(self._cleanup_thread)
+
+        self.refresh_all_statuses()
+        self._thread.start()
+
+    def _on_progress_changed(self, prog: DownloadProgress) -> None:
+        if self._active_model_id != prog.model_id:
+            self._active_model_id = prog.model_id
+            self.refresh_all_statuses()
+        card = self._cards.get(prog.model_id)
+        if card is not None:
+            card.apply_progress(prog)
+
+    def _on_single_model_finished(self, model_id: str, success: bool, message: str) -> None:
+        self.log_message.emit(
+            f"[模型中心] {MODEL_SPECS[model_id].short_name}: {'完成' if success else message}"
+        )
+        self.refresh_all_statuses()
+        self.models_changed.emit()
+
+    def _on_batch_finished(self, all_ok: bool, summary: str) -> None:
+        self._active_model_id = None
+        self._is_busy = False
+        self.activity_changed.emit(False)
+        unlock_mode = self._pending_unlock_mode
+        self._pending_unlock_mode = None
+
+        self.refresh_all_statuses()
+        self.models_changed.emit()
+
+        if all_ok:
+            if unlock_mode:
+                self.mode_unlocked_requested.emit(unlock_mode)
+            else:
+                QMessageBox.information(self, "下载完成", summary)
+        else:
+            if "暂停" in summary or "取消" in summary:
+                QMessageBox.information(self, "已暂停下载", summary)
+            else:
+                QMessageBox.warning(
+                    self,
+                    "模型下载未完全成功",
+                    f"{summary}\n\n提示：国内用户可尝试切换“国内镜像”或通过页面上方的 123 网盘下载并拖入导入；"
+                    "海外/全局代理用户可切换“海外官方”。",
+                )
+
+    def _cleanup_thread(self) -> None:
+        self._is_busy = False
+        if self._worker is not None:
+            self._worker.deleteLater()
+            self._worker = None
+        if self._thread is not None:
+            self._thread.deleteLater()
+            self._thread = None
+        self._active_model_id = None
+        self.refresh_all_statuses()
+
+    def cancel_download(self) -> None:
+        """优雅取消当前下载任务并保留断点缓存。"""
+        if self.is_downloading():
+            self._cancel_event.set()
+            self.log_message.emit("[模型中心] 正在暂停下载并保存 .part 断点缓存...")
+
+    def _browse_and_import(self, target_model_id: Optional[str]) -> None:
+        title = (
+            f"选择 {MODEL_SPECS[target_model_id].filename} 文件"
+            if target_model_id
+            else "选择从网盘下载的 .ckpt 模型文件"
+        )
+        files, _ = QFileDialog.getOpenFileNames(
+            self,
+            title,
+            str(self.models_dir),
+            "模型权重文件 (*.ckpt);;所有文件 (*.*)",
+        )
+        if not files:
+            return
+        self._import_paths([Path(f) for f in files], target_model_id=target_model_id)
+
+    def _import_dropped_files(self, paths: List[Path]) -> None:
+        self._import_paths(paths, target_model_id=None)
+
+    def _import_paths(self, paths: List[Path], target_model_id: Optional[str]) -> None:
+        if self.is_downloading():
+            QMessageBox.warning(self, "正在下载", "请先等待或暂停当前下载后再导入模型文件。")
+            return
+
+        imported_names: List[str] = []
+        errors: List[str] = []
+
+        for path in paths:
+            try:
+                spec, _ = import_local_model_file(
+                    path,
+                    self.models_dir,
+                    target_model_id=target_model_id if len(paths) == 1 else None,
+                )
+                imported_names.append(spec.filename)
+                self.log_message.emit(f"[模型导入] 已校验并导入：{spec.filename}")
+            except Exception as exc:
+                errors.append(f"{path.name}: {exc}")
+
+        self.refresh_all_statuses()
+        self.models_changed.emit()
+
+        if imported_names and not errors:
+            QMessageBox.information(
+                self,
+                "导入成功",
+                "已通过完整性校验并启用以下模型：\n• " + "\n• ".join(imported_names),
+            )
+        elif errors:
+            detail = "\n\n".join(errors)
+            prefix = f"成功导入：{', '.join(imported_names)}\n\n" if imported_names else ""
+            QMessageBox.warning(self, "部分文件未能导入", f"{prefix}{detail}")
+
+    def shutdown(self) -> None:
+        """关闭窗口前清理后台下载线程。"""
+        if self._thread is not None and self._thread.isRunning():
+            self._cancel_event.set()
+            self._thread.quit()
+            self._thread.wait(3000)

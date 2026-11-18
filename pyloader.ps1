@@ -34,11 +34,17 @@ $PythonExe     = Join-Path $EnvDir "python.exe"
 $InitScript    = Join-Path $BasePath "init_env.py"
 $ReqFile       = Join-Path $BasePath "requirements.txt"
 $TarExtractorSource = Join-Path $BasePath "tar_extractor.cs"
-$PipMirror     = "https://mirrors.aliyun.com/pypi/simple/"
+# PyPI 镜像回退链：优先清华，其次阿里云，最后官方 PyPI（兼容国内与海外/全局代理）
+$PipMirrors = @(
+    "https://pypi.tuna.tsinghua.edu.cn/simple",
+    "https://mirrors.aliyun.com/pypi/simple/",
+    "https://pypi.org/simple"
+)
 
 # ===== Python 下载配置 =====
-# 南京大学镜像同步 python-build-standalone 最新发行版，保持 Python 3.11 大版本不变。
-$MirrorLatestUrl   = "https://mirrors.nju.edu.cn/github-release/astral-sh/python-build-standalone/LatestRelease/"
+# 优先南京大学镜像同步的 python-build-standalone，失败时自动回退至 GitHub 官方发行版（保持 Python 3.11）。
+$MirrorLatestUrl    = "https://mirrors.nju.edu.cn/github-release/astral-sh/python-build-standalone/LatestRelease/"
+$GithubApiLatestUrl = "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
 $ArchiveName       = $null
 $ArchiveLocal      = $null
 $ResolvedPythonVersion = $null
@@ -110,50 +116,71 @@ function Resolve-PythonArchive {
         }
     }
 
+    $resolvedFromGithub = $false
     if (-not $candidates) {
-        Write-Host "[scan] Querying latest standalone Python mirror..." -ForegroundColor Yellow
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Write-Host "[scan] Querying NJU standalone Python mirror..." -ForegroundColor Yellow
 
         try {
-            $resp = Invoke-WebRequest -Uri $MirrorLatestUrl -UseBasicParsing
-        }
-        catch {
-            Exit-WithError (
-                "无法连接到 Python 下载站点。`n`n" +
-                "这通常是网络、代理/VPN 或安全软件暂时中断了连接，不代表 Python 已损坏。`n`n" +
-                "请按顺序尝试：`n" +
-                "1. 关闭代理、VPN 和下载加速器，然后重新双击'一键启动GUI.bat'。`n" +
-                "2. 检查安全软件是否拦截本程序访问网络；如果文件来源可信，请选择允许。`n" +
-                "3. 换用手机热点等其他网络重试。`n`n" +
-                "下载站点：$MirrorLatestUrl`n" +
-                "技术信息：$($_.Exception.Message)"
-            )
-        }
+            $resp = Invoke-WebRequest -Uri $MirrorLatestUrl -UseBasicParsing -TimeoutSec 15
+            foreach ($link in $resp.Links) {
+                $href = [System.Net.WebUtility]::HtmlDecode([string]$link.href).Trim()
+                if ([string]::IsNullOrWhiteSpace($href)) {
+                    continue
+                }
 
-        foreach ($link in $resp.Links) {
-            $href = [System.Net.WebUtility]::HtmlDecode([string]$link.href).Trim()
-            if ([string]::IsNullOrWhiteSpace($href)) {
-                continue
-            }
-
-            # 不同镜像站可能返回完整路径，也可能只返回文件名；统一按文件名匹配。
-            $filename = ($href -split '/')[-1]
-            $filename = [System.Uri]::UnescapeDataString($filename)
-            if ($filename -match $pattern) {
-                $candidates += [pscustomobject]@{
-                    Href       = $href
-                    Version    = $matches[1]
-                    ReleaseTag = $matches[2]
-                    Filename   = $filename
-                    SourcePath = $null
+                # 不同镜像站可能返回完整路径，也可能只返回文件名；统一按文件名匹配。
+                $filename = ($href -split '/')[-1]
+                $filename = [System.Uri]::UnescapeDataString($filename)
+                if ($filename -match $pattern) {
+                    $candidates += [pscustomobject]@{
+                        Href       = $href
+                        Version    = $matches[1]
+                        ReleaseTag = $matches[2]
+                        Filename   = $filename
+                        SourcePath = $null
+                    }
                 }
             }
+        }
+        catch {
+            Write-Host "[scan] NJU mirror unavailable ($($_.Exception.Message)); trying GitHub official releases..." -ForegroundColor Yellow
+        }
+    }
+
+    if (-not $candidates) {
+        Write-Host "[scan] Querying GitHub official standalone Python releases..." -ForegroundColor Yellow
+        try {
+            $headers = @{ "User-Agent" = "roformer-gui-pyloader" }
+            $ghResp = Invoke-RestMethod -Uri $GithubApiLatestUrl -Headers $headers -TimeoutSec 15
+            foreach ($asset in $ghResp.assets) {
+                $filename = [string]$asset.name
+                if ($filename -match $pattern) {
+                    $candidates += [pscustomobject]@{
+                        Href       = [string]$asset.browser_download_url
+                        Version    = $matches[1]
+                        ReleaseTag = $matches[2]
+                        Filename   = $filename
+                        SourcePath = $null
+                    }
+                }
+            }
+            if ($candidates) {
+                $resolvedFromGithub = $true
+            }
+        }
+        catch {
+            Write-Host "[scan] GitHub official releases query failed ($($_.Exception.Message))." -ForegroundColor Yellow
         }
     }
 
     if (-not $candidates) {
         Exit-WithError (
-            "下载站点暂时没有找到适用于 Windows 64 位的 Python $PythonMajorMinor.x 便携包。`n`n" +
-            "这通常是镜像同步延迟或镜像暂时异常，不是你的项目文件损坏。请稍后重新启动；如果持续出现，请按'必看说明.txt'中的离线方法准备 Python 压缩包。"
+            "无法从国内镜像或 GitHub 官方源获取 Python $PythonMajorMinor.x 便携包信息。`n`n" +
+            "这通常是网络连接中断、代理配置异常或安全软件拦截，不代表项目文件损坏。`n" +
+            "请尝试切换网络/代理状态后重新运行；或按'必看说明.txt'手动准备压缩包。`n`n" +
+            "国内镜像：$MirrorLatestUrl`n" +
+            "官方地址：$GithubApiLatestUrl"
         )
     }
 
@@ -172,21 +199,29 @@ function Resolve-PythonArchive {
     $script:ResolvedReleaseTag = $best.ReleaseTag
     $script:ArchiveName = "cpython-$ResolvedPythonVersion+$ResolvedReleaseTag-x86_64-pc-windows-msvc-install_only.tar.gz"
     $script:ArchiveLocal = Join-Path $RuntimeRoot $ArchiveName
-    $archiveUri = $null
-    if ($best.Href) {
-        $archiveUri = [System.Uri]::new([System.Uri]$MirrorLatestUrl, $best.Href)
+
+    $mirrorUrl = ([System.Uri]::new([System.Uri]$MirrorLatestUrl, $ArchiveName)).AbsoluteUri
+    if (-not $resolvedFromGithub -and $best.Href) {
+        $mirrorUrl = ([System.Uri]::new([System.Uri]$MirrorLatestUrl, $best.Href)).AbsoluteUri
     }
+    $githubUrl = "https://github.com/astral-sh/python-build-standalone/releases/download/$ResolvedReleaseTag/$ArchiveName"
+    if ($resolvedFromGithub -and $best.Href) {
+        $githubUrl = $best.Href
+    }
+
+    $downloadUrls = if ($resolvedFromGithub) { @($githubUrl, $mirrorUrl) } else { @($mirrorUrl, $githubUrl) }
 
     if ($best.SourcePath) {
         Write-Host "[scan] Found bundled standalone Python archive: $($best.Filename)" -ForegroundColor Green
     }
 
     return [pscustomobject]@{
-        Version     = $ResolvedPythonVersion
-        ReleaseTag  = $ResolvedReleaseTag
-        ArchiveName = $ArchiveName
-        SourcePath  = $best.SourcePath
-        MirrorUrl   = if ($archiveUri) { $archiveUri.AbsoluteUri } else { $null }
+        Version      = $ResolvedPythonVersion
+        ReleaseTag   = $ResolvedReleaseTag
+        ArchiveName  = $ArchiveName
+        SourcePath   = $best.SourcePath
+        MirrorUrl    = $downloadUrls[0]
+        DownloadUrls = $downloadUrls
     }
 }
 
@@ -215,34 +250,46 @@ function Download-ResolvedArchive {
         }
     }
 
-    Write-Host "[1/4] Downloading Python $($ResolvedInfo.Version) standalone (~40MB)..." -ForegroundColor Yellow
-    Write-Host "      Source: $($ResolvedInfo.MirrorUrl)" -ForegroundColor DarkGray
-
-    try {
-        $mirrorHost = ([uri]$ResolvedInfo.MirrorUrl).Host
-        $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
-        # 中科大镜像需要线路选择 Cookie；其他镜像不发送该站点专用 Cookie。
-        if ($mirrorHost -eq "mirrors.ustc.edu.cn") {
-            $session.Cookies.Add((New-Object System.Net.Cookie("addr", "122.195.16.144", "/", $mirrorHost)))
-        }
-
-        Invoke-WebRequest -Uri $ResolvedInfo.MirrorUrl -WebSession $session -OutFile $ArchiveLocal -UseBasicParsing
-        if ((Get-Item $ArchiveLocal).Length -lt 1MB) {
-            throw "Downloaded file too small, likely an error page"
-        }
-        Write-Host "      Download complete." -ForegroundColor Green
+    $urls = @()
+    if ($ResolvedInfo.DownloadUrls) {
+        $urls = @($ResolvedInfo.DownloadUrls)
     }
-    catch {
-        if (Test-Path $ArchiveLocal) { Remove-Item $ArchiveLocal -Force }
-        Exit-WithError (
-            "Python 运行时下载失败，压缩包没有完整保存。`n`n" +
-            "常见原因是网络不稳定、代理/VPN 或安全软件中断了大文件下载。请关闭代理/VPN/下载加速器，换网络后重新启动。`n" +
-            "如果多次失败，请按'必看说明.txt'中的离线方法手动准备此文件：`n" +
-            "  文件名：$ArchiveName`n" +
-            "  下载地址：$($ResolvedInfo.MirrorUrl)`n`n" +
-            "技术信息：$($_.Exception.Message)"
-        )
+    elseif ($ResolvedInfo.MirrorUrl) {
+        $urls = @($ResolvedInfo.MirrorUrl)
     }
+
+    $lastError = $null
+    foreach ($url in $urls) {
+        Write-Host "[1/4] Downloading Python $($ResolvedInfo.Version) standalone (~40MB)..." -ForegroundColor Yellow
+        Write-Host "      Source: $url" -ForegroundColor DarkGray
+        try {
+            $urlHost = ([uri]$url).Host
+            $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
+            if ($urlHost -eq "mirrors.ustc.edu.cn") {
+                $session.Cookies.Add((New-Object System.Net.Cookie("addr", "122.195.16.144", "/", $urlHost)))
+            }
+
+            Invoke-WebRequest -Uri $url -WebSession $session -OutFile $ArchiveLocal -UseBasicParsing
+            if ((Get-Item $ArchiveLocal).Length -lt 1MB) {
+                throw "Downloaded file too small, likely an error page"
+            }
+            Write-Host "      Download complete." -ForegroundColor Green
+            return
+        }
+        catch {
+            $lastError = $_.Exception.Message
+            if (Test-Path $ArchiveLocal) { Remove-Item $ArchiveLocal -Force }
+            Write-Host "      Source failed ($lastError), trying next fallback..." -ForegroundColor Yellow
+        }
+    }
+
+    Exit-WithError (
+        "Python 运行时下载失败，国内镜像与官方源均未能完整保存压缩包。`n`n" +
+        "请切换代理/网络后重试，或按'必看说明.txt'中的离线方法手动准备此文件：`n" +
+        "  文件名：$ArchiveName`n" +
+        "  候选地址：$($urls -join ' | ')`n`n" +
+        "技术信息：$lastError"
+    )
 }
 
 # ===== 内置 TAR 解压器 =====
@@ -435,12 +482,22 @@ else {
 # This is the universal pip install step, works for ANY Python project.
 if (Test-Path $ReqFile) {
     Write-Host "[4/4] Installing requirements.txt ..." -ForegroundColor Yellow
-    $p = Start-Process -FilePath $PythonExe -ArgumentList "-X utf8 -m pip install --isolated --no-user -i $PipMirror -r `"$ReqFile`"" -WorkingDirectory $BasePath -NoNewWindow -Wait -PassThru
-    if ($p.ExitCode -ne 0) {
+    $pipSucceeded = $false
+    $lastPipExit = 1
+    foreach ($mirror in $PipMirrors) {
+        Write-Host "      Trying PyPI index: $mirror" -ForegroundColor DarkGray
+        $p = Start-Process -FilePath $PythonExe -ArgumentList "-X utf8 -m pip install --isolated --no-user --default-timeout=30 --retries=2 -i $mirror -r `"$ReqFile`"" -WorkingDirectory $BasePath -NoNewWindow -Wait -PassThru
+        $lastPipExit = $p.ExitCode
+        if ($lastPipExit -eq 0) {
+            $pipSucceeded = $true
+            break
+        }
+        Write-Host "      Index $mirror failed (exit $lastPipExit), trying next index..." -ForegroundColor Yellow
+    }
+    if (-not $pipSucceeded) {
         Exit-WithError (
-            "通用依赖安装没有完成（退出码 $($p.ExitCode)）。`n`n" +
-            "请先查看上方 pip 的红色报错，并按其中的关键词处理：超时/连接中断请换网络；Expected/Got 或 hash 请关闭代理后重试；拒绝访问请检查安全软件和文件权限。`n" +
-            "如果仍然无法判断，请阅读'必看说明.txt'，再提供从 [ERROR] 开始的完整窗口内容。"
+            "通用依赖安装没有完成（退出码 $lastPipExit）。`n`n" +
+            "已尝试国内镜像与官方 PyPI 均未成功。请查看上方 pip 报错并切换网络/代理后重试，或阅读'必看说明.txt'。"
         )
     }
 }

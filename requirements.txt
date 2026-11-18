@@ -1,19 +1,19 @@
 # ============================================
-# Project Dependencies (installed by pyloader.ps1 via pip)
+# 项目核心依赖（由 pyloader.ps1 通过 pip 自动安装与更新）
 # ============================================
 # 说明：
-#   - PyTorch 仍由 init_env.py 按显卡类型安装。
-#   - audio-separator 与 NumPy 放在这里，确保版本变化会触发便携环境刷新。
+#   - PyTorch（CUDA / CPU）由 init_env.py 按本机显卡环境单独安装。
+#   - 修改本文件版本后，pyloader.ps1 会通过 SHA-256 校验自动刷新便携环境。
 # ============================================
 
-# 当前最新版 audio-separator（RoFormer 的 batch 参数仍不适用）
-audio-separator==0.44.5
+# 音频分离引擎（支持 depth=16 BS-RoFormer、custom_output_names 与最新架构）
+audio-separator==0.48.0
 
-# audio-separator 0.44.5 的 NumPy 要求；Python 3.11 会自动选择兼容的 2.x 版本
+# 新一代桌面界面框架（高 DPI、样式系统、动画引擎与原生拖放支持）
+PySide6==6.8.2
+
+# audio-separator 的 NumPy 要求；Python 3.11 将自动匹配兼容的 2.x 版本
 numpy>=2,<3
 
-# ONNX Runtime GPU，比旧版 1.17.1 支持新的 NumPy ABI
+# ONNX Runtime GPU 加速支持
 onnxruntime-gpu==1.28.0
-
-# GUI drag-and-drop support
-tkinterdnd2==0.4.3

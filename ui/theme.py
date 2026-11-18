@@ -1,328 +1,398 @@
-"""专业音频控制台风格（中性深炭灰 + 暖琥珀金属 + VU 仪表色）QSS 与设计令牌。"""
+"""古典乐谱纸风格（Urtext Parchment & Ink）QSS、字体栈与设计令牌。"""
 
 from __future__ import annotations
 
+from PySide6.QtGui import QFont, QFontDatabase
+
+# 纯正 Urtext 出版级乐谱纸与单一墨色阶梯（完全摒弃塑料红/绿与科技蓝）
 PALETTE = {
-    "bg_root": "#161618",
-    "bg_panel": "#1E1E21",
-    "bg_card": "#252528",
-    "bg_card_hover": "#2D2D31",
-    "bg_card_selected": "#2D251A",
-    "bg_input": "#111113",
-    "border_subtle": "#323237",
-    "border_strong": "#46464D",
-    "accent_primary": "#E59424",
-    "accent_hover": "#F2A53B",
-    "accent_pressed": "#C87D17",
-    "accent_soft": "#3A2D1A",
-    "success": "#34C77B",
-    "warning": "#DF9F28",
-    "danger": "#D95050",
-    "text_primary": "#ECECEF",
-    "text_secondary": "#A1A1AA",
-    "text_muted": "#71717A",
+    "paper_desk": "#E6DECC",
+    "paper_sheet": "#F6F1E5",
+    "paper_folio": "#FBF8F0",
+    "paper_hover": "#F2EBDC",
+    "paper_selected": "#EBE2CD",
+    "paper_recess": "#EAE2D0",
+    "ink_deep": "#171512",
+    "ink_body": "#322E27",
+    "ink_sub": "#5E5649",
+    "ink_faint": "#8E8472",
+    "stave_line": "#D7CDBA",
+    "barline": "#B5AA94",
+    "barline_heavy": "#6B6252",
+    "seal_ink_bg": "#221F1A",
+    "seal_ink_fg": "#F8F4EA",
+    "brass_note": "#7B633A",
+    # 兼容既有 PALETTE 键名映射
+    "bg_root": "#F6F1E5",
+    "bg_panel": "#FBF8F0",
+    "bg_card": "#FBF8F0",
+    "bg_card_hover": "#F2EBDC",
+    "bg_card_selected": "#EBE2CD",
+    "bg_input": "#EAE2D0",
+    "border_subtle": "#B5AA94",
+    "border_strong": "#6B6252",
+    "accent_primary": "#221F1A",
+    "accent_hover": "#342F28",
+    "accent_pressed": "#171512",
+    "accent_soft": "#EBE2CD",
+    "success": "#322E27",
+    "warning": "#7B633A",
+    "danger": "#5D4927",
+    "text_primary": "#171512",
+    "text_secondary": "#5E5649",
+    "text_muted": "#8E8472",
 }
+
+SERIF_TITLE_FAMILIES = ["Georgia", "STZhongsong", "Noto Serif SC", "STSong", "SimSun"]
+SERIF_BODY_FAMILIES = ["Georgia", "Noto Serif SC", "STSong", "STZhongsong", "SimSun"]
+MONO_FAMILIES = ["Cascadia Mono", "Consolas", "Courier New"]
+
+
+def resolve_serif_font(point_size: float = 10.0, *, title: bool = False, bold: bool = False) -> QFont:
+    """构造优先匹配 Georgia + 华文中宋/Noto Serif SC 的古典衬线字体，避免中文回退到黑体。"""
+    families = SERIF_TITLE_FAMILIES if title else SERIF_BODY_FAMILIES
+    installed = set(QFontDatabase.families())
+    chosen = "Georgia"
+    for cand in families:
+        if cand in installed:
+            chosen = cand
+            break
+    font = QFont(chosen)
+    font.setFamilies(families)
+    font.setPointSizeF(point_size)
+    if bold:
+        font.setWeight(QFont.Weight.Bold)
+    return font
+
+
+def configure_sheet_music_fonts() -> None:
+    """在系统字体替换表中注册 Georgia -> 中文字体衬线回退链，确保混排锐利。"""
+    fallbacks = ["STZhongsong", "Noto Serif SC", "STSong", "FangSong", "SimSun"]
+    QFont.insertSubstitutions("Georgia", fallbacks)
+    QFont.insertSubstitutions("Noto Serif SC", ["STZhongsong", "STSong", "SimSun"])
 
 
 APP_STYLESHEET = """
 QMainWindow, QDialog {
-    background-color: #161618;
-    color: #ECECEF;
-    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+    background-color: #F6F1E5;
+    color: #171512;
+    font-family: "Georgia", "Noto Serif SC", "STSong", "SimSun", serif;
     font-size: 13px;
 }
 
 QWidget {
-    color: #ECECEF;
-    font-family: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", sans-serif;
+    color: #171512;
+    font-family: "Georgia", "Noto Serif SC", "STSong", "SimSun", serif;
 }
 
 QLabel {
     background-color: transparent;
 }
 
-/* 顶部机架控制条 */
+/* 顶部总谱扉页抬头（五线谱暗纹与双底边由 paintEvent 绘制） */
 QFrame#TopHeader {
-    background-color: #1B1B1E;
-    border-bottom: 1px solid #2E2E33;
+    background-color: #F9F5EA;
+    border: none;
 }
 
 QLabel#AppTitle {
-    font-size: 16px;
+    font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
+    font-size: 21px;
     font-weight: 700;
-    color: #F4F4F6;
-    letter-spacing: 0.4px;
+    color: #171512;
+    letter-spacing: 0.6px;
 }
 
 QLabel#AppSubtitle {
-    font-size: 11px;
-    color: #888891;
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
+    font-size: 12px;
+    color: #5E5649;
+    letter-spacing: 0.3px;
 }
 
-/* LED 硬件/就绪状态徽章 */
+/* 单色墨印与淡黄铜虚线状态印章（绝无亮红/亮绿） */
 QLabel#BadgeReady, QLabel#HardwareOkPill {
-    background-color: rgba(52, 199, 123, 0.12);
-    color: #48D68D;
-    border: 1px solid rgba(52, 199, 123, 0.34);
-    border-radius: 6px;
-    padding: 3px 9px;
-    font-size: 11px;
+    background-color: #FBF8F0;
+    color: #322E27;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 3px 10px;
+    font-size: 11.5px;
     font-weight: 600;
 }
 
 QLabel#BadgeMissing, QLabel#HardwareCpuPill {
-    background-color: rgba(223, 159, 40, 0.13);
-    color: #F0B44A;
-    border: 1px solid rgba(223, 159, 40, 0.34);
-    border-radius: 6px;
-    padding: 3px 9px;
-    font-size: 11px;
+    background-color: rgba(123, 99, 58, 0.08);
+    color: #7B633A;
+    border: 1px dashed rgba(123, 99, 58, 0.45);
+    border-radius: 2px;
+    padding: 3px 10px;
+    font-size: 11.5px;
     font-weight: 600;
 }
 
 QLabel#BadgeInfo {
-    background-color: rgba(229, 148, 36, 0.12);
-    color: #F0AD4E;
-    border: 1px solid rgba(229, 148, 36, 0.30);
-    border-radius: 5px;
-    padding: 2px 7px;
-    font-size: 10.5px;
+    background-color: #EAE2D0;
+    color: #171512;
+    border: 1px solid #322E27;
+    border-radius: 2px;
+    padding: 1px 7px;
+    font-size: 11.5px;
     font-weight: 600;
 }
 
 QLabel#BadgeMuted {
-    background-color: #26262A;
-    color: #A1A1AA;
-    border: 1px solid #35353B;
-    border-radius: 6px;
-    padding: 2px 8px;
-    font-size: 11px;
+    background-color: #FBF8F0;
+    color: #5E5649;
+    border: 1px solid #D7CDBA;
+    border-radius: 2px;
+    padding: 1px 8px;
+    font-size: 11.5px;
 }
 
-/* 机架模块容器卡片 */
+/* 印刷分谱章节框 */
 QFrame#SectionCard {
-    background-color: #1E1E21;
-    border: 1px solid #2D2D32;
-    border-radius: 10px;
+    background-color: #FBF8F0;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+}
+
+QFrame#FolioDivider {
+    background-color: #D7CDBA;
+    max-height: 1px;
+    min-height: 1px;
+    border: none;
 }
 
 QLabel#SectionTitle {
-    font-size: 13px;
+    font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
+    font-size: 15px;
     font-weight: 700;
-    color: #F4F4F6;
+    color: #171512;
+    letter-spacing: 0.4px;
 }
 
 QLabel#MutedHint {
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
     font-size: 12px;
-    color: #9A9AA3;
+    color: #5E5649;
+}
+
+QLabel#FaintHint {
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
+    font-size: 12px;
+    color: #8E8472;
+}
+
+QLabel#ParamLabel {
+    font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
+    font-size: 13px;
+    font-weight: 700;
+    color: #171512;
 }
 
 QLabel#ModeTitle {
-    font-size: 13px;
+    font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
+    font-size: 14px;
     font-weight: 700;
-    color: #F2F2F5;
+    color: #171512;
+    letter-spacing: 0.2px;
 }
 
 QLabel#ModeSubtitle {
-    font-size: 11px;
-    color: #9E9EA7;
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
+    font-size: 12px;
+    color: #5E5649;
 }
 
-/* 流程图节点 */
+/* 五线谱流程条节点 */
 QFrame#FlowBanner {
-    background-color: #151517;
-    border: 1px solid #2B2B30;
-    border-radius: 8px;
+    background-color: #EAE2D0;
+    border: 1px solid #D7CDBA;
+    border-radius: 2px;
 }
 
 QLabel#FlowNode {
-    background-color: #252529;
-    color: #D4D4D8;
-    border: 1px solid #38383E;
-    border-radius: 5px;
-    padding: 4px 8px;
-    font-size: 11px;
+    background-color: #FBF8F0;
+    color: #322E27;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 3px 9px;
+    font-size: 12px;
     font-weight: 600;
 }
 
 QLabel#FlowNodeAccent {
-    background-color: rgba(229, 148, 36, 0.14);
-    color: #F4B356;
-    border: 1px solid rgba(229, 148, 36, 0.42);
-    border-radius: 5px;
-    padding: 4px 8px;
-    font-size: 11px;
+    background-color: #221F1A;
+    color: #F8F4EA;
+    border: 1px solid #171512;
+    border-radius: 2px;
+    padding: 3px 9px;
+    font-size: 12px;
     font-weight: 600;
 }
 
 QLabel#FlowArrow {
-    color: #71717A;
-    font-size: 12px;
-    font-weight: 700;
+    font-family: "Georgia", serif;
+    color: #8E8472;
+    font-size: 13px;
 }
 
-/* 按钮体系（物理台面硬件触感） */
-QPushButton#SecondaryButton {
-    background-color: #27272B;
-    color: #E4E4E7;
-    border: 1px solid #3A3A40;
-    border-radius: 7px;
-    padding: 7px 12px;
-    font-size: 12px;
+/* 古典乐谱纸张按钮 */
+QPushButton#SecondaryButton, QPushButton#DangerButton {
+    background-color: #FBF8F0;
+    color: #171512;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 6px 12px;
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
+    font-size: 12.5px;
     font-weight: 600;
 }
 
-QPushButton#SecondaryButton:hover {
-    background-color: #303036;
-    border-color: #4D4D55;
+QPushButton#SecondaryButton:hover, QPushButton#DangerButton:hover {
+    background-color: #F2EBDC;
+    border-color: #6B6252;
 }
 
-QPushButton#SecondaryButton:pressed {
-    background-color: #212125;
+QPushButton#SecondaryButton:pressed, QPushButton#DangerButton:pressed {
+    background-color: #EBE2CD;
+    padding-top: 7px;
+    padding-bottom: 5px;
 }
 
-QPushButton#SecondaryButton:disabled {
-    background-color: #1B1B1E;
-    color: #52525B;
-    border-color: #28282C;
+QPushButton#SecondaryButton:disabled, QPushButton#DangerButton:disabled {
+    background-color: #F2ECE0;
+    color: #A09582;
+    border-color: #D7CDBA;
 }
 
+/* 备用 QPushButton#PrimaryCTA（若在未升级控件中使用时保持统一墨印风格） */
 QPushButton#PrimaryCTA {
-    background-color: #E59424;
-    color: #14110C;
-    border: 1px solid #F2AC4A;
-    border-radius: 7px;
-    padding: 9px 20px;
-    font-size: 13px;
+    background-color: #221F1A;
+    color: #F8F4EA;
+    border: 1px solid #0E0D0B;
+    border-radius: 2px;
+    padding: 8px 18px;
+    font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
+    font-size: 13.5px;
     font-weight: 700;
 }
 
 QPushButton#PrimaryCTA:hover {
-    background-color: #F0A338;
-    border-color: #F7BE6B;
-}
-
-QPushButton#PrimaryCTA:pressed {
-    background-color: #C97E18;
+    background-color: #342F28;
 }
 
 QPushButton#PrimaryCTA:disabled {
-    background-color: #27272B;
-    color: #5C5C64;
-    border-color: #313136;
-}
-
-QPushButton#DangerButton {
-    background-color: rgba(217, 80, 80, 0.16);
-    color: #F38B8B;
-    border: 1px solid rgba(217, 80, 80, 0.45);
-    border-radius: 7px;
-    padding: 9px 18px;
-    font-size: 13px;
-    font-weight: 700;
-}
-
-QPushButton#DangerButton:hover {
-    background-color: rgba(217, 80, 80, 0.28);
-    color: #FFFFFF;
-}
-
-QPushButton#DangerButton:disabled {
-    background-color: #1B1B1E;
-    color: #52525B;
-    border-color: #28282C;
+    background-color: #D6CEBE;
+    border-color: #C2B8A4;
+    color: #847B6A;
 }
 
 /* 输入框与复选框 */
 QLineEdit {
-    background-color: #121214;
-    color: #ECECEF;
-    border: 1px solid #323237;
-    border-radius: 7px;
-    padding: 7px 11px;
-    font-size: 12px;
+    background-color: #EAE2D0;
+    color: #322E27;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 6px 10px;
+    font-family: "Cascadia Mono", "Consolas", monospace;
+    font-size: 11.5px;
+    selection-background-color: #322E27;
+    selection-color: #F8F4EA;
 }
 
 QLineEdit:focus {
-    border-color: #E59424;
+    border-color: #171512;
+    background-color: #F2EBDC;
 }
 
 QCheckBox {
-    spacing: 8px;
-    color: #D4D4D8;
-    font-size: 12px;
+    spacing: 7px;
+    color: #322E27;
+    font-size: 12.5px;
 }
 
 QCheckBox::indicator {
-    width: 15px;
-    height: 15px;
-    border-radius: 4px;
-    border: 1px solid #4A4A52;
-    background-color: #121214;
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    border: 1px solid #6B6252;
+    background-color: #FBF8F0;
+}
+
+QCheckBox::indicator:hover {
+    border-color: #171512;
 }
 
 QCheckBox::indicator:checked {
-    background-color: #E59424;
-    border-color: #F2A53B;
+    background-color: #171512;
+    border-color: #171512;
 }
 
-/* 列表控件（高亮虚线与悬停动效由子类 paintEvent 绘制，免 repolish 冲突） */
+QCheckBox::indicator:disabled {
+    background-color: #EAE2D0;
+    border-color: #C4B9A3;
+}
+
+/* 五线谱空白手稿曲单容器（五线谱横纹由子类 paintEvent 自绘） */
 QListWidget {
-    background-color: #121214;
-    border: 1px solid #2F2F34;
-    border-radius: 8px;
-    padding: 5px;
+    background-color: #FAF6EB;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 6px;
     outline: none;
 }
 
 QListWidget::item {
-    background-color: #202024;
-    border: 1px solid #2D2D32;
-    border-radius: 6px;
-    padding: 7px 10px;
-    margin: 2px 2px;
-    color: #ECECEF;
+    background-color: rgba(251, 248, 240, 0.96);
+    border: 1px solid #D7CDBA;
+    border-left: 3px solid #322E27;
+    border-radius: 2px;
+    padding: 7px 11px;
+    margin: 2px 1px;
+    color: #171512;
+    font-size: 12.5px;
 }
 
 QListWidget::item:hover {
-    background-color: #27272C;
-    border-color: #3E3E45;
+    background-color: #F2EBDC;
+    border-color: #B5AA94;
 }
 
 QListWidget::item:selected {
-    background-color: #2D261C;
-    border-color: #E59424;
-    color: #FFF7EB;
+    background-color: #EBE2CD;
+    border-color: #6B6252;
+    border-left: 4px solid #171512;
+    color: #171512;
 }
 
-/* 控制台日志 */
+/* 制谱手记单色控制台日志 */
 QPlainTextEdit#LogConsole {
-    background-color: #101012;
-    color: #B8B8C2;
-    border: 1px solid #2A2A2E;
-    border-radius: 8px;
-    padding: 8px;
-    font-family: "Cascadia Mono", "Consolas", "Microsoft YaHei UI", monospace;
-    font-size: 11.5px;
-    selection-background-color: #6B4716;
+    background-color: #EAE2D0;
+    color: #322E27;
+    border: 1px solid #D7CDBA;
+    border-radius: 2px;
+    padding: 8px 10px;
+    font-family: "Cascadia Mono", "Consolas", "Noto Serif SC", monospace;
+    font-size: 11px;
+    selection-background-color: #322E27;
+    selection-color: #F8F4EA;
 }
 
-/* VU 进度槽 */
+/* 墨线进度槽 */
 QProgressBar {
-    background-color: #121214;
-    border: 1px solid #2E2E34;
-    border-radius: 5px;
-    height: 9px;
+    background-color: #EAE2D0;
+    border: 1px solid #B5AA94;
+    border-radius: 1px;
+    height: 7px;
     text-align: center;
     color: transparent;
 }
 
 QProgressBar::chunk {
-    border-radius: 4px;
-    background-color: qlineargradient(
-        x1: 0, y1: 0, x2: 1, y2: 0,
-        stop: 0 #C87D17, stop: 0.6 #E59424, stop: 1 #F5B552
-    );
+    border-radius: 1px;
+    background-color: #171512;
 }
 
 /* 滚动区域与分栏滑条 */
@@ -332,38 +402,52 @@ QScrollArea, QScrollArea > QWidget > QWidget, QWidget#ScrollContent {
 }
 
 QSplitter::handle {
-    background-color: #252529;
-    border-radius: 2px;
+    background-color: #D7CDBA;
+    border-radius: 1px;
 }
 
 QSplitter::handle:hover {
-    background-color: #E59424;
+    background-color: #6B6252;
 }
 
 QScrollBar:vertical {
     background: transparent;
-    width: 7px;
+    width: 6px;
     margin: 2px 0;
 }
 
 QScrollBar::handle:vertical {
-    background: #35353B;
-    border-radius: 3px;
+    background: #C9BFA9;
+    border-radius: 2px;
     min-height: 28px;
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #52525B;
+    background: #8E8472;
 }
 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
     height: 0px;
 }
 
-/* 模型下载中心卡片与网盘提示区 */
-QFrame#ModelCard {
-    background-color: #1E1E21;
-    border: 1px solid #2E2E33;
-    border-radius: 10px;
+/* 消息弹窗样式与纸墨统一 */
+QMessageBox {
+    background-color: #F6F1E5;
+    color: #171512;
+}
+
+QMessageBox QPushButton {
+    background-color: #FBF8F0;
+    color: #171512;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+    padding: 5px 16px;
+    min-width: 72px;
+    font-weight: 600;
+}
+
+QMessageBox QPushButton:hover {
+    background-color: #F2EBDC;
+    border-color: #6B6252;
 }
 """

@@ -1,17 +1,19 @@
-"""专业音频控制台动态控件库：滑块分段选择器、滑动页签容器、工作流动画卡片、电平指示条与无冲突拖放队列。"""
+"""古典乐谱纸高刷动态控件库：屏幕刷新率同步时钟（120Hz/144Hz+）、雕版黑金印章、高音谱号与五线谱曲单。"""
 
 from __future__ import annotations
 
+import ctypes
 import math
+import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from PySide6.QtCore import (
-    QAbstractAnimation,
     QEasingCurve,
+    QElapsedTimer,
     QEvent,
     QObject,
-    QParallelAnimationGroup,
     QPoint,
     QPointF,
     QPropertyAnimation,
@@ -19,7 +21,6 @@ from PySide6.QtCore import (
     QRectF,
     QSize,
     QTimer,
-    QVariantAnimation,
     Qt,
     Signal,
 )
@@ -28,13 +29,18 @@ from PySide6.QtGui import (
     QDragEnterEvent,
     QDragLeaveEvent,
     QDropEvent,
+    QFocusEvent,
     QFont,
+    QGuiApplication,
+    QKeyEvent,
+    QLinearGradient,
     QMouseEvent,
     QPainter,
     QPainterPath,
     QPaintEvent,
     QPen,
     QPixmap,
+    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -56,6 +62,131 @@ from PySide6.QtWidgets import (
 )
 
 from core.model_catalog import ModelSpec, WorkflowModeSpec
+from ui.theme import PALETTE, resolve_serif_font
+
+
+class _WinMMTimerGuard:
+    """仅在动画活跃期向 Windows 申请 1ms 系统多媒体时钟精度，静止时自动归还，零常驻功耗。"""
+
+    def __init__(self) -> None:
+        self._active = False
+        self._winmm = None
+        if sys.platform == "win32":
+            try:
+                self._winmm = ctypes.windll.winmm
+            except Exception:
+                self._winmm = None
+
+    def acquire(self) -> None:
+        if not self._active and self._winmm is not None:
+            try:
+                self._winmm.timeBeginPeriod(1)
+                self._active = True
+            except Exception:
+                pass
+
+    def release(self) -> None:
+        if self._active and self._winmm is not None:
+            try:
+                self._winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+            self._active = False
+
+
+class _ScreenRefreshClock(QObject):
+    """全局共享高刷精密动画总线：同步显示器原生刷新率（60~240Hz），所有活跃动画同帧推进并按需自动休眠。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._subscribers: List[Tuple[QObject, Callable[[float, float], bool]]] = []
+        self._elapsed = QElapsedTimer()
+        self._elapsed.start()
+        self._last_ms = 0.0
+        self._win_guard = _WinMMTimerGuard()
+
+        self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.timeout.connect(self._step_all)
+
+    def _compute_interval_ms(self) -> int:
+        hz = 60.0
+        app = QGuiApplication.instance()
+        if app is not None:
+            rates = [float(s.refreshRate() or 0.0) for s in QGuiApplication.screens()]
+            valid = [r for r in rates if 30.0 <= r <= 360.0]
+            if valid:
+                hz = max(valid)
+        # 例如 144Hz -> 7ms, 120Hz -> 8ms, 165Hz -> 6ms, 60Hz -> 16ms
+        return max(4, min(16, int(round(1000.0 / hz))))
+
+    def register(self, owner: QObject, callback: Callable[[float, float], bool]) -> None:
+        """订阅高刷逐帧回调 callback(dt_ms, now_ms)；当不再需要下一帧时返回 False 自动注销。"""
+        for i, (existing_owner, existing_cb) in enumerate(self._subscribers):
+            if existing_owner is owner and existing_cb == callback:
+                return
+        self._subscribers.append((owner, callback))
+        if not self._timer.isActive():
+            self._last_ms = float(self._elapsed.nsecsElapsed()) / 1_000_000.0
+            self._timer.setInterval(self._compute_interval_ms())
+            self._win_guard.acquire()
+            self._timer.start()
+
+    def unregister(self, owner: QObject) -> None:
+        self._subscribers = [(o, cb) for o, cb in self._subscribers if o is not owner]
+        if not self._subscribers and self._timer.isActive():
+            self._timer.stop()
+            self._win_guard.release()
+
+    def _step_all(self) -> None:
+        now_ms = float(self._elapsed.nsecsElapsed()) / 1_000_000.0
+        dt_ms = max(0.5, min(50.0, now_ms - self._last_ms))
+        self._last_ms = now_ms
+
+        target_interval = self._compute_interval_ms()
+        if self._timer.interval() != target_interval:
+            self._timer.setInterval(target_interval)
+
+        batch = list(self._subscribers)
+        batch_keys = {(id(o), cb) for o, cb in batch}
+        keep: List[Tuple[QObject, Callable[[float, float], bool]]] = []
+
+        for owner, cb in batch:
+            try:
+                alive = bool(cb(dt_ms, now_ms))
+            except RuntimeError:
+                alive = False
+            if alive:
+                keep.append((owner, cb))
+
+        # 保留在回调执行期间新注册进来的动画订阅
+        keep_keys = {(id(o), cb) for o, cb in keep}
+        for owner, cb in self._subscribers:
+            key = (id(owner), cb)
+            if key not in batch_keys and key not in keep_keys:
+                keep.append((owner, cb))
+                keep_keys.add(key)
+
+        self._subscribers = keep
+        if not self._subscribers:
+            self._timer.stop()
+            self._win_guard.release()
+
+
+_CLOCK_INSTANCE: Optional[_ScreenRefreshClock] = None
+
+
+def _get_clock() -> _ScreenRefreshClock:
+    global _CLOCK_INSTANCE
+    if _CLOCK_INSTANCE is None:
+        _CLOCK_INSTANCE = _ScreenRefreshClock()
+    return _CLOCK_INSTANCE
+
+
+def _ease_out_cubic(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    inv = 1.0 - t
+    return 1.0 - inv * inv * inv
 
 
 def _lerp_color(c1: QColor, c2: QColor, t: float) -> QColor:
@@ -105,7 +236,7 @@ def fade_in_widget(widget: QWidget, duration: int = 160) -> None:
     widget.setGraphicsEffect(effect)
     anim = QPropertyAnimation(effect, b"opacity", widget)
     anim.setDuration(duration)
-    anim.setStartValue(0.35)
+    anim.setStartValue(0.32)
     anim.setEndValue(1.0)
     anim.setEasingCurve(QEasingCurve.Type.OutCubic)
 
@@ -119,6 +250,44 @@ def fade_in_widget(widget: QWidget, duration: int = 160) -> None:
     anim.finished.connect(_cleanup)
     widget._active_fade_anim = anim  # type: ignore[attr-defined]
     anim.start()
+
+
+def build_folio_header(
+    title: str,
+    note_text: str = "",
+    right_widget: Optional[QWidget] = None,
+) -> QVBoxLayout:
+    """构建带古典乐谱章节横隔线的面板页眉。"""
+    wrapper = QVBoxLayout()
+    wrapper.setContentsMargins(0, 0, 0, 0)
+    wrapper.setSpacing(4)
+
+    top_row = QHBoxLayout()
+    top_row.setContentsMargins(0, 0, 0, 0)
+    top_row.setSpacing(8)
+
+    title_lbl = QLabel(title)
+    title_lbl.setObjectName("SectionTitle")
+    title_lbl.setFont(resolve_serif_font(11.0, title=True, bold=True))
+    top_row.addWidget(title_lbl)
+    top_row.addStretch()
+
+    if note_text:
+        note_lbl = QLabel(note_text)
+        note_lbl.setObjectName("FaintHint")
+        note_lbl.setFont(resolve_serif_font(9.0))
+        top_row.addWidget(note_lbl)
+
+    if right_widget is not None:
+        top_row.addWidget(right_widget)
+
+    wrapper.addLayout(top_row)
+
+    divider = QFrame()
+    divider.setObjectName("FolioDivider")
+    divider.setFrameShape(QFrame.Shape.HLine)
+    wrapper.addWidget(divider)
+    return wrapper
 
 
 class FlowLayout(QLayout):
@@ -188,23 +357,34 @@ class FlowLayout(QLayout):
         x = effective.x()
         y = effective.y()
         line_height = 0
+        rows: List[Tuple[int, int, List[Tuple[QLayoutItem, int, QSize]]]] = []
+        current_row: List[Tuple[QLayoutItem, int, QSize]] = []
 
         for item in self._items:
             hint = item.sizeHint()
             next_x = x + hint.width() + self._h_space
             if next_x - self._h_space > effective.right() and line_height > 0:
+                rows.append((y, line_height, current_row))
                 x = effective.x()
                 y = y + line_height + self._v_space
                 next_x = x + hint.width() + self._h_space
                 line_height = 0
+                current_row = []
 
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), hint))
-
+            current_row.append((item, x, hint))
             x = next_x
             line_height = max(line_height, hint.height())
 
-        return y + line_height - rect.y() + bottom
+        if current_row:
+            rows.append((y, line_height, current_row))
+
+        if not test_only:
+            for row_y, row_h, items_in_row in rows:
+                for item, item_x, hint in items_in_row:
+                    item_y = row_y + (row_h - hint.height()) // 2
+                    item.setGeometry(QRect(QPoint(item_x, item_y), hint))
+
+        return (rows[-1][0] + rows[-1][1] - rect.y() + bottom) if rows else (top + bottom)
 
 
 class VerticalScrollArea(QScrollArea):
@@ -219,16 +399,693 @@ class VerticalScrollArea(QScrollArea):
         self.sync_content_width()
 
     def sync_content_width(self) -> None:
-        """同步内部内容控件宽度为当前可视视口宽度。"""
+        """仅在宽度实际变化时同步内部内容控件宽度，避免切模式触发冗余全栏重排。"""
         content = self.widget()
         if content is not None:
             vp_w = self.viewport().width()
-            if vp_w > 0:
+            if vp_w > 0 and content.width() != vp_w:
                 content.setFixedWidth(vp_w)
 
 
+class TrebleClefWidget(QWidget):
+    """古典高音谱号矢量徽记：高精度复刻总谱扉页谱号与屏幕刷新率同步微倾动效。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(30, 46)
+        self._tilt = 0.0
+        self._target_tilt = 0.0
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
+
+    def set_hovered(self, hovered: bool) -> None:
+        """触发谱号轻柔倾斜微缩放动效。"""
+        self._target_tilt = 1.0 if hovered else 0.0
+        if self.isVisible():
+            _get_clock().register(self, self._step)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        k = 1.0 - math.exp(-dt_ms / 85.0)
+        self._tilt += (self._target_tilt - self._tilt) * k
+        if abs(self._target_tilt - self._tilt) < 0.004:
+            self._tilt = self._target_tilt
+            self.update()
+            return False
+        self.update()
+        return True
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        cx = self.width() * 0.5
+        cy = self.height() * 0.5
+        painter.translate(cx, cy)
+        painter.rotate(-4.0 * self._tilt)
+        scale = (self.height() / 52.0) * (1.0 + 0.04 * self._tilt)
+        painter.scale(scale, scale)
+        painter.translate(-16.0, -26.0)
+
+        pen = QPen(QColor(PALETTE["ink_deep"]), 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        p1 = QPainterPath()
+        p1.moveTo(18.5, 39.5)
+        p1.cubicTo(14.2, 39.5, 11.2, 36.4, 11.2, 32.1)
+        p1.cubicTo(11.2, 26.8, 16.5, 22.8, 20.6, 19.2)
+        p1.cubicTo(23.7, 16.4, 25.1, 12.6, 24.1, 8.5)
+        p1.cubicTo(23.3, 5.1, 20.8, 3.2, 18.8, 3.5)
+        p1.cubicTo(16.7, 3.8, 15.2, 6.8, 15.4, 11.2)
+        p1.lineTo(17.9, 43.2)
+        p1.cubicTo(18.2, 46.8, 16.1, 49.4, 13.0, 49.4)
+        p1.cubicTo(10.5, 49.4, 8.7, 47.6, 8.7, 45.4)
+        p1.cubicTo(8.7, 43.7, 10.0, 42.4, 11.6, 42.4)
+        p1.cubicTo(13.0, 42.4, 14.0, 43.4, 14.0, 44.7)
+        painter.drawPath(p1)
+
+        p2 = QPainterPath()
+        p2.moveTo(17.1, 24.4)
+        p2.cubicTo(21.8, 24.0, 25.2, 27.2, 25.2, 31.6)
+        p2.cubicTo(25.2, 36.0, 21.6, 39.5, 17.0, 39.5)
+        p2.cubicTo(12.0, 39.5, 8.1, 35.6, 8.1, 30.2)
+        p2.cubicTo(8.1, 24.4, 13.8, 20.0, 18.2, 16.2)
+        painter.drawPath(p2)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(PALETTE["ink_deep"]))
+        painter.drawEllipse(QPointF(11.5, 45.0), 2.2, 2.2)
+
+
+class ScoreHeaderFrame(QFrame):
+    """顶部总谱扉页抬头：预缓存横贯五线谱底纹与经典出版双底边，重绘耗时近似为零。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("TopHeader")
+        self._bg_cache: Optional[QPixmap] = None
+        self._cache_sz = QSize()
+        self._cache_dpr = 0.0
+
+    def _ensure_cache(self) -> QPixmap:
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        sz = self.size()
+        if self._bg_cache is not None and self._cache_sz == sz and abs(self._cache_dpr - dpr) < 0.01:
+            return self._bg_cache
+
+        pix = QPixmap(max(1, round(sz.width() * dpr)), max(1, round(sz.height() * dpr)))
+        pix.setDevicePixelRatio(dpr)
+        painter = QPainter(pix)
+        w, h = float(sz.width()), float(sz.height())
+
+        painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#F9F5EA"))
+
+        top_y = (h - 36.0) * 0.5
+        painter.setPen(QPen(QColor(175, 164, 142, 92), 1.0))
+        for idx in range(5):
+            y = round(top_y + idx * 9.0) + 0.5
+            painter.drawLine(QPointF(0.0, y), QPointF(w, y))
+
+        painter.setPen(QPen(QColor(PALETTE["barline_heavy"]), 1.5))
+        painter.drawLine(QPointF(0.0, h - 4.5), QPointF(w, h - 4.5))
+        painter.setPen(QPen(QColor(PALETTE["stave_line"]), 1.0))
+        painter.drawLine(QPointF(0.0, h - 0.5), QPointF(w, h - 0.5))
+        painter.end()
+
+        self._bg_cache = pix
+        self._cache_sz = QSize(sz)
+        self._cache_dpr = dpr
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        cache = self._ensure_cache()
+        dirty = event.rect()
+        dpr = cache.devicePixelRatio()
+        src = QRectF(dirty.x() * dpr, dirty.y() * dpr, dirty.width() * dpr, dirty.height() * dpr)
+        painter = QPainter(self)
+        painter.drawPixmap(QRectF(dirty), cache, src)
+
+
+@dataclass
+class _InkRipple:
+    """记录单个水墨声波点击扩散波纹。"""
+
+    origin: QPointF
+    elapsed_ms: float = 0.0
+    duration_ms: float = 650.0
+
+
+class EngravedInkButton(QPushButton):
+    """雕版黑金印章按钮：原生高刷（120Hz/144Hz+）、静态底板 QPixmap 缓存、水墨波纹与焦点双线呼吸。"""
+
+    OUTER_PAD = 5
+
+    def __init__(
+        self,
+        text: str = "",
+        *,
+        hero: bool = False,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(text, parent)
+        self._hero = hero
+        self._hover_t = 0.0
+        self._target_hover = 0.0
+        self._focus_t = 0.0
+        self._target_focus = 0.0
+        self._press_t = 0.0
+        self._target_press = 0.0
+        self._strike_ms = -1.0
+
+        self._running_visual = False
+        self._running_text = "正在提取分离音轨…"
+        self._idle_text = text
+
+        self._mouse_pos = QPointF(0.5, 0.5)
+        self._target_mouse_pos = QPointF(0.5, 0.5)
+        self._elapsed_ms = 0.0
+        self._idle_accum_ms = 0.0
+        self._hover_sheen_ms = -1.0
+        self._ripples: List[_InkRipple] = []
+
+        # 缓存静态铜版渐变基底，避免每帧重建渐变对象
+        self._plate_cache: Optional[QPixmap] = None
+        self._plate_cache_key: Optional[Tuple[int, int, float, bool, bool]] = None
+
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFont(resolve_serif_font(11.0 if hero else 10.0, title=True, bold=True))
+        self.setMinimumHeight(54 if hero else 42)
+        self.setSizePolicy(
+            QSizePolicy.Policy.Expanding if hero else QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        if not self._running_visual:
+            self._idle_text = text
+        super().setText(text)
+        self.update()
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        fm = self.fontMetrics()
+        txt_w = fm.horizontalAdvance(self.text() or "开始音轨分离提取")
+        pad_x = 74 if self._hero else 40
+        return QSize(max(txt_w + pad_x, 120), 54 if self._hero else 42)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(130, 54 if self._hero else 42)
+
+    def set_running_visual(self, running: bool, running_text: str = "正在提取分离音轨…") -> None:
+        """切换主按钮为行板运转态或就绪态：运转中维持深墨雕版流光，绝不变灰。"""
+        self._running_visual = running
+        self._running_text = running_text
+        self._plate_cache = None
+        if running:
+            super().setText(running_text)
+            self.setCursor(Qt.CursorShape.WaitCursor)
+            self._wake_clock()
+        else:
+            super().setText(self._idle_text)
+            self.setCursor(
+                Qt.CursorShape.PointingHandCursor if self.isEnabled() else Qt.CursorShape.ForbiddenCursor
+            )
+        self.update()
+
+    def _wake_clock(self) -> None:
+        if self.isVisible() and (self._hero or self._has_active_motion()):
+            _get_clock().register(self, self._step)
+
+    def _has_active_motion(self) -> bool:
+        return (
+            abs(self._target_hover - self._hover_t) > 0.003
+            or abs(self._target_focus - self._focus_t) > 0.003
+            or abs(self._target_press - self._press_t) > 0.003
+            or self._focus_t > 0.02
+            or self._hover_sheen_ms >= 0.0
+            or self._strike_ms >= 0.0
+            or bool(self._ripples)
+            or self._running_visual
+            or abs(self._target_mouse_pos.x() - self._mouse_pos.x()) > 0.002
+            or abs(self._target_mouse_pos.y() - self._mouse_pos.y()) > 0.002
+        )
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._hero or self._has_active_motion():
+            _get_clock().register(self, self._step)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.EnabledChange:
+            self._plate_cache = None
+            if not self._running_visual:
+                self.setCursor(
+                    Qt.CursorShape.PointingHandCursor
+                    if self.isEnabled()
+                    else Qt.CursorShape.ForbiddenCursor
+                )
+            self._wake_clock()
+            self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._target_hover = 1.0
+        if self.isEnabled() and not self._running_visual:
+            self._hover_sheen_ms = 0.0
+        self._wake_clock()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._target_hover = 0.0
+        self._target_press = 0.0
+        self._target_mouse_pos = QPointF(0.5, 0.5)
+        self._wake_clock()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        self._target_focus = 1.0
+        self._wake_clock()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event: QFocusEvent) -> None:  # noqa: N802
+        self._target_focus = 0.0
+        self._wake_clock()
+        super().focusOutEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        plate = self._base_plate_rect()
+        nx = (event.position().x() - plate.left()) / max(plate.width(), 1.0)
+        ny = (event.position().y() - plate.top()) / max(plate.height(), 1.0)
+        self._target_mouse_pos = QPointF(max(0.0, min(1.0, nx)), max(0.0, min(1.0, ny)))
+        self._wake_clock()
+        super().mouseMoveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            self._target_press = 1.0
+            self._spawn_ripple(event.position())
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self._target_press = 0.0
+        self._wake_clock()
+        super().mouseReleaseEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self.isEnabled():
+            self._spawn_ripple(QPointF(self.width() * 0.5, self.height() * 0.5))
+        super().keyPressEvent(event)
+
+    def _spawn_ripple(self, pos: QPointF) -> None:
+        self._ripples.append(_InkRipple(origin=QPointF(pos), elapsed_ms=0.0, duration_ms=640.0))
+        self._strike_ms = 0.0
+        self._wake_clock()
+
+    def _on_tick(self) -> None:
+        """供离屏/测试快速步进单帧（~16ms）。"""
+        self._step(16.0, self._elapsed_ms + 16.0)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        self._elapsed_ms += dt_ms
+
+        # 真实时间指数插值，保证任意屏幕刷新率(60/120/144Hz+)手感速度一致
+        k_hover = 1.0 - math.exp(-dt_ms / 62.0)
+        k_focus = 1.0 - math.exp(-dt_ms / 62.0)
+        k_press = 1.0 - math.exp(-dt_ms / 28.0)
+        k_mouse = 1.0 - math.exp(-dt_ms / 40.0)
+
+        self._hover_t += (self._target_hover - self._hover_t) * k_hover
+        self._focus_t += (self._target_focus - self._focus_t) * k_focus
+        self._press_t += (self._target_press - self._press_t) * k_press
+
+        mx = self._mouse_pos.x() + (self._target_mouse_pos.x() - self._mouse_pos.x()) * k_mouse
+        my = self._mouse_pos.y() + (self._target_mouse_pos.y() - self._mouse_pos.y()) * k_mouse
+        self._mouse_pos = QPointF(mx, my)
+
+        if abs(self._target_hover - self._hover_t) < 0.002:
+            self._hover_t = self._target_hover
+        if abs(self._target_focus - self._focus_t) < 0.002:
+            self._focus_t = self._target_focus
+        if abs(self._target_press - self._press_t) < 0.002:
+            self._press_t = self._target_press
+
+        if self._hover_sheen_ms >= 0.0:
+            self._hover_sheen_ms += dt_ms
+            if self._hover_sheen_ms > 680.0:
+                self._hover_sheen_ms = -1.0
+
+        if self._strike_ms >= 0.0:
+            self._strike_ms += dt_ms
+            if self._strike_ms > 380.0:
+                self._strike_ms = -1.0
+
+        if self._ripples:
+            alive_ripples: List[_InkRipple] = []
+            for rp in self._ripples:
+                rp.elapsed_ms += dt_ms
+                if rp.elapsed_ms < rp.duration_ms:
+                    alive_ripples.append(rp)
+            self._ripples = alive_ripples
+
+        if not self.isVisible():
+            return False
+
+        active_motion = self._has_active_motion()
+        in_idle_sheen = self._hero and (0.58 <= ((self._elapsed_ms % 7200.0) / 7200.0) <= 0.96)
+        if active_motion or in_idle_sheen:
+            self._idle_accum_ms = 0.0
+            self.update()
+            return True
+
+        if self._hero:
+            # 纯静止呼吸态以极低开销节流刷新，避免无交互时抢占切换动画带宽
+            self._idle_accum_ms += dt_ms
+            if self._idle_accum_ms >= 42.0:
+                self._idle_accum_ms = 0.0
+                self.update()
+            return True
+
+        return False
+
+    def _base_plate_rect(self) -> QRectF:
+        pad = float(self.OUTER_PAD)
+        return QRectF(pad, pad, max(self.width() - pad * 2.0, 20.0), max(self.height() - pad * 2.0, 20.0))
+
+    def _get_plate_pixmap(self, w: int, h: int, dpr: float) -> QPixmap:
+        """缓存纯黑金铜版渐变底板图像，彻底避免每帧重新分配渲染渐变。"""
+        key = (w, h, round(dpr, 2), self._running_visual, self.isEnabled())
+        if self._plate_cache is not None and self._plate_cache_key == key:
+            return self._plate_cache
+
+        pix = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
+        pix.setDevicePixelRatio(dpr)
+        pix.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        grad = QLinearGradient(QPointF(0.0, 0.0), QPointF(float(w), float(h)))
+        if self._running_visual:
+            grad.setColorAt(0.0, QColor("#2E2922"))
+            grad.setColorAt(0.52, QColor("#1F1B16"))
+            grad.setColorAt(1.0, QColor("#2B261F"))
+        else:
+            grad.setColorAt(0.0, QColor("#29251F"))
+            grad.setColorAt(0.55, QColor("#1B1814"))
+            grad.setColorAt(1.0, QColor("#25211B"))
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(grad)
+        painter.drawRoundedRect(QRectF(0.0, 0.0, float(w), float(h)), 2.0, 2.0)
+        painter.end()
+
+        self._plate_cache = pix
+        self._plate_cache_key = key
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        base_plate = self._base_plate_rect()
+
+        if not self.isEnabled() and not self._running_visual:
+            painter.setPen(QPen(QColor("#C2B8A4"), 1.0))
+            painter.setBrush(QColor("#D6CEBE"))
+            painter.drawRoundedRect(base_plate, 2.0, 2.0)
+            painter.setFont(self.font())
+            painter.setPen(QColor("#847B6A"))
+            painter.drawText(base_plate, Qt.AlignmentFlag.AlignCenter, self.text())
+            return
+
+        dy = (-1.0 * self._hover_t if not self._running_visual else 0.0) + (1.5 * self._press_t)
+        scale_press = 1.0 - 0.008 * self._press_t
+        plate = QRectF(base_plate)
+        if abs(1.0 - scale_press) > 1e-4:
+            cx, cy = plate.center().x(), plate.center().y()
+            plate = QRectF(
+                cx - plate.width() * 0.5 * scale_press,
+                cy - plate.height() * 0.5 * scale_press,
+                plate.width() * scale_press,
+                plate.height() * scale_press,
+            )
+        plate.translate(0.0, dy)
+
+        # ---- A. 外部焦点呼吸对位双框 ----
+        focus_strength = max(self._focus_t, 0.0)
+        if focus_strength > 0.02:
+            breath = 0.5 + 0.5 * math.sin(self._elapsed_ms * 0.003)
+            if breath > 0.05:
+                glow_rect = plate.adjusted(-4.0 - 2.0 * breath, -4.0 - 2.0 * breath, 4.0 + 2.0 * breath, 4.0 + 2.0 * breath)
+                glow_col = QColor(123, 99, 58, round(focus_strength * (52 * (1.0 - 0.65 * breath))))
+                painter.setPen(QPen(glow_col, 1.5))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRoundedRect(glow_rect, 3.0, 3.0)
+
+            inner_gap = plate.adjusted(-2.5, -2.5, 2.5, 2.5)
+            painter.setPen(QPen(QColor(246, 241, 229, round(210 * focus_strength)), 1.4))
+            painter.drawRoundedRect(inner_gap, 2.5, 2.5)
+
+            frame_col = _lerp_color(QColor(123, 99, 58), QColor(34, 31, 26), breath * 0.7)
+            frame_col.setAlpha(round(225 * focus_strength))
+            outer_frame = plate.adjusted(-4.0, -4.0, 4.0, 4.0)
+            painter.setPen(QPen(frame_col, 1.5))
+            painter.drawRoundedRect(outer_frame, 3.0, 3.0)
+
+        # ---- B. 投影 ----
+        shadow_alpha = round((48 + 18 * self._hover_t) * (1.0 - 0.7 * self._press_t))
+        if shadow_alpha > 4:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(26, 22, 16, shadow_alpha))
+            painter.drawRoundedRect(plate.translated(0.0, 2.2 - 1.2 * self._press_t), 2.5, 2.5)
+
+        # ---- C. 预缓存黑金基底贴图 + 边框 ----
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        plate_w = max(1, round(plate.width()))
+        plate_h = max(1, round(plate.height()))
+        cached_bg = self._get_plate_pixmap(plate_w, plate_h, dpr)
+        painter.drawPixmap(plate.topLeft(), cached_bg)
+        painter.setPen(QPen(QColor("#3E3629" if self._hover_t > 0.3 or self._running_visual else "#0E0D0B"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(plate, 2.0, 2.0)
+
+        # ---- D. 内部动效层 ----
+        painter.save()
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(plate.adjusted(0.8, 0.8, -0.8, -0.8), 1.8, 1.8)
+        painter.setClipPath(clip_path)
+
+        if self._hero:
+            breathe = 0.5 + 0.5 * math.sin(self._elapsed_ms * 0.0012)
+            base_op = 0.50 + 0.22 * breathe
+            active_op = max(base_op, max(self._hover_t, focus_strength) * 0.96, 1.0 if self._running_visual else 0.0)
+            drift_x = 6.0 * math.sin(self._elapsed_ms * 0.0028) if self._running_visual else 0.0
+            span_scale = 0.99 + 0.02 * breathe + 0.015 * self._hover_t
+
+            stave_w = plate.width() * span_scale
+            sx0 = plate.center().x() - stave_w * 0.5 + drift_x
+            sx1 = sx0 + stave_w
+            stave_top = plate.center().y() - 9.0
+
+            stave_grad = QLinearGradient(QPointF(sx0, 0), QPointF(sx1, 0))
+            line_alpha = round(25 * active_op)
+            stave_grad.setColorAt(0.0, QColor(235, 222, 194, 0))
+            stave_grad.setColorAt(0.12, QColor(235, 222, 194, line_alpha))
+            stave_grad.setColorAt(0.88, QColor(235, 222, 194, line_alpha))
+            stave_grad.setColorAt(1.0, QColor(235, 222, 194, 0))
+
+            painter.setPen(QPen(stave_grad, 1.0))
+            for i in range(5):
+                sy = round(stave_top + i * 4.5) + 0.5
+                painter.drawLine(QPointF(sx0, sy), QPointF(sx1, sy))
+
+        spot_alpha = max(self._hover_t, focus_strength * 0.65)
+        if spot_alpha > 0.02 and not self._running_visual:
+            fx = self._mouse_pos.x() if self._hover_t >= focus_strength * 0.5 else 0.5
+            fy = self._mouse_pos.y() if self._hover_t >= focus_strength * 0.5 else 0.5
+            center_pt = QPointF(plate.left() + plate.width() * fx, plate.top() + plate.height() * fy)
+            radius = 155.0 if self._hover_t > 0.2 else 190.0
+            rg = QRadialGradient(center_pt, radius)
+            rg.setColorAt(0.0, QColor(248, 236, 208, round(58 * spot_alpha)))
+            rg.setColorAt(0.42, QColor(176, 146, 94, round(24 * spot_alpha)))
+            rg.setColorAt(0.75, QColor(176, 146, 94, 0))
+            painter.fillRect(plate, rg)
+
+        sheen_pos: Optional[float] = None
+        sheen_strength = 0.0
+        if self._running_visual:
+            sheen_pos = (self._elapsed_ms % 1850.0) / 1850.0
+            sheen_strength = 1.0
+        elif self._hover_sheen_ms >= 0.0:
+            sheen_pos = _ease_out_cubic(self._hover_sheen_ms / 680.0)
+            sheen_strength = 1.05
+        elif self._hero:
+            cycle = (self._elapsed_ms % 7200.0) / 7200.0
+            if 0.60 <= cycle <= 0.94:
+                sheen_pos = (cycle - 0.60) / 0.34
+                sheen_strength = 0.72
+
+        if sheen_pos is not None:
+            band_w = plate.width() * 0.42
+            x_center = plate.left() - band_w * 0.6 + (plate.width() + band_w * 1.4) * sheen_pos
+            sg = QLinearGradient(
+                QPointF(x_center - band_w * 0.5, plate.top()),
+                QPointF(x_center + band_w * 0.5, plate.bottom()),
+            )
+            a_core = round(44 * sheen_strength)
+            a_edge = round(12 * sheen_strength)
+            sg.setColorAt(0.0, QColor(250, 240, 216, 0))
+            sg.setColorAt(0.36, QColor(248, 238, 214, a_edge))
+            sg.setColorAt(0.50, QColor(250, 240, 216, a_core))
+            sg.setColorAt(0.64, QColor(248, 238, 214, a_edge))
+            sg.setColorAt(1.0, QColor(250, 240, 216, 0))
+            painter.fillRect(plate, sg)
+
+        for rp in self._ripples:
+            p = max(0.0, min(1.0, rp.elapsed_ms / rp.duration_ms))
+            ease_p = _ease_out_cubic(p)
+            max_r = max(plate.width(), plate.height()) * 0.95
+            r_bloom = 10.0 + max_r * ease_p
+            fade_out = max(0.0, 1.0 - p)
+
+            bg_rg = QRadialGradient(rp.origin, r_bloom)
+            bg_rg.setColorAt(0.0, QColor(248, 238, 214, round(105 * fade_out)))
+            bg_rg.setColorAt(0.50, QColor(196, 169, 118, round(48 * fade_out)))
+            bg_rg.setColorAt(0.78, QColor(196, 169, 118, 0))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(bg_rg)
+            painter.drawEllipse(rp.origin, r_bloom, r_bloom)
+
+            if p > 0.06:
+                ring_p = min(1.0, (p - 0.06) / 0.94)
+                r_wave = 10.0 + max_r * 1.05 * _ease_out_cubic(ring_p)
+                ring_alpha = round(175 * max(0.0, 1.0 - ring_p))
+                ring_w = 1.5 - 0.9 * ring_p
+                painter.setPen(QPen(QColor(244, 230, 198, ring_alpha), ring_w))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(rp.origin, r_wave, r_wave)
+
+        if self._running_visual:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(194, 166, 114, 155))
+            painter.drawRect(QRectF(plate.left(), plate.bottom() - 2.0, plate.width(), 2.0))
+
+        if self._press_t > 0.2:
+            painter.setPen(QPen(QColor(0, 0, 0, round(115 * self._press_t)), 2.0))
+            painter.drawLine(QPointF(plate.left() + 1, plate.top() + 1), QPointF(plate.right() - 1, plate.top() + 1))
+        else:
+            top_hilite = round(42 + 26 * self._hover_t)
+            painter.setPen(QPen(QColor(248, 244, 234, top_hilite), 1.0))
+            painter.drawLine(QPointF(plate.left() + 1, plate.top() + 1), QPointF(plate.right() - 1, plate.top() + 1))
+
+        painter.restore()
+
+        # ---- E. 四角 L 型铜版对位书角标 ----
+        if self._hero or self._hover_t > 0.05 or focus_strength > 0.05:
+            engage = max(self._hover_t, focus_strength)
+            offset = 4.0 + 2.0 * (1.0 - engage) + 1.2 * self._press_t
+            arm = 7.0 - 1.0 * self._press_t
+            c_alpha = round(90 + 130 * engage + 25 * self._press_t)
+            painter.setPen(QPen(QColor(242, 226, 190, min(255, c_alpha)), 1.0))
+            x0, y0 = plate.left() + offset, plate.top() + offset
+            x1, y1 = plate.right() - offset, plate.bottom() - offset
+            painter.drawPolyline([QPointF(x0, y0 + arm), QPointF(x0, y0), QPointF(x0 + arm, y0)])
+            painter.drawPolyline([QPointF(x1 - arm, y0), QPointF(x1, y0), QPointF(x1, y0 + arm)])
+            painter.drawPolyline([QPointF(x0, y1 - arm), QPointF(x0, y1), QPointF(x0 + arm, y1)])
+            painter.drawPolyline([QPointF(x1 - arm, y1), QPointF(x1, y1), QPointF(x1, y1 - arm)])
+
+        # ---- F. 矢量音符与双小节排印 ----
+        fg_color = QColor("#F4EDE0" if self._running_visual else PALETTE["seal_ink_fg"])
+        painter.setFont(self.font())
+        label = self.text()
+
+        if self._hero:
+            fm = painter.fontMetrics()
+            text_w = fm.horizontalAdvance(label)
+            note_w = 16.0
+            bar_w = 9.0
+            gap = 9.0
+            total_w = note_w + gap + text_w + gap + bar_w
+            start_x = plate.center().x() - total_w * 0.5
+            mid_y = plate.center().y()
+
+            note_dy, note_rot, note_scale = 0.0, 0.0, 1.0
+            if self._running_visual:
+                beat = 0.5 + 0.5 * math.sin(self._elapsed_ms * 0.0068)
+                note_dy = -2.0 * beat
+                note_scale = 0.98 + 0.10 * beat
+            elif 0.0 <= self._strike_ms <= 380.0:
+                s = self._strike_ms / 380.0
+                if s < 0.35:
+                    k = s / 0.35
+                    note_dy = -2.0 + 4.5 * k
+                    note_rot = -8.0 + 12.0 * k
+                    note_scale = 1.08 - 0.18 * k
+                else:
+                    k = (s - 0.35) / 0.65
+                    note_dy = 2.5 * (1.0 - k)
+                    note_rot = 4.0 * (1.0 - k)
+                    note_scale = 0.90 + 0.10 * k
+            else:
+                hf = max(self._hover_t, focus_strength)
+                note_dy = -1.5 * hf
+                note_rot = -7.0 * hf
+                note_scale = 1.0 + 0.07 * hf
+
+            painter.save()
+            painter.translate(start_x + note_w * 0.5, mid_y + note_dy)
+            painter.rotate(note_rot)
+            painter.scale(note_scale * 0.82, note_scale * 0.82)
+            painter.translate(-10.0, -10.0)
+
+            painter.save()
+            painter.translate(6.2, 14.6)
+            painter.rotate(-18.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fg_color)
+            painter.drawEllipse(QPointF(0.0, 0.0), 3.3, 2.3)
+            painter.restore()
+
+            note_path = QPainterPath()
+            note_path.moveTo(9.1, 14.0)
+            note_path.lineTo(9.1, 3.8)
+            note_path.lineTo(16.2, 6.0)
+            note_path.lineTo(16.2, 8.2)
+            note_path.lineTo(9.1, 6.2)
+            painter.setPen(QPen(fg_color, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(note_path)
+            painter.restore()
+
+            painter.setPen(fg_color)
+            txt_rect = QRectF(start_x + note_w + gap, plate.top(), text_w + 4.0, plate.height())
+            painter.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
+            bar_op = 0.45 + 0.45 * max(self._hover_t, focus_strength)
+            bar_dx = 2.0 * max(self._hover_t, focus_strength)
+            bar_col = QColor(fg_color)
+            bar_col.setAlphaF(min(1.0, bar_op))
+            bx = start_x + note_w + gap + text_w + gap + bar_dx
+            by0, by1 = mid_y - 5.5, mid_y + 5.5
+            painter.setPen(QPen(bar_col, 1.1))
+            painter.drawLine(QPointF(bx + 2.0, by0), QPointF(bx + 2.0, by1))
+            painter.setPen(QPen(bar_col, 2.1))
+            painter.drawLine(QPointF(bx + 6.2, by0), QPointF(bx + 6.2, by1))
+        else:
+            painter.setPen(fg_color)
+            painter.drawText(plate, Qt.AlignmentFlag.AlignCenter, label)
+
+
 class SlidingSegmentedControl(QWidget):
-    """带有实体胶囊平滑滑动动画的专业分段切换控件。"""
+    """高刷墨印滑块分段切换控件（同步屏幕 120/144Hz+ 刷新率平滑滑动）。"""
 
     selection_changed = Signal(object)  # value
 
@@ -245,7 +1102,6 @@ class SlidingSegmentedControl(QWidget):
         self._items: List[Tuple[object, str]] = list(items)
         self._accent_style = accent_style
         self._compact = compact
-        self._enabled = True
         self._hover_idx = -1
         self._current_idx = 0
         if initial_value is not None:
@@ -256,47 +1112,57 @@ class SlidingSegmentedControl(QWidget):
 
         self._pill_x = 0.0
         self._pill_w = 0.0
+        self._start_x = 0.0
+        self._start_w = 0.0
+        self._end_x = 0.0
+        self._end_w = 0.0
+        self._anim_ms = 0.0
+        self._anim_dur = 230.0
+        self._animating = False
         self._initialized_geom = False
 
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(30 if compact else 34)
+        self.setFixedHeight(29 if compact else 34)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.setFont(resolve_serif_font(9.5 if compact else 10.5, title=(not compact), bold=True))
 
-        self._anim_x = QVariantAnimation(self)
-        self._anim_x.setDuration(200)
-        self._anim_x.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim_x.valueChanged.connect(self._on_anim_x)
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
-        self._anim_w = QVariantAnimation(self)
-        self._anim_w.setDuration(200)
-        self._anim_w.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim_w.valueChanged.connect(self._on_anim_w)
-
-    def _on_anim_x(self, val: float) -> None:
-        self._pill_x = float(val)
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        if not self._animating:
+            return False
+        self._anim_ms += dt_ms
+        t = min(1.0, self._anim_ms / self._anim_dur)
+        k = _ease_out_cubic(t)
+        self._pill_x = self._start_x + (self._end_x - self._start_x) * k
+        self._pill_w = self._start_w + (self._end_w - self._start_w) * k
         self.update()
-
-    def _on_anim_w(self, val: float) -> None:
-        self._pill_w = float(val)
-        self.update()
+        if t >= 1.0:
+            self._animating = False
+            self._pill_x = self._end_x
+            self._pill_w = self._end_w
+            return False
+        return True
 
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = self.fontMetrics()
-        pad = 16 if self._compact else 24
+        pad = 24 if self._compact else 34
         total_w = sum(fm.horizontalAdvance(lbl) + pad for _, lbl in self._items) + 8
-        return QSize(max(total_w, 120), self.height())
+        return QSize(max(total_w, 128), self.height())
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
         hint = self.sizeHint()
-        return QSize(min(hint.width(), 160), self.height())
+        return QSize(min(hint.width(), 170), self.height())
 
     def current_value(self) -> object:
         """返回当前选中项的值。"""
         return self._items[self._current_idx][0]
 
     def set_current_value(self, value: object, *, emit: bool = False, animate: bool = True) -> None:
-        """以编程方式切换当前激活项并驱动滑块平滑过渡。"""
+        """以编程方式切换当前激活项并驱动墨印滑块高刷平滑过渡。"""
         target_idx = None
         for idx, (val, _) in enumerate(self._items):
             if val == value:
@@ -316,11 +1182,11 @@ class SlidingSegmentedControl(QWidget):
 
     def _segment_rects(self) -> List[QRectF]:
         count = max(len(self._items), 1)
-        margin = 3.0
+        margin = 3.0 if not self._compact else 2.5
         inner_w = max(self.width() - margin * 2, 10.0)
         inner_h = max(self.height() - margin * 2, 10.0)
         fm = self.fontMetrics()
-        weights = [max(fm.horizontalAdvance(lbl) + 22, 48) for _, lbl in self._items]
+        weights = [max(fm.horizontalAdvance(lbl) + (24 if self._compact else 32), 52) for _, lbl in self._items]
         weight_sum = max(sum(weights), 1)
 
         rects: List[QRectF] = []
@@ -336,31 +1202,28 @@ class SlidingSegmentedControl(QWidget):
         if not rects or idx >= len(rects):
             return
         target = rects[idx]
-        if not animate or not self._initialized_geom or self.width() <= 10:
-            self._anim_x.stop()
-            self._anim_w.stop()
+        if not animate or not self._initialized_geom or self.width() <= 10 or not self.isVisible():
+            self._animating = False
             self._pill_x = target.x()
             self._pill_w = target.width()
             self._initialized_geom = True
             self.update()
             return
 
-        self._anim_x.stop()
-        self._anim_x.setStartValue(self._pill_x)
-        self._anim_x.setEndValue(target.x())
-        self._anim_x.start()
-
-        self._anim_w.stop()
-        self._anim_w.setStartValue(self._pill_w)
-        self._anim_w.setEndValue(target.width())
-        self._anim_w.start()
+        self._start_x = self._pill_x
+        self._start_w = self._pill_w
+        self._end_x = target.x()
+        self._end_w = target.width()
+        self._anim_ms = 0.0
+        self._animating = True
+        _get_clock().register(self, self._step)
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
         rects = self._segment_rects()
         if rects and self._current_idx < len(rects):
             target = rects[self._current_idx]
-            if self._anim_x.state() != QAbstractAnimation.State.Running:
+            if not self._animating:
                 self._pill_x = target.x()
                 self._pill_w = target.width()
                 self._initialized_geom = True
@@ -400,9 +1263,10 @@ class SlidingSegmentedControl(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         outer_rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
-        painter.setPen(QPen(QColor("#2F2F35"), 1.0))
-        painter.setBrush(QColor("#121214"))
-        painter.drawRoundedRect(outer_rect, 8.0, 8.0)
+        track_bg = QColor("#EAE2D0" if self._compact else "#EFE9DA")
+        painter.setPen(QPen(QColor(PALETTE["barline"]), 1.0))
+        painter.setBrush(track_bg)
+        painter.drawRoundedRect(outer_rect, 2.0, 2.0)
 
         rects = self._segment_rects()
         if not self._initialized_geom and rects:
@@ -411,40 +1275,31 @@ class SlidingSegmentedControl(QWidget):
             self._pill_w = t.width()
             self._initialized_geom = True
 
-        # 悬停微弱高亮槽
         if 0 <= self._hover_idx < len(rects) and self._hover_idx != self._current_idx:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#202024"))
-            painter.drawRoundedRect(rects[self._hover_idx].adjusted(1, 1, -1, -1), 6.0, 6.0)
+            painter.setBrush(QColor(PALETTE["paper_hover"]))
+            painter.drawRoundedRect(rects[self._hover_idx].adjusted(1, 1, -1, -1), 1.5, 1.5)
 
-        # 滑动选中实体胶囊
+        margin_v = 2.5 if self._compact else 3.0
         if self._pill_w > 2.0:
-            pill_rect = QRectF(self._pill_x, 3.0, self._pill_w, self.height() - 6.0)
-            if self._accent_style:
-                painter.setPen(QPen(QColor("#F2AC4A"), 1.0))
-                painter.setBrush(QColor("#E59424"))
-            else:
-                painter.setPen(QPen(QColor("#C88428"), 1.0))
-                painter.setBrush(QColor("#2B261E"))
-            painter.drawRoundedRect(pill_rect, 6.0, 6.0)
+            pill_rect = QRectF(self._pill_x, margin_v, self._pill_w, self.height() - margin_v * 2.0)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(PALETTE["seal_ink_bg"]))
+            painter.drawRoundedRect(pill_rect, 1.8, 1.8)
 
-        # 绘制文案
         font = QFont(self.font())
-        font.setPointSizeF(9.0 if self._compact else 9.5)
         for idx, ((_val, label), rect) in enumerate(zip(self._items, rects)):
             is_sel = idx == self._current_idx
-            font.setWeight(QFont.Weight.DemiBold if is_sel else QFont.Weight.Normal)
+            font.setWeight(QFont.Weight.Bold if is_sel or not self._compact else QFont.Weight.DemiBold)
             painter.setFont(font)
             if not self.isEnabled():
-                painter.setPen(QColor("#52525B"))
-            elif is_sel and self._accent_style:
-                painter.setPen(QColor("#14110C"))
+                painter.setPen(QColor("#A09582"))
             elif is_sel:
-                painter.setPen(QColor("#F7C26E"))
+                painter.setPen(QColor(PALETTE["seal_ink_fg"]))
             elif idx == self._hover_idx:
-                painter.setPen(QColor("#ECECEF"))
+                painter.setPen(QColor(PALETTE["ink_deep"]))
             else:
-                painter.setPen(QColor("#9A9AA3"))
+                painter.setPen(QColor(PALETTE["ink_sub"]))
             display_txt = painter.fontMetrics().elidedText(
                 label, Qt.TextElideMode.ElideRight, max(int(rect.width()) - 6, 12)
             )
@@ -452,16 +1307,15 @@ class SlidingSegmentedControl(QWidget):
 
 
 class AnimatedStackedWidget(QStackedWidget):
-    """支持水平错位平滑滑动与淡出交叉过渡的多页面容器。"""
+    """支持乐谱书页高刷左右轻翻动画的多页面容器。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._anim: Optional[QVariantAnimation] = None
         self._overlay: Optional[_TransitionOverlay] = None
 
     def setCurrentIndexAnimated(self, target_index: int) -> None:  # noqa: N802
-        """从当前页平滑滑动交叉过渡到目标页面。"""
+        """从当前页以屏幕原生刷新率平滑轻翻至目标页面。"""
         old_idx = self.currentIndex()
         if target_index == old_idx or target_index < 0 or target_index >= self.count():
             self.setCurrentIndex(target_index)
@@ -486,38 +1340,30 @@ class AnimatedStackedWidget(QStackedWidget):
 
         direction = 1 if target_index > old_idx else -1
 
-        if self._anim is not None:
-            self._anim.stop()
         if self._overlay is not None:
-            self._overlay.deleteLater()
+            old_ov = self._overlay
             self._overlay = None
+            _get_clock().unregister(old_ov)
+            try:
+                old_ov.hide()
+                old_ov.deleteLater()
+            except RuntimeError:
+                pass
 
         overlay = _TransitionOverlay(old_pix, new_pix, direction, self)
+        overlay.destroyed.connect(lambda _obj=None, target=overlay: self._on_overlay_destroyed(target))
         overlay.setGeometry(self.rect())
         overlay.show()
         overlay.raise_()
         self._overlay = overlay
 
-        anim = QVariantAnimation(self)
-        anim.setDuration(230)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        anim.valueChanged.connect(overlay.set_progress)
-
-        def _done() -> None:
-            if self._overlay is overlay:
-                overlay.hide()
-                overlay.deleteLater()
-                self._overlay = None
-
-        anim.finished.connect(_done)
-        self._anim = anim
-        anim.start()
+    def _on_overlay_destroyed(self, target: QWidget) -> None:
+        if self._overlay is target:
+            self._overlay = None
 
 
 class _TransitionOverlay(QWidget):
-    """仅在页面切换 230ms 期间存在的临时渲染覆层。"""
+    """仅在翻页 230ms 期间存在的高刷书页平滑渲染覆层（免整屏图片透明乘法，稳跑 160Hz）。"""
 
     def __init__(
         self,
@@ -530,117 +1376,152 @@ class _TransitionOverlay(QWidget):
         self._old_pix = old_pix
         self._new_pix = new_pix
         self._direction = direction
+        self._elapsed = 0.0
+        self._duration = 230.0
         self._progress = 0.0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
+        _get_clock().register(self, self._step)
 
-    def set_progress(self, value: float) -> None:
-        self._progress = float(value)
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        self._elapsed += dt_ms
+        t = min(1.0, self._elapsed / self._duration)
+        self._progress = _ease_out_cubic(t)
         self.update()
+        if t >= 1.0:
+            self.hide()
+            self.deleteLater()
+            return False
+        return True
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor("#161618"))
+        p = self._progress
+        w = float(self.width())
+        h = float(self.height())
+        painter.fillRect(self.rect(), QColor(PALETTE["paper_sheet"]))
 
-        shift = min(self.width() * 0.14, 110.0)
-        old_dx = -self._direction * shift * self._progress
-        new_dx = self._direction * shift * (1.0 - self._progress)
-
-        painter.setOpacity(max(0.0, 1.0 - self._progress * 1.15))
-        painter.drawPixmap(QPointF(old_dx, 0.0), self._old_pix)
-
-        painter.setOpacity(min(1.0, 0.25 + self._progress * 0.75))
-        painter.drawPixmap(QPointF(new_dx, 0.0), self._new_pix)
+        # 分段零开销纯不透明块拷贝（opacity=1.0 触发 Qt SIMD memcpy）：
+        # 前半程旧页顺滑推出 + 纸影渐合；后半程新页从旁轻落滑入 + 纸纱迅速褪去
+        shift = min(w * 0.055, 56.0)
+        if p < 0.38:
+            sub = p / 0.38
+            dx = -self._direction * shift * sub
+            painter.drawPixmap(QPointF(dx, 0.0), self._old_pix)
+            veil_alpha = round(170 * sub)
+            if veil_alpha > 0:
+                painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(246, 241, 229, veil_alpha))
+        else:
+            sub = (p - 0.38) / 0.62
+            dx = self._direction * shift * (1.0 - sub)
+            painter.drawPixmap(QPointF(dx, 0.0), self._new_pix)
+            veil_alpha = round(170 * (1.0 - sub))
+            if veil_alpha > 0:
+                painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(246, 241, 229, veil_alpha))
 
 
 class AudioLevelMeter(QWidget):
-    """专业音频控制台风格多柱电平跳动指示器，用于实时传达后台活跃工作状态。"""
+    """古典水墨 5 根音叉节拍竖线指示器：同步屏幕高刷，待机灰墨，运行中流畅跃动。"""
 
     def __init__(self, bars: int = 5, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._bars = bars
         self._active = False
         self._phase = 0.0
-        self._levels = [0.16] * bars
+        self._levels = [0.22] * bars
+        self.setFixedSize(bars * 5 + 8, 20)
 
-        self.setFixedSize(bars * 6 + 6, 20)
-        self._timer = QTimer(self)
-        self._timer.setInterval(45)
-        self._timer.timeout.connect(self._tick)
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
     def set_active(self, active: bool) -> None:
-        """开启或停止音频律动动画；停止后平滑回落到低亮待机状态。"""
+        """开启或停止水墨节拍竖线跃动。"""
         self._active = active
-        if active:
-            if not self._timer.isActive():
-                self._timer.start()
-        elif not self._timer.isActive():
+        if active or any(abs(lv - 0.22) > 0.02 for lv in self._levels):
+            if self.isVisible():
+                _get_clock().register(self, self._step)
+        else:
             self.update()
 
     def _tick(self) -> None:
+        """供外部单帧预览调用。"""
+        self._step(33.0, 0.0)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        k = 1.0 - math.exp(-dt_ms / 48.0)
         if self._active:
-            self._phase += 0.24
+            self._phase += dt_ms * 0.0062
             for i in range(self._bars):
-                wave = 0.5 + 0.45 * math.sin(self._phase * (1.0 + i * 0.17) + i * 1.15)
-                self._levels[i] = self._levels[i] * 0.35 + wave * 0.65
-        else:
-            settled = True
-            for i in range(self._bars):
-                self._levels[i] += (0.16 - self._levels[i]) * 0.28
-                if abs(self._levels[i] - 0.16) > 0.02:
-                    settled = False
-            if settled:
-                self._levels = [0.16] * self._bars
-                self._timer.stop()
+                wave = 0.52 + 0.44 * math.sin(self._phase * (1.0 + i * 0.19) + i * 1.18)
+                self._levels[i] += (wave - self._levels[i]) * k
+            self.update()
+            return True
+
+        settled = True
+        for i in range(self._bars):
+            self._levels[i] += (0.22 - self._levels[i]) * k
+            if abs(self._levels[i] - 0.22) > 0.015:
+                settled = False
+        if settled:
+            self._levels = [0.22] * self._bars
+            self.update()
+            return False
         self.update()
+        return True
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        h = self.height() - 4
-        bar_w = 3.2
-        gap = 2.6
+        h = self.height() - 2
+        bar_w = 2.0
+        gap = 3.0
         for i, level in enumerate(self._levels):
-            bar_h = max(3.0, h * level)
+            bar_h = max(4.0, h * level)
             x = 2.0 + i * (bar_w + gap)
-            y = 2.0 + (h - bar_h)
-            if not self._active and level <= 0.18:
-                color = QColor("#3E3E45")
-            elif level > 0.78:
-                color = QColor("#F2A53B")
-            else:
-                color = QColor("#34C77B")
+            y = 1.0 + (h - bar_h)
+            color = (
+                QColor(PALETTE["ink_faint"])
+                if not self._active and level <= 0.24
+                else QColor(PALETTE["ink_deep"])
+            )
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 1.5, 1.5)
+            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 1.0, 1.0)
 
 
 class CollapsiblePanel(QWidget):
-    """随着工作流模式切换而平滑展开/折叠高度的策略子面板。"""
+    """随着分离模式切换而高刷平滑展开/折叠高度的策略子面板。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._expanded = False
+        self._cur_h = 0.0
+        self._start_h = 0.0
+        self._end_h = 0.0
+        self._elapsed = 0.0
+        self._dur = 210.0
+        self._animating = False
         self.setMaximumHeight(0)
         self.setVisible(False)
 
-        self._anim = QPropertyAnimation(self, b"maximumHeight", self)
-        self._anim.setDuration(190)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.finished.connect(self._on_finished)
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
     def set_expanded(self, expanded: bool, animate: bool = True) -> None:
-        """展开或收起策略子区；仅在内容变化时触发高度过渡。"""
+        """展开或收起策略子区；仅在状态变化时触发高度过渡。"""
         if expanded == self._expanded:
             return
         self._expanded = expanded
 
         layout = self.layout()
-        target_h = max(layout.sizeHint().height(), 1) if layout is not None else 40
+        target_h = float(max(layout.sizeHint().height(), 1) if layout is not None else 42)
 
-        self._anim.stop()
-        if not animate:
+        if not animate or not self.isVisible() and not expanded:
+            self._animating = False
             if expanded:
                 self.setVisible(True)
                 self.setMaximumHeight(16777215)
@@ -651,48 +1532,74 @@ class CollapsiblePanel(QWidget):
 
         if expanded:
             self.setVisible(True)
-            self._anim.setStartValue(max(0, self.height()))
-            self._anim.setEndValue(target_h)
+            self._start_h = float(max(0, self.height()))
+            self._end_h = target_h
         else:
-            self._anim.setStartValue(self.height())
-            self._anim.setEndValue(0)
-        self._anim.start()
+            self._start_h = float(self.height())
+            self._end_h = 0.0
 
-    def _on_finished(self) -> None:
-        if self._expanded:
-            self.setMaximumHeight(16777215)
-        else:
-            self.setVisible(False)
+        self._elapsed = 0.0
+        self._animating = True
+        _get_clock().register(self, self._step)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        if not self._animating:
+            return False
+        self._elapsed += dt_ms
+        t = min(1.0, self._elapsed / self._dur)
+        k = _ease_out_cubic(t)
+        h_val = round(self._start_h + (self._end_h - self._start_h) * k)
+        self.setMaximumHeight(max(0, h_val))
+        if t >= 1.0:
+            self._animating = False
+            if self._expanded:
+                self.setMaximumHeight(16777215)
+            else:
+                self.setVisible(False)
+            return False
+        return True
 
 
 class SmoothProgressBar(QProgressBar):
-    """支持值插值过渡动画的 VU 进度条。"""
+    """古典钢笔墨线进度槽：同步高刷数值插值平滑过渡。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setRange(0, 1000)
         self.setValue(0)
         self.setTextVisible(False)
-        self._anim = QPropertyAnimation(self, b"value", self)
-        self._anim.setDuration(180)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.setFixedHeight(7)
+        self._cur_val = 0.0
+        self._target_val = 0.0
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
     def setAnimatedPercent(self, percent: float, immediate: bool = False) -> None:
         """以 0~100 的百分比平滑更新进度条数值。"""
         clamped = max(0.0, min(100.0, float(percent)))
-        target = int(round(clamped * 10))
-        if immediate or abs(target - self.value()) <= 1:
-            self._anim.stop()
-            self.setValue(target)
+        target = float(round(clamped * 10))
+        self._target_val = target
+        if immediate or not self.isVisible() or abs(target - self._cur_val) <= 1.0:
+            self._cur_val = target
+            self.setValue(int(round(target)))
             return
-        self._anim.stop()
-        self._anim.setStartValue(self.value())
-        self._anim.setEndValue(target)
-        self._anim.start()
+        _get_clock().register(self, self._step)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        k = 1.0 - math.exp(-dt_ms / 55.0)
+        self._cur_val += (self._target_val - self._cur_val) * k
+        if abs(self._target_val - self._cur_val) < 0.8:
+            self._cur_val = self._target_val
+            self.setValue(int(round(self._target_val)))
+            return False
+        self.setValue(int(round(self._cur_val)))
+        return True
 
 
 class WorkflowModeCard(QFrame):
-    """带平滑悬停高光、选中 LED 灯条展开动画的工作流卡片。"""
+    """古典乐章模式卡片：高刷同步的左墨柱与花体 `{` 大括号展开及悬停位移过渡。"""
 
     clicked = Signal(str)
 
@@ -703,25 +1610,17 @@ class WorkflowModeCard(QFrame):
         self._selected = False
         self._locked = False
         self._hover_t = 0.0
+        self._target_hover = 0.0
         self._select_t = 0.0
+        self._target_select = 0.0
 
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty("selected", False)
         self.setProperty("locked", False)
 
-        self._hover_anim = QVariantAnimation(self)
-        self._hover_anim.setDuration(140)
-        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._hover_anim.valueChanged.connect(self._on_hover_step)
-
-        self._select_anim = QVariantAnimation(self)
-        self._select_anim.setDuration(200)
-        self._select_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._select_anim.valueChanged.connect(self._on_select_step)
-
-        root = QVBoxLayout(self)
-        root.setContentsMargins(14, 8, 12, 8)
-        root.setSpacing(3)
+        self._root_layout = QVBoxLayout(self)
+        self._root_layout.setContentsMargins(22, 5, 11, 5)
+        self._root_layout.setSpacing(1)
 
         top_row = QHBoxLayout()
         top_row.setContentsMargins(0, 0, 0, 0)
@@ -729,36 +1628,54 @@ class WorkflowModeCard(QFrame):
 
         self.title_label = QLabel(spec.title)
         self.title_label.setObjectName("ModeTitle")
+        self.title_label.setFont(resolve_serif_font(10.5, title=True, bold=True))
         self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         top_row.addWidget(self.title_label)
 
         self.badge_label = QLabel(spec.badge)
         self.badge_label.setObjectName("BadgeInfo")
+        self.badge_label.setFont(resolve_serif_font(8.8, bold=True))
         self.badge_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         top_row.addWidget(self.badge_label)
         top_row.addStretch()
 
         self.status_pill = QLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
+        self.status_pill.setFont(resolve_serif_font(8.8))
         self.status_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         top_row.addWidget(self.status_pill)
-        root.addLayout(top_row)
+        self._root_layout.addLayout(top_row)
 
         self.subtitle_label = QLabel(spec.subtitle)
         self.subtitle_label.setObjectName("ModeSubtitle")
+        self.subtitle_label.setFont(resolve_serif_font(9.2))
         self.subtitle_label.setWordWrap(True)
-        root.addWidget(self.subtitle_label)
+        self._root_layout.addWidget(self.subtitle_label)
 
-    def _on_hover_step(self, val: float) -> None:
-        self._hover_t = float(val)
-        self.update()
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
-    def _on_select_step(self, val: float) -> None:
-        self._select_t = float(val)
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        kh = 1.0 - math.exp(-dt_ms / 48.0)
+        ks = 1.0 - math.exp(-dt_ms / 66.0)
+        self._hover_t += (self._target_hover - self._hover_t) * kh
+        self._select_t += (self._target_select - self._select_t) * ks
+
+        done_h = abs(self._target_hover - self._hover_t) < 0.003
+        done_s = abs(self._target_select - self._select_t) < 0.003
+        if done_h:
+            self._hover_t = self._target_hover
+        if done_s:
+            self._select_t = self._target_select
+
+        shift = round(2.5 * self._hover_t * (1.0 - self._select_t))
+        self._root_layout.setContentsMargins(22 + shift, 5, 11, 5)
         self.update()
+        return not (done_h and done_s)
 
     def update_state(self, *, selected: bool, missing_models: List[ModelSpec]) -> None:
-        """刷新卡片选中态与缺失模型锁定态，并触发指示灯平滑展开/收起动画。"""
+        """刷新卡片选中态与缺失模型锁定态，并触发高刷大括号展开/收起动画。"""
         locked = len(missing_models) > 0
         eff_selected = selected and not locked
         self._locked = locked
@@ -767,16 +1684,17 @@ class WorkflowModeCard(QFrame):
 
         if eff_selected != self._selected:
             self._selected = eff_selected
-            self._select_anim.stop()
-            self._select_anim.setStartValue(self._select_t)
-            self._select_anim.setEndValue(1.0 if eff_selected else 0.0)
-            self._select_anim.start()
+            self._target_select = 1.0 if eff_selected else 0.0
+            if self.isVisible():
+                _get_clock().register(self, self._step)
+            else:
+                self._select_t = self._target_select
 
         if locked:
-            self.status_pill.setText(f"需获取 {len(missing_models)} 个模型")
+            self.status_pill.setText(f"需获取 {len(missing_models)} 项")
             self.status_pill.setObjectName("BadgeMissing")
         else:
-            self.status_pill.setText("已就绪")
+            self.status_pill.setText("✓ 已就绪")
             self.status_pill.setObjectName("BadgeReady")
 
         repolish(self.status_pill)
@@ -784,18 +1702,14 @@ class WorkflowModeCard(QFrame):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._hovered = True
-        self._hover_anim.stop()
-        self._hover_anim.setStartValue(self._hover_t)
-        self._hover_anim.setEndValue(1.0)
-        self._hover_anim.start()
+        self._target_hover = 1.0
+        _get_clock().register(self, self._step)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
         self._hovered = False
-        self._hover_anim.stop()
-        self._hover_anim.setStartValue(self._hover_t)
-        self._hover_anim.setEndValue(0.0)
-        self._hover_anim.start()
+        self._target_hover = 0.0
+        _get_clock().register(self, self._step)
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -808,55 +1722,165 @@ class WorkflowModeCard(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        base_bg = QColor("#1D1D20") if self._locked else QColor("#232327")
-        hover_bg = QColor("#242220") if self._locked else QColor("#2C2C31")
-        sel_bg = QColor("#2E261A")
+        base_bg = QColor("#F2ECE0") if self._locked else QColor("#FAF7EE")
+        hover_bg = QColor("#EDE5D5") if self._locked else QColor(PALETTE["paper_hover"])
+        sel_bg = QColor(PALETTE["paper_selected"])
 
         bg = _lerp_color(base_bg, hover_bg, self._hover_t)
         bg = _lerp_color(bg, sel_bg, self._select_t)
 
-        base_border = QColor("#36363B") if not self._locked else QColor("#38342D")
-        hover_border = QColor("#C88628") if self._locked else QColor("#4C4C55")
-        sel_border = QColor("#E59424")
+        base_border = QColor("#BDB19B") if self._locked else QColor(PALETTE["stave_line"])
+        hover_border = QColor(PALETTE["brass_note"]) if self._locked else QColor(PALETTE["barline"])
+        sel_border = QColor(PALETTE["barline_heavy"])
 
         border = _lerp_color(base_border, hover_border, self._hover_t)
         border = _lerp_color(border, sel_border, self._select_t)
 
-        pen = QPen(border, 1.3 if self._select_t > 0.3 else 1.0)
+        pen = QPen(border, 1.0)
         if self._locked and not self._selected:
             pen.setStyle(Qt.PenStyle.DashLine)
 
         painter.setPen(pen)
         painter.setBrush(bg)
-        rect = QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5)
-        painter.drawRoundedRect(rect, 9.0, 9.0)
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        painter.drawRoundedRect(rect, 2.0, 2.0)
 
-        # 选中时左侧暖琥珀 LED 灯条从上下展开
         if self._select_t > 0.02:
-            bar_h = max(4.0, (self.height() - 16.0) * self._select_t)
-            bar_y = (self.height() - bar_h) * 0.5
+            inner_col = QColor(23, 21, 18, round(30 * self._select_t))
+            painter.setPen(QPen(inner_col, 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1.0, 1.0, -1.0, -1.0), 1.5, 1.5)
+
+            bar_h = float(self.height()) * self._select_t
+            bar_y = (float(self.height()) - bar_h) * 0.5
             painter.setPen(Qt.PenStyle.NoPen)
-            bar_col = QColor("#E59424")
+            bar_col = QColor(PALETTE["ink_deep"])
             bar_col.setAlphaF(self._select_t)
             painter.setBrush(bar_col)
-            painter.drawRoundedRect(QRectF(4.0, bar_y, 3.5, bar_h), 1.75, 1.75)
+            painter.drawRect(QRectF(0.0, bar_y, 4.0, bar_h))
+
+            painter.save()
+            scale = 0.65 + 0.35 * self._select_t
+            painter.translate(13.5, float(self.height()) * 0.5 - 1.0)
+            painter.scale(scale, scale)
+            painter.setFont(QFont("Georgia", 17))
+            brace_col = QColor(PALETTE["ink_deep"])
+            brace_col.setAlphaF(self._select_t)
+            painter.setPen(brace_col)
+            painter.drawText(QRectF(-8.0, -14.0, 16.0, 28.0), Qt.AlignmentFlag.AlignCenter, "{")
+            painter.restore()
+
+
+class _FlowMeasureItem(QWidget):
+    """乐谱小节流程节点与小节线分隔符：零 QGraphicsOpacityEffect，直接高刷自绘无闪烁入场。"""
+
+    def __init__(
+        self,
+        text: str,
+        *,
+        is_chip: bool,
+        is_accent: bool = False,
+        delay_ms: float = 0.0,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._text = text
+        self._is_chip = is_chip
+        self._is_accent = is_accent
+        self._delay_ms = delay_ms
+        self._elapsed_ms = 0.0
+        self._dur_ms = 210.0
+        self._alpha = 0.0
+        self._offset_x = -6.0
+        self._offset_y = 2.0
+
+        self.setFont(
+            resolve_serif_font(9.0 if is_chip else 9.8, title=(not is_chip), bold=is_chip)
+        )
+        fm = self.fontMetrics()
+        if is_chip:
+            w = fm.horizontalAdvance(text) + 20
+            h = max(24, fm.height() + 8)
+        else:
+            w = fm.horizontalAdvance(text) + 4
+            h = max(24, fm.height() + 4)
+        self.setFixedSize(w, h)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+    def start_reveal(self, immediate: bool = False) -> None:
+        if immediate or not self.isVisible():
+            self._alpha = 1.0
+            self._offset_x = 0.0
+            self._offset_y = 0.0
+            self.update()
+            return
+        self._elapsed_ms = 0.0
+        self._alpha = 0.0
+        self._offset_x = -6.0
+        self._offset_y = 2.0
+        _get_clock().register(self, self._step)
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        self._elapsed_ms += dt_ms
+        if self._elapsed_ms < self._delay_ms:
+            return True
+        p = min(1.0, (self._elapsed_ms - self._delay_ms) / self._dur_ms)
+        k = _ease_out_cubic(p)
+        self._alpha = k
+        self._offset_x = -6.0 * (1.0 - k)
+        self._offset_y = 2.0 * (1.0 - k)
+        self.update()
+        return p < 1.0
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        if self._alpha <= 0.01:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._alpha)
+        painter.translate(self._offset_x, self._offset_y)
+        painter.setFont(self.font())
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        if self._is_chip:
+            if self._is_accent:
+                bg = QColor("#221F1A")
+                bd = QColor("#171512")
+                fg = QColor("#F8F4EA")
+            else:
+                bg = QColor(PALETTE["paper_folio"])
+                bd = QColor(PALETTE["barline"])
+                fg = QColor(PALETTE["ink_body"])
+            painter.setPen(QPen(bd, 1.0))
+            painter.setBrush(bg)
+            painter.drawRoundedRect(rect, 2.0, 2.0)
+            painter.setPen(fg)
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
+        else:
+            painter.setPen(QColor(PALETTE["ink_faint"]))
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._text)
 
 
 class PipelineFlowBar(QFrame):
-    """可视化展示当前工作流阶段路径，支持自动折行与节点错峰依次渐入动效。"""
+    """五线谱流程预览条：底层横贯 5 条淡谱线，前景小节节点错峰无缝入场（零闪烁）。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("FlowBanner")
-        self._layout = FlowLayout(self, margin=8, h_spacing=5, v_spacing=5)
-        self._stagger_timers: List[QTimer] = []
+        self._layout = FlowLayout(self, margin=7, h_spacing=5, v_spacing=5)
+        self._last_nodes: Optional[List[Tuple[str, bool]]] = None
 
     def set_nodes(self, nodes: List[Tuple[str, bool]]) -> None:
-        """重绘流程节点并触发错峰渐入动画。"""
-        for t in self._stagger_timers:
-            t.stop()
-            t.deleteLater()
-        self._stagger_timers.clear()
+        """仅在流程实际变化时重建节点并播放平滑错峰渐入，彻底杜绝先亮后暗闪烁。"""
+        snapshot = list(nodes)
+        if self._last_nodes == snapshot:
+            return
+        self._last_nodes = snapshot
 
         while self._layout.count():
             item = self._layout.takeAt(0)
@@ -864,61 +1888,129 @@ class PipelineFlowBar(QFrame):
                 continue
             widget = item.widget()
             if widget is not None:
+                _get_clock().unregister(widget)
+                widget.hide()
                 widget.deleteLater()
 
-        created_widgets: List[QWidget] = []
-        for idx, (text, is_accent) in enumerate(nodes):
+        immediate = not self.isVisible()
+        created: List[_FlowMeasureItem] = []
+        for idx, (text, is_accent) in enumerate(snapshot):
+            delay = idx * 42.0
             if idx > 0:
-                arrow = QLabel("→")
-                arrow.setObjectName("FlowArrow")
+                arrow = _FlowMeasureItem("→", is_chip=False, delay_ms=max(0.0, delay - 18.0))
                 self._layout.addWidget(arrow)
-            pill = QLabel(text)
-            pill.setObjectName("FlowNodeAccent" if is_accent else "FlowNode")
-            pill.setWordWrap(False)
+                created.append(arrow)
+            pill = _FlowMeasureItem(text, is_chip=True, is_accent=is_accent, delay_ms=delay)
             self._layout.addWidget(pill)
-            created_widgets.append(pill)
+            created.append(pill)
 
         self._layout.invalidate()
         self.updateGeometry()
+        for item_w in created:
+            item_w.start_reveal(immediate=immediate)
 
-        for idx, w in enumerate(created_widgets):
-            timer = QTimer(self)
-            timer.setSingleShot(True)
-            timer.timeout.connect(lambda target=w: fade_in_widget(target, duration=150))
-            timer.start(idx * 45)
-            self._stagger_timers.append(timer)
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        w = float(self.width())
+        h = float(self.height())
+
+        painter.setPen(QPen(QColor(PALETTE["stave_line"]), 1.0))
+        painter.setBrush(QColor(PALETTE["paper_recess"]))
+        painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 2.0, 2.0)
+
+        top_y = max(6.0, (h - 32.0) * 0.5)
+        painter.setPen(QPen(QColor(179, 168, 148, 78), 1.0))
+        for i in range(5):
+            y = round(top_y + i * 8.0) + 0.5
+            if 2.0 < y < h - 2.0:
+                painter.drawLine(QPointF(1.0, y), QPointF(w - 1.0, y))
+
+
+class _GhostSlideOverlay(QWidget):
+    """完成曲目从待分离曲单向右淡隐滑出的高刷残影覆层。"""
+
+    def __init__(self, pix: QPixmap, start_pos: QPoint, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._pix = pix
+        self._elapsed = 0.0
+        self._duration = 240.0
+        self._progress = 0.0
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setGeometry(start_pos.x(), start_pos.y(), pix.width() + 36, pix.height())
+        self.show()
+        self.raise_()
+        _get_clock().register(self, self._step)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        self._elapsed += dt_ms
+        t = min(1.0, self._elapsed / self._duration)
+        self._progress = _ease_out_cubic(t)
+        self.update()
+        if t >= 1.0:
+            self.hide()
+            self.deleteLater()
+            return False
+        return True
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setOpacity(max(0.0, 1.0 - self._progress))
+        painter.drawPixmap(QPointF(28.0 * self._progress, 0.0), self._pix)
 
 
 class AudioDropListWidget(QListWidget):
-    """无 repolish 冲突的原生拖放音频队列控件，直接通过 viewport 事件与自绘实现完整拖放体验。"""
+    """五线谱手稿纸空白曲单：脏区剪裁五线谱自绘、中央虚线引导卡、高刷拖入高亮与完成滑出动效。"""
 
     paths_dropped = Signal(list)
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._drag_t = 0.0
+        self._target_drag = 0.0
         self.setAcceptDrops(True)
         self.setDragEnabled(False)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DropOnly)
         self.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.setAlternatingRowColors(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.setFont(resolve_serif_font(9.6))
         self.viewport().setAcceptDrops(True)
         self.viewport().installEventFilter(self)
 
-        self._drag_anim = QVariantAnimation(self)
-        self._drag_anim.setDuration(140)
-        self._drag_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._drag_anim.valueChanged.connect(self._on_drag_anim)
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
 
-    def _on_drag_anim(self, val: float) -> None:
-        self._drag_t = float(val)
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        k = 1.0 - math.exp(-dt_ms / 45.0)
+        self._drag_t += (self._target_drag - self._drag_t) * k
+        if abs(self._target_drag - self._drag_t) < 0.003:
+            self._drag_t = self._target_drag
+            self.viewport().update()
+            return False
         self.viewport().update()
+        return True
 
     def _set_drag_highlight(self, active: bool) -> None:
-        self._drag_anim.stop()
-        self._drag_anim.setStartValue(self._drag_t)
-        self._drag_anim.setEndValue(1.0 if active else 0.0)
-        self._drag_anim.start()
+        self._target_drag = 1.0 if active else 0.0
+        if self.isVisible():
+            _get_clock().register(self, self._step)
+
+    def trigger_row_slide_out(self, row: int) -> None:
+        """在移除完成行前捕捉像素快照，于视口上播放向右淡隐滑出残影动画。"""
+        if not self.isVisible() or row < 0 or row >= self.count():
+            return
+        item = self.item(row)
+        if item is None:
+            return
+        rect = self.visualItemRect(item)
+        if rect.isEmpty() or not self.viewport().rect().intersects(rect):
+            return
+        pix = self.viewport().grab(rect)
+        _GhostSlideOverlay(pix, rect.topLeft(), self.viewport())
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
         if watched is self.viewport():
@@ -967,36 +2059,69 @@ class AudioDropListWidget(QListWidget):
         super().dropEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        vp_rect = self.viewport().rect()
+        dirty = event.rect()
+        bg_painter = QPainter(self.viewport())
+        bg_painter.fillRect(dirty, QColor("#FAF6EB"))
+
+        stave_pen = QPen(QColor(179, 168, 148, 72), 1.0)
+        bg_painter.setPen(stave_pen)
+        period = 66
+        first_group = max(0, (dirty.top() - 14 - 32) // period)
+        y_base = 14 + first_group * period
+        while y_base <= dirty.bottom() and y_base < vp_rect.height():
+            for line_idx in range(5):
+                y = y_base + line_idx * 8
+                if dirty.top() - 1 <= y <= dirty.bottom() + 1 and y < vp_rect.height():
+                    bg_painter.drawLine(dirty.left(), y, dirty.right(), y)
+            y_base += period
+        bg_painter.end()
+
         super().paintEvent(event)
+
         painter = QPainter(self.viewport())
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         if self.count() == 0:
-            text_color = _lerp_color(QColor("#787882"), QColor("#F2A53B"), self._drag_t)
-            painter.setPen(text_color)
+            box_w = min(float(vp_rect.width()) - 36.0, 390.0)
+            box_h = 74.0
+            box = QRectF(
+                (vp_rect.width() - box_w) * 0.5,
+                (vp_rect.height() - box_h) * 0.5,
+                box_w,
+                box_h,
+            )
+            box_border = _lerp_color(QColor(PALETTE["barline"]), QColor(PALETTE["ink_deep"]), self._drag_t)
+            painter.setPen(QPen(box_border, 1.2 if self._drag_t > 0.3 else 1.0, Qt.PenStyle.DashLine))
+            painter.setBrush(QColor(250, 246, 235, 238))
+            painter.drawRoundedRect(box, 2.0, 2.0)
+
+            painter.setFont(resolve_serif_font(10.8, title=True, bold=True))
+            painter.setPen(QColor(PALETTE["ink_deep"]))
             painter.drawText(
-                self.viewport().rect().adjusted(24, 24, -24, -24),
+                box.adjusted(10, 12, -10, -28),
                 Qt.AlignmentFlag.AlignCenter,
-                "把音频文件或整文件夹拖到这里\n支持 WAV / FLAC / MP3 / M4A / OGG / AAC / OPUS\n也可点击上方“添加音频文件 / 添加文件夹”按钮",
+                "♩ 将音频文件或文件夹拖放至五线谱",
+            )
+
+            painter.setFont(resolve_serif_font(9.2))
+            painter.setPen(QColor(PALETTE["ink_sub"]))
+            painter.drawText(
+                box.adjusted(10, 38, -10, -8),
+                Qt.AlignmentFlag.AlignCenter,
+                "支持 WAV / FLAC / MP3 / M4A / OGG / AAC / OPUS · 完成即自动移除",
             )
 
         if self._drag_t > 0.02:
-            fill_col = QColor("#E59424")
-            fill_col.setAlphaF(0.08 * self._drag_t)
-            border_col = QColor("#F2A53B")
-            border_col.setAlphaF(0.85 * self._drag_t)
-            pen = QPen(border_col, 1.6, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
+            fill_col = QColor(23, 21, 18, round(15 * self._drag_t))
+            border_col = QColor(23, 21, 18, round(215 * self._drag_t))
+            painter.setPen(QPen(border_col, 1.5, Qt.PenStyle.DashLine))
             painter.setBrush(fill_col)
-            painter.drawRoundedRect(
-                QRectF(self.viewport().rect()).adjusted(4, 4, -4, -4),
-                7.0,
-                7.0,
-            )
+            painter.drawRoundedRect(QRectF(vp_rect).adjusted(3, 3, -3, -3), 2.0, 2.0)
 
 
 class FileDropSectionCard(QFrame):
-    """作为外层队列容器时同样接收文件拖放，消除边框区域拖入盲点。"""
+    """作为外层队列章节容器时同样接收文件拖放，消除边框区域拖入盲点。"""
 
     paths_dropped = Signal(list)
 
@@ -1025,7 +2150,7 @@ class FileDropSectionCard(QFrame):
 
 
 class MissingModelsDialog(QDialog):
-    """当用户选择尚未下载模型的模式时，自动弹出的引导获取窗口。"""
+    """当用户点选尚未备齐权重的模式时，弹出古典乐谱出版样式的引导获取窗。"""
 
     ACTION_DOWNLOAD = 10
     ACTION_OPEN_CENTER = 11
@@ -1040,25 +2165,27 @@ class MissingModelsDialog(QDialog):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("需要模型文件")
+        self.setWindowTitle("需要准备分离模型")
         self.setModal(True)
-        self.setMinimumWidth(475)
+        self.setMinimumWidth(490)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
 
-        title = QLabel(f"使用「{mode_spec.title}」前需要先准备模型")
-        title.setStyleSheet("font-size: 15px; font-weight: 700; color: #F4F4F6;")
+        title = QLabel(f"启用「{mode_spec.title}」前需要先准备模型")
+        title.setFont(resolve_serif_font(12.5, title=True, bold=True))
+        title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         layout.addWidget(title)
 
         total_mb = sum(m.size_bytes for m in missing_models) / (1024 * 1024)
         desc = QLabel(
-            f"程序采用按需获取机制，启动时不强制等待。当前本地缺少以下 {len(missing_models)} 个模型"
+            f"为避免首次启动久等，模型已改为按需获取。当前本地缺少以下 {len(missing_models)} 个模型"
             f"（合计约 {total_mb:.1f} MB）："
         )
         desc.setWordWrap(True)
         desc.setObjectName("MutedHint")
+        desc.setFont(resolve_serif_font(9.6))
         layout.addWidget(desc)
 
         card = QFrame()
@@ -1069,7 +2196,8 @@ class MissingModelsDialog(QDialog):
         for spec in missing_models:
             row = QHBoxLayout()
             name_lbl = QLabel(f"• {spec.display_name}（{spec.filename}）")
-            name_lbl.setStyleSheet("font-weight: 600; color: #ECECEF;")
+            name_lbl.setFont(resolve_serif_font(9.8, bold=True))
+            name_lbl.setStyleSheet(f"color: {PALETTE['ink_deep']};")
             size_lbl = QLabel(spec.size_mb_text)
             size_lbl.setObjectName("BadgeMissing")
             row.addWidget(name_lbl)
@@ -1080,14 +2208,16 @@ class MissingModelsDialog(QDialog):
 
         tip = QLabel(
             "自动下载支持国内镜像、海外官方与智能双线断点续传；"
-            "如果使用 123 网盘下载，可前往模型中心直接拖入 .ckpt 文件。"
+            "如果使用 123 网盘下载，可前往模型与下载馆直接拖入 .ckpt 文件。"
         )
         tip.setWordWrap(True)
         tip.setObjectName("MutedHint")
+        tip.setFont(resolve_serif_font(9.4))
         layout.addWidget(tip)
 
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
         btn_cancel = QPushButton("暂不下载")
         btn_cancel.setObjectName("SecondaryButton")
@@ -1107,9 +2237,19 @@ class MissingModelsDialog(QDialog):
         btn_center.clicked.connect(lambda: self.done(self.ACTION_OPEN_CENTER))
         btn_row.addWidget(btn_center)
 
-        btn_download = QPushButton("立即自动下载")
-        btn_download.setObjectName("PrimaryCTA")
+        btn_download = EngravedInkButton("立即自动下载", hero=False)
         btn_download.clicked.connect(lambda: self.done(self.ACTION_DOWNLOAD))
         btn_row.addWidget(btn_download)
 
         layout.addLayout(btn_row)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        w = float(self.width())
+        h = float(self.height())
+        painter.fillRect(self.rect(), QColor(PALETTE["paper_sheet"]))
+        painter.setPen(QPen(QColor(PALETTE["paper_folio"]), 3.0))
+        painter.drawRect(QRectF(2.0, 2.0, w - 4.0, h - 4.0))
+        painter.setPen(QPen(QColor(PALETTE["barline_heavy"]), 1.5))
+        painter.drawRect(QRectF(0.75, 0.75, w - 1.5, h - 1.5))

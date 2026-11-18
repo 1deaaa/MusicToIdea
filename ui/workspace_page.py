@@ -1,4 +1,4 @@
-"""分离工作台主页面：本地模型门控、工作流平滑切换、拖放队列与已完成曲目自动移除。"""
+"""分离工作台主页面：古典乐谱分谱面板、五线谱曲单与雕版主分离控制台。"""
 
 from __future__ import annotations
 
@@ -36,12 +36,13 @@ from core.pipeline import (
     SeparationConfig,
     SeparationRunner,
     SUPPORTED_AUDIO_EXTENSIONS,
-    TrackResult,
     collect_audio_files,
 )
+from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
     AudioDropListWidget,
     CollapsiblePanel,
+    EngravedInkButton,
     FileDropSectionCard,
     FlowLayout,
     MissingModelsDialog,
@@ -50,6 +51,7 @@ from ui.widgets import (
     SmoothProgressBar,
     VerticalScrollArea,
     WorkflowModeCard,
+    build_folio_header,
     fade_in_widget,
 )
 
@@ -78,7 +80,7 @@ class _SeparationWorker(QObject):
             total_stems = sum(len(r.generated_files) for r in results)
             self.finished.emit(
                 True,
-                f"已完成 {len(results)} 个音频文件的分轨，共输出 {total_stems} 个音轨文件（已自动移出待分离队列）。",
+                f"已完成 {len(results)} 个音频文件的分轨，共输出 {total_stems} 个音轨文件（已自动移出待分离曲目单）。",
                 results,
             )
         except SeparationCancelledError as exc:
@@ -88,7 +90,7 @@ class _SeparationWorker(QObject):
 
 
 class WorkspacePage(QWidget):
-    """音频分离主工作台界面。"""
+    """音频分离主工作台界面（古典乐谱纸版）。"""
 
     request_download_models = Signal(list, str)  # (model_ids, unlock_mode_id)
     request_open_model_center = Signal()
@@ -125,35 +127,35 @@ class WorkspacePage(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(16, 10, 16, 10)
+        root.setSpacing(8)
 
-        # 本机尚无任何内置模型时展示顶部提示条
+        # 本机尚无任何内置模型时展示羊皮纸淡黄铜虚线引导条
         self.empty_model_banner = QFrame()
         self.empty_model_banner.setObjectName("SectionCard")
         self.empty_model_banner.setStyleSheet(
-            "QFrame#SectionCard { background-color: #241F17; border: 1px dashed #8F6427; border-radius: 9px; }"
+            "QFrame#SectionCard { background-color: #F2ECE0; border: 1px dashed #7B633A; border-radius: 2px; }"
         )
         eb_layout = QHBoxLayout(self.empty_model_banner)
-        eb_layout.setContentsMargins(14, 9, 14, 9)
+        eb_layout.setContentsMargins(14, 8, 14, 8)
         eb_layout.setSpacing(10)
 
         eb_label = QLabel(
             "本地尚未检测到任何模型权重（安装阶段已跳过阻塞下载）。"
-            "请先点击下方想要的工作模式按需下载，或前往“模型与下载中心”通过镜像或 123 网盘导入。"
+            "请点击下方分离模式按需获取，或前往「Ⅱ. 模型与下载馆」通过国内镜像与 123 网盘直拖导入。"
         )
         eb_label.setWordWrap(True)
-        eb_label.setStyleSheet("color: #ECECEF; font-size: 12px;")
+        eb_label.setFont(resolve_serif_font(9.5))
+        eb_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         eb_layout.addWidget(eb_label, stretch=1)
 
-        btn_quick_vocal = QPushButton("下载人声/伴奏模型 (255MB)")
-        btn_quick_vocal.setObjectName("PrimaryCTA")
+        btn_quick_vocal = EngravedInkButton("下载人声/伴奏模型 (255MB)", hero=False)
         btn_quick_vocal.clicked.connect(
             lambda: self.request_download_models.emit(["leap_xe"], "vocal_inst")
         )
         eb_layout.addWidget(btn_quick_vocal)
 
-        btn_go_center = QPushButton("前往模型与网盘中心")
+        btn_go_center = QPushButton("前往网盘导入")
         btn_go_center.setObjectName("SecondaryButton")
         btn_go_center.clicked.connect(self.request_open_model_center.emit)
         eb_layout.addWidget(btn_go_center)
@@ -161,16 +163,16 @@ class WorkspacePage(QWidget):
         self.empty_model_banner.setVisible(False)
         root.addWidget(self.empty_model_banner)
 
-        # 主体左右分栏 Splitter
+        # 主体左右分栏（左栏 525 基准 / 右栏自适应）
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(6)
+        splitter.setHandleWidth(8)
 
         left_scroll = self._build_left_panel()
         right_panel = self._build_right_panel()
 
         splitter.addWidget(left_scroll)
         splitter.addWidget(right_panel)
-        splitter.setSizes([505, 615])
+        splitter.setSizes([520, 600])
         splitter.setStretchFactor(0, 46)
         splitter.setStretchFactor(1, 54)
 
@@ -181,31 +183,23 @@ class WorkspacePage(QWidget):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
-        scroll.setMinimumWidth(445)
+        scroll.setMinimumWidth(365)
         self.left_scroll = scroll
 
         container = QWidget()
         container.setObjectName("ScrollContent")
         col = QVBoxLayout(container)
-        col.setContentsMargins(0, 0, 8, 4)
-        col.setSpacing(10)
+        col.setContentsMargins(0, 0, 6, 2)
+        col.setSpacing(8)
 
-        # ---- 卡片 1：工作流模式选择 ----
+        # ---- 分谱卷 I：分离模式选择 ----
         mode_card = QFrame()
         mode_card.setObjectName("SectionCard")
         mc_layout = QVBoxLayout(mode_card)
-        mc_layout.setContentsMargins(12, 10, 12, 10)
-        mc_layout.setSpacing(6)
+        mc_layout.setContentsMargins(12, 8, 12, 9)
+        mc_layout.setSpacing(5)
 
-        mc_header = QHBoxLayout()
-        mc_title = QLabel("1. 选择分离模式")
-        mc_title.setObjectName("SectionTitle")
-        mc_hint = QLabel("仅绿色已就绪模式可直接点击")
-        mc_hint.setObjectName("MutedHint")
-        mc_header.addWidget(mc_title)
-        mc_header.addStretch()
-        mc_header.addWidget(mc_hint)
-        mc_layout.addLayout(mc_header)
+        mc_layout.addLayout(build_folio_header("I. 分离模式选择", "仅已就绪模式可直接选中"))
 
         for mode_id in WORKFLOW_ORDER:
             card = WorkflowModeCard(WORKFLOW_MODES[mode_id])
@@ -213,39 +207,35 @@ class WorkspacePage(QWidget):
             self._mode_cards[mode_id] = card
             mc_layout.addWidget(card)
 
-        flow_title = QLabel("处理流程预览")
-        flow_title.setObjectName("MutedHint")
-        mc_layout.addWidget(flow_title)
-
         self.flow_bar = PipelineFlowBar()
         mc_layout.addWidget(self.flow_bar)
 
         self.mode_desc_label = QLabel("")
         self.mode_desc_label.setObjectName("MutedHint")
+        self.mode_desc_label.setFont(resolve_serif_font(9.2))
         self.mode_desc_label.setWordWrap(True)
         mc_layout.addWidget(self.mode_desc_label)
 
         col.addWidget(mode_card)
 
-        # ---- 卡片 2：策略与输出参数 ----
+        # ---- 分谱卷 II：策略与输出规格 ----
         opts_card = QFrame()
         opts_card.setObjectName("SectionCard")
         oc_layout = QVBoxLayout(opts_card)
-        oc_layout.setContentsMargins(12, 10, 12, 10)
-        oc_layout.setSpacing(8)
+        oc_layout.setContentsMargins(12, 8, 12, 9)
+        oc_layout.setSpacing(6)
 
-        oc_title = QLabel("2. 分离策略与编码参数")
-        oc_title.setObjectName("SectionTitle")
-        oc_layout.addWidget(oc_title)
+        oc_layout.addLayout(build_folio_header("II. 策略与输出规格", "Edition & Settings"))
 
-        # 可折叠子面板 A：六轨混合 / 全音轨拆解策略
+        # 可折叠抽屉 A：六轨混合 / 全音轨拆解策略
         self.hybrid_panel = CollapsiblePanel()
         hb_layout = QVBoxLayout(self.hybrid_panel)
         hb_layout.setContentsMargins(0, 0, 0, 2)
-        hb_layout.setSpacing(6)
+        hb_layout.setSpacing(5)
 
         hb_lbl = QLabel("人声与五轨乐器组合方式：")
         hb_lbl.setObjectName("MutedHint")
+        hb_lbl.setFont(resolve_serif_font(9.3))
         hb_layout.addWidget(hb_lbl)
 
         self.hybrid_selector = SlidingSegmentedControl(
@@ -263,16 +253,16 @@ class WorkspacePage(QWidget):
         hb_layout.addWidget(self.chk_keep_debug)
         oc_layout.addWidget(self.hybrid_panel)
 
-        # 可折叠子面板 B：纯人声直拆开关
+        # 可折叠抽屉 B：纯人声直拆开关
         self.pure_vocal_panel = CollapsiblePanel()
         pv_layout = QVBoxLayout(self.pure_vocal_panel)
         pv_layout.setContentsMargins(0, 0, 0, 2)
-        self.chk_skip_vocal = QCheckBox("输入音频已是纯人声（跳过人声提取，直接拆主唱与和声）")
+        self.chk_skip_vocal = QCheckBox("输入音频已是纯人声（跳过伴奏提取，直接拆主唱与和声）")
         self.chk_skip_vocal.toggled.connect(self._on_skip_vocal_toggled)
         pv_layout.addWidget(self.chk_skip_vocal)
         oc_layout.addWidget(self.pure_vocal_panel)
 
-        # 可折叠子面板 C：单模六轨纯伴奏合并开关
+        # 可折叠抽屉 C：单模六轨纯伴奏合并开关
         self.merge_acc_panel = CollapsiblePanel()
         ma_layout = QVBoxLayout(self.merge_acc_panel)
         ma_layout.setContentsMargins(0, 0, 0, 2)
@@ -283,9 +273,11 @@ class WorkspacePage(QWidget):
 
         # 输出格式滑块条
         fmt_row = QHBoxLayout()
-        fmt_row.setSpacing(8)
-        fmt_lbl = QLabel("输出格式：")
-        fmt_lbl.setObjectName("MutedHint")
+        fmt_row.setSpacing(10)
+        fmt_lbl = QLabel("输出格式")
+        fmt_lbl.setObjectName("ParamLabel")
+        fmt_lbl.setFont(resolve_serif_font(9.6, title=True, bold=True))
+        fmt_lbl.setMinimumWidth(64)
         fmt_row.addWidget(fmt_lbl)
 
         self.format_selector = SlidingSegmentedControl(
@@ -304,9 +296,11 @@ class WorkspacePage(QWidget):
 
         # Overlap 精细度滑块条
         ov_row = QHBoxLayout()
-        ov_row.setSpacing(8)
-        ov_lbl = QLabel("精细度：")
-        ov_lbl.setObjectName("MutedHint")
+        ov_row.setSpacing(10)
+        ov_lbl = QLabel("精细度")
+        ov_lbl.setObjectName("ParamLabel")
+        ov_lbl.setFont(resolve_serif_font(9.6, title=True, bold=True))
+        ov_lbl.setMinimumWidth(64)
         ov_row.addWidget(ov_lbl)
 
         self.overlap_selector = SlidingSegmentedControl(
@@ -323,14 +317,14 @@ class WorkspacePage(QWidget):
         ov_row.addStretch()
         oc_layout.addLayout(ov_row)
 
-        # 显存/速度开关（自适应流式折行，避免窄窗右侧裁切）
+        # 显存/精度开关（自适应流式折行）
         perf_wrap = QWidget()
-        perf_flow = FlowLayout(perf_wrap, margin=0, h_spacing=14, v_spacing=4)
-        self.chk_autocast = QCheckBox("FP16 混合精度加速（推荐）")
+        perf_flow = FlowLayout(perf_wrap, margin=0, h_spacing=16, v_spacing=4)
+        self.chk_autocast = QCheckBox("FP16 混合精度加速")
         self.chk_autocast.setChecked(self.hw_info.recommend_autocast)
         self.chk_autocast.setEnabled(self.hw_info.cuda_available)
 
-        self.chk_low_vram = QCheckBox("低显存分段优化 (<6GB 建议)")
+        self.chk_low_vram = QCheckBox("低显存分段优化 (<6GB)")
         self.chk_low_vram.setChecked(self.hw_info.recommend_low_vram)
         self.chk_low_vram.setEnabled(self.hw_info.cuda_available)
 
@@ -346,46 +340,43 @@ class WorkspacePage(QWidget):
 
     def _build_right_panel(self) -> QWidget:
         panel = QWidget()
-        panel.setMinimumWidth(400)
+        panel.setMinimumWidth(340)
         col = QVBoxLayout(panel)
         col.setContentsMargins(4, 0, 0, 0)
         col.setSpacing(10)
 
-        # ---- 队列卡片（外框与列表双层支持拖放，彻底消除禁用游标盲点） ----
+        # ---- 分谱卷 III：待分离曲目单（五线谱手稿拖放区） ----
         self.queue_card = FileDropSectionCard()
         self.queue_card.paths_dropped.connect(self._enqueue_paths)
         qc_layout = QVBoxLayout(self.queue_card)
-        qc_layout.setContentsMargins(14, 11, 14, 11)
+        qc_layout.setContentsMargins(14, 10, 14, 11)
         qc_layout.setSpacing(8)
+
+        self.queue_count_pill = QLabel("待处理 0 首 · 完成后自动移出")
+        self.queue_count_pill.setObjectName("FaintHint")
+        self.queue_count_pill.setFont(resolve_serif_font(9.0))
+        self.queue_count_pill.setToolTip("每首分离完成后会自动从曲目单中移出")
+        qc_layout.addLayout(build_folio_header("III. 待分离曲目单", right_widget=self.queue_count_pill))
 
         q_top_wrap = QWidget()
         q_top_flow = FlowLayout(q_top_wrap, margin=0, h_spacing=6, v_spacing=6)
 
-        q_title = QLabel("3. 待分离队列")
-        q_title.setObjectName("SectionTitle")
-        q_top_flow.addWidget(q_title)
-
-        self.queue_count_pill = QLabel("已选 0 首")
-        self.queue_count_pill.setObjectName("BadgeMuted")
-        self.queue_count_pill.setToolTip("每首分离完成后会自动从队列中移出")
-        q_top_flow.addWidget(self.queue_count_pill)
-
-        self.btn_add_files = QPushButton("添加文件")
+        self.btn_add_files = QPushButton("+ 添加音频文件")
         self.btn_add_files.setObjectName("SecondaryButton")
         self.btn_add_files.clicked.connect(self._browse_files)
         q_top_flow.addWidget(self.btn_add_files)
 
-        self.btn_add_folder = QPushButton("添加文件夹")
+        self.btn_add_folder = QPushButton("+ 添加文件夹")
         self.btn_add_folder.setObjectName("SecondaryButton")
         self.btn_add_folder.clicked.connect(self._browse_folder)
         q_top_flow.addWidget(self.btn_add_folder)
 
-        self.btn_remove_sel = QPushButton("移除")
+        self.btn_remove_sel = QPushButton("移除选中")
         self.btn_remove_sel.setObjectName("SecondaryButton")
         self.btn_remove_sel.clicked.connect(self._remove_selected_files)
         q_top_flow.addWidget(self.btn_remove_sel)
 
-        self.btn_clear_queue = QPushButton("清空")
+        self.btn_clear_queue = QPushButton("清空曲目")
         self.btn_clear_queue.setObjectName("SecondaryButton")
         self.btn_clear_queue.clicked.connect(self._clear_queue)
         q_top_flow.addWidget(self.btn_clear_queue)
@@ -399,23 +390,25 @@ class WorkspacePage(QWidget):
 
         col.addWidget(self.queue_card, stretch=4)
 
-        # ---- 输出目录与执行区 ----
+        # ---- 成谱目录、雕版黑金主按钮与钢笔进度槽 ----
         run_card = QFrame()
         run_card.setObjectName("SectionCard")
         rc_layout = QVBoxLayout(run_card)
-        rc_layout.setContentsMargins(14, 11, 14, 11)
-        rc_layout.setSpacing(9)
+        rc_layout.setContentsMargins(14, 10, 14, 11)
+        rc_layout.setSpacing(8)
 
         out_row = QHBoxLayout()
         out_row.setSpacing(8)
-        out_lbl = QLabel("输出目录：")
-        out_lbl.setObjectName("MutedHint")
+        out_lbl = QLabel("成谱目录")
+        out_lbl.setObjectName("ParamLabel")
+        out_lbl.setFont(resolve_serif_font(9.6, title=True, bold=True))
+        out_lbl.setMinimumWidth(60)
         out_row.addWidget(out_lbl)
 
         self.output_dir_edit = QLineEdit(str((self.base_dir / "output").resolve()))
         out_row.addWidget(self.output_dir_edit, stretch=1)
 
-        btn_pick_out = QPushButton("浏览...")
+        btn_pick_out = QPushButton("浏览")
         btn_pick_out.setObjectName("SecondaryButton")
         btn_pick_out.clicked.connect(self._browse_output_dir)
         out_row.addWidget(btn_pick_out)
@@ -427,15 +420,17 @@ class WorkspacePage(QWidget):
         rc_layout.addLayout(out_row)
 
         cta_row = QHBoxLayout()
-        cta_row.setSpacing(10)
+        cta_row.setSpacing(8)
+        cta_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.btn_start = QPushButton("开始音频分离")
-        self.btn_start.setObjectName("PrimaryCTA")
+        self.btn_start = EngravedInkButton("开始音轨分离提取", hero=True)
         self.btn_start.clicked.connect(self._start_separation)
         cta_row.addWidget(self.btn_start, stretch=1)
 
-        self.btn_stop = QPushButton("停止当前任务")
+        self.btn_stop = QPushButton("停止")
         self.btn_stop.setObjectName("DangerButton")
+        self.btn_stop.setFixedHeight(44)
+        self.btn_stop.setMinimumWidth(78)
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self._stop_separation)
         cta_row.addWidget(self.btn_stop)
@@ -445,36 +440,39 @@ class WorkspacePage(QWidget):
         self.progress_bar = SmoothProgressBar()
         rc_layout.addWidget(self.progress_bar)
 
-        self.status_label = QLabel("准备就绪：请选择分离模式并拖入音频文件")
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
+        self.status_label = QLabel("纸面就绪：选择分离模式并添加待分离音频")
         self.status_label.setObjectName("MutedHint")
-        rc_layout.addWidget(self.status_label)
+        self.status_label.setFont(resolve_serif_font(9.2))
+        status_row.addWidget(self.status_label, stretch=1)
+
+        self.status_pct_label = QLabel("0%")
+        self.status_pct_label.setObjectName("MutedHint")
+        self.status_pct_label.setStyleSheet("font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 11.5px;")
+        status_row.addWidget(self.status_pct_label)
+        rc_layout.addLayout(status_row)
 
         col.addWidget(run_card)
 
-        # ---- 实时日志区 ----
+        # ---- 分谱卷 IV：制谱手记 ----
         log_card = QFrame()
         log_card.setObjectName("SectionCard")
         lc_layout = QVBoxLayout(log_card)
         lc_layout.setContentsMargins(14, 10, 14, 11)
-        lc_layout.setSpacing(6)
+        lc_layout.setSpacing(7)
 
-        log_top = QHBoxLayout()
-        log_title = QLabel("运行日志")
-        log_title.setObjectName("SectionTitle")
-        log_top.addWidget(log_title)
-        log_top.addStretch()
-
-        btn_clear_log = QPushButton("清空日志")
+        btn_clear_log = QPushButton("清页")
         btn_clear_log.setObjectName("SecondaryButton")
+        btn_clear_log.setStyleSheet("padding: 2px 10px; font-size: 11.5px;")
         btn_clear_log.clicked.connect(lambda: self.log_console.clear())
-        log_top.addWidget(btn_clear_log)
-        lc_layout.addLayout(log_top)
+        lc_layout.addLayout(build_folio_header("IV. 工作日志", right_widget=btn_clear_log))
 
         self.log_console = QPlainTextEdit()
         self.log_console.setObjectName("LogConsole")
         self.log_console.setReadOnly(True)
         self.log_console.setMaximumBlockCount(3000)
-        self.log_console.setMinimumHeight(130)
+        self.log_console.setMinimumHeight(115)
         lc_layout.addWidget(self.log_console, stretch=1)
 
         col.addWidget(log_card, stretch=3)
@@ -613,50 +611,50 @@ class WorkspacePage(QWidget):
         self.merge_acc_panel.set_expanded(bool(spec and spec.supports_accompaniment_merge), animate=animate)
         if hasattr(self, "left_scroll"):
             QTimer.singleShot(0, self.left_scroll.sync_content_width)
-            QTimer.singleShot(210, self.left_scroll.sync_content_width)
+            QTimer.singleShot(230, self.left_scroll.sync_content_width)
 
     def _update_flow_preview(self) -> None:
         mode = self._selected_mode_id
         if not mode:
-            self.flow_bar.set_nodes([("请先点选绿色“已就绪”模式，或点击橙色模式自动获取模型", False)])
+            self.flow_bar.set_nodes([("请点选上方「✓ 已就绪」模式，或点击缺权重模式获取", False)])
             self.mode_desc_label.setText(
-                "本地缺少模型的工作模式已带橙色提示，点选后即可一键自动下载或通过网盘导入。"
+                "本地缺少模型的工作模式已呈虚线锁定印记，点选后即可一键自动下载或前往网盘导入。"
             )
             return
 
         spec = WORKFLOW_MODES[mode]
         self.mode_desc_label.setText(spec.description)
 
-        nodes: List[Tuple[str, bool]] = [("原曲音频", False)]
+        nodes: List[Tuple[str, bool]] = [("原曲总谱", False)]
         if mode == "vocal_inst":
-            nodes.extend([("人声与伴奏模型", True), ("输出：人声、伴奏", False)])
+            nodes.extend([("人声与伴奏模型", True), ("成谱：人声 · 伴奏", False)])
         elif mode == "six_stem_direct":
-            nodes.extend([("六轨乐器模型", True), ("输出：人声、贝斯、鼓组、吉他、钢琴、其他", False)])
+            nodes.extend([("六轨乐器模型", True), ("人声 · 贝斯 · 鼓组 · 吉他 · 钢琴 · 其他", False)])
         elif mode == "six_stem_hybrid":
             if self._hybrid_strategy == "cascade":
                 nodes.extend(
                     [
                         ("1. 先剥离人声", True),
                         ("2. 拆纯伴奏五乐器", True),
-                        ("输出：人声/伴奏 + 五乐器", False),
+                        ("高纯度 7 轨", False),
                     ]
                 )
             else:
                 nodes.extend(
                     [
                         ("并行：人声模型 + 六轨模型", True),
-                        ("输出：高纯度人声/伴奏 + 五乐器", False),
+                        ("高纯度 7 轨", False),
                     ]
                 )
         elif mode == "lead_backing":
             if self.chk_skip_vocal.isChecked():
-                nodes.extend([("主唱与和声模型", True), ("输出：主唱干声、和声", False)])
+                nodes.extend([("主唱与和声模型", True), ("主唱干声 · 和声", False)])
             else:
                 nodes.extend(
                     [
                         ("1. 提取人声", True),
                         ("2. 拆分主唱与和声", True),
-                        ("输出：主唱、和声、伴奏", False),
+                        ("主唱 · 和声 · 伴奏", False),
                     ]
                 )
         elif mode == "full_flagship":
@@ -666,13 +664,13 @@ class WorkspacePage(QWidget):
                     ("1. 人声/伴奏", True),
                     ("2. 主唱/和声", True),
                     (step3, True),
-                    ("共 9 轨输出", False),
+                    ("共 9 轨完整拆解", False),
                 ]
             )
 
         self.flow_bar.set_nodes(nodes)
 
-    # ================= 队列管理（含拖放与自动移出） =================
+    # ================= 队列管理（含五线谱拖放与滑出移出动画） =================
 
     def _browse_files(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(SUPPORTED_AUDIO_EXTENSIONS))
@@ -692,7 +690,7 @@ class WorkspacePage(QWidget):
 
     def _enqueue_paths(self, raw_paths: List[Path]) -> None:
         if self._is_running:
-            QMessageBox.information(self, "任务运行中", "分离任务运行期间暂不支持修改队列。")
+            QMessageBox.information(self, "任务运行中", "分离任务运行期间暂不支持修改曲目单。")
             return
 
         new_files = collect_audio_files(raw_paths)
@@ -710,7 +708,7 @@ class WorkspacePage(QWidget):
 
         self._render_queue()
         if added > 0:
-            self.append_log(f"[队列] 新增 {added} 首音频，当前队列共 {len(self._queued_files)} 首。")
+            self.append_log(f"[曲单] 新增 {added} 首曲目，当前共 {len(self._queued_files)} 首。")
 
     def _remove_selected_files(self) -> None:
         rows = sorted({idx.row() for idx in self.queue_list.selectedIndexes()}, reverse=True)
@@ -724,25 +722,30 @@ class WorkspacePage(QWidget):
         self._render_queue()
 
     def _on_track_completed(self, finished_path: object) -> None:
-        """每首音频分离成功后自动从待分离队列中移出，防止重复分离。"""
+        """每首音频分离成功后自动播放向右滑出动画并从曲目单中移出，防止重复分离。"""
         target = Path(str(finished_path)).resolve()
-        before = len(self._queued_files)
-        self._queued_files = [p for p in self._queued_files if p.resolve() != target]
-        if len(self._queued_files) != before:
+        matched_row = next(
+            (idx for idx, p in enumerate(self._queued_files) if p.resolve() == target),
+            -1,
+        )
+        if matched_row >= 0:
+            self.queue_list.trigger_row_slide_out(matched_row)
+            self._queued_files.pop(matched_row)
             self._render_queue()
-            self.append_log(f"[队列] 已自动移出完成曲目：{target.name}")
+            self.append_log(f"[完成] 《{target.name}》分轨输出成功，已自动移出曲目单")
 
     def _render_queue(self) -> None:
         self.queue_list.clear()
         for path in self._queued_files:
             size_mb = path.stat().st_size / (1024 * 1024) if path.is_file() else 0.0
-            item = QListWidgetItem(f"{path.name}   —   {path.parent}   ({size_mb:.1f} MB)")
+            folder_name = path.parent.name or str(path.parent)
+            item = QListWidgetItem(f"♪ {path.name}   ·   {folder_name}   ({size_mb:.1f} MB)")
             item.setToolTip(str(path))
             self.queue_list.addItem(item)
-        self.queue_count_pill.setText(f"待处理 {len(self._queued_files)} 首")
+        self.queue_count_pill.setText(f"待处理 {len(self._queued_files)} 首 · 完成后自动移出")
 
     def _browse_output_dir(self) -> None:
-        chosen = QFileDialog.getExistingDirectory(self, "选择输出保存目录", self.output_dir_edit.text().strip())
+        chosen = QFileDialog.getExistingDirectory(self, "选择成谱输出目录", self.output_dir_edit.text().strip())
         if chosen:
             self.output_dir_edit.setText(chosen)
 
@@ -760,6 +763,7 @@ class WorkspacePage(QWidget):
     def _set_running_state(self, running: bool) -> None:
         self._is_running = running
         self.btn_start.setEnabled(not running)
+        self.btn_start.set_running_visual(running, "正在提取分离音轨…")
         self.btn_stop.setEnabled(running)
         self.btn_add_files.setEnabled(not running)
         self.btn_add_folder.setEnabled(not running)
@@ -777,12 +781,12 @@ class WorkspacePage(QWidget):
             QMessageBox.warning(
                 self,
                 "尚未选择可用模式",
-                "请先点击左侧带绿色“已就绪”标志的分离模式；如果全部模式都提示缺失模型，请先下载或导入所需模型。",
+                "请先点选左侧带「✓ 已就绪」标志的分离模式；如果全部模式都提示缺权重，请先下载或导入所需模型。",
             )
             return
 
         if not self._queued_files:
-            QMessageBox.information(self, "队列为空", "请先将要分离的音频文件拖入右侧队列或点击添加按钮。")
+            QMessageBox.information(self, "曲目单为空", "请先将要分离的音频文件拖入五线谱区或点击添加按钮。")
             return
 
         skip_vocal = self.chk_skip_vocal.isChecked() and self._selected_mode_id == "lead_backing"
@@ -825,21 +829,23 @@ class WorkspacePage(QWidget):
         self._thread.finished.connect(self._cleanup_worker)
 
         self.progress_bar.setAnimatedPercent(0, immediate=True)
+        self.status_pct_label.setText("0%")
         self.status_label.setText("正在加载模型与推理环境...")
         self._set_running_state(True)
         self._thread.start()
 
     def _stop_separation(self) -> None:
         if self._runner is not None and self._is_running:
-            self.append_log("[系统] 正在中止当前推理任务，未完成的曲目将保留在队列中...")
+            self.append_log("[停止] 正在中止当前分离任务，未完成曲目保留在曲单中...")
             self.status_label.setText("正在停止当前任务...")
             self.btn_stop.setEnabled(False)
             self._runner.cancel()
 
     def _on_progress_changed(self, prog: BatchProgress) -> None:
         self.progress_bar.setAnimatedPercent(prog.overall_percent)
+        self.status_pct_label.setText(f"{round(prog.overall_percent)}%")
         self.status_label.setText(
-            f"[{prog.track_index}/{prog.total_tracks}] {prog.track_name}  ·  "
+            f"正在分轨 [{prog.track_index}/{prog.total_tracks}] {prog.track_name}  ·  "
             f"步骤 {prog.step_index}/{prog.total_steps}：{prog.stage_title}"
         )
 
@@ -847,15 +853,16 @@ class WorkspacePage(QWidget):
         self._set_running_state(False)
         if ok:
             self.progress_bar.setAnimatedPercent(100)
+            self.status_pct_label.setText("100%")
             self.status_label.setText(summary)
             fade_in_widget(self.status_label, duration=200)
-            QMessageBox.information(self, "分离完成", summary)
+            QMessageBox.information(self, "分轨成谱完成", summary)
         else:
             if "中止" in summary:
-                self.status_label.setText("任务已停止（未完成曲目已保留在队列）")
+                self.status_label.setText("已停止，未完成曲目保留在曲单中")
                 self.append_log(f"[系统] {summary}")
             else:
-                self.status_label.setText("分离遇到错误，请查看日志")
+                self.status_label.setText("分离遇到错误，请查看制谱手记")
                 self.append_log(f"[错误] {summary}")
                 QMessageBox.critical(self, "分离失败", summary)
 
@@ -870,7 +877,7 @@ class WorkspacePage(QWidget):
         self._runner = None
 
     def append_log(self, text: str) -> None:
-        """向日志窗口追加一行文本并自动滚动到底部。"""
+        """向制谱手记窗口追加一行文本并自动滚动到底部。"""
         self.log_console.appendPlainText(text)
         sb = self.log_console.verticalScrollBar()
         if sb is not None:

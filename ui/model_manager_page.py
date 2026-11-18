@@ -1,4 +1,4 @@
-"""模型与下载中心页面：国内镜像 / 海外官方 / 智能双线断点下载与 123 网盘本地导入。"""
+"""模型与下载馆页面：古典乐谱馆样式、123 网盘虚线信封直拖与双线断点续传。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,17 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from PySide6.QtCore import QEasingCurve, QObject, QRectF, QThread, QUrl, QVariantAnimation, Qt, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QDragEnterEvent, QDragLeaveEvent, QDropEvent, QGuiApplication, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import (
+    QColor,
+    QDesktopServices,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QGuiApplication,
+    QPainter,
+    QPaintEvent,
+    QPen,
+)
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
@@ -35,7 +45,9 @@ from core.model_catalog import (
     ModelSpec,
     get_all_model_statuses,
 )
+from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
+    EngravedInkButton,
     FlowLayout,
     SlidingSegmentedControl,
     SmoothProgressBar,
@@ -120,7 +132,7 @@ class _DownloadWorker(QObject):
 
 
 class NetdiskDropBanner(QFrame):
-    """支持直接拖入网盘 .ckpt 文件的快捷导入区（纯自绘发光虚线边框，免 repolish 冲突）。"""
+    """123 网盘分流虚线信封区：悬停拖入时平滑呈古纸选中底纹与浓墨框线。"""
 
     files_dropped = Signal(list)
 
@@ -129,7 +141,7 @@ class NetdiskDropBanner(QFrame):
         self.setAcceptDrops(True)
         self._drag_t = 0.0
         self._drag_anim = QVariantAnimation(self)
-        self._drag_anim.setDuration(140)
+        self._drag_anim.setDuration(160)
         self._drag_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._drag_anim.valueChanged.connect(self._on_anim)
 
@@ -172,17 +184,17 @@ class NetdiskDropBanner(QFrame):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        bg = _lerp_color(QColor("#221E18"), QColor("#302619"), self._drag_t)
-        border = _lerp_color(QColor("#785525"), QColor("#F2A53B"), self._drag_t)
+        bg = _lerp_color(QColor(PALETTE["paper_folio"]), QColor(PALETTE["paper_selected"]), self._drag_t)
+        border = _lerp_color(QColor(PALETTE["barline_heavy"]), QColor(PALETTE["ink_deep"]), self._drag_t)
 
-        pen = QPen(border, 1.3 if self._drag_t > 0.3 else 1.1, Qt.PenStyle.DashLine)
+        pen = QPen(border, 1.5, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5), 10.0, 10.0)
+        painter.drawRoundedRect(QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5), 2.0, 2.0)
 
 
 class ModelCardWidget(QFrame):
-    """单个开源音频分离模型的状态展示、断点下载与网盘导入卡片。"""
+    """单个开源音频分离模型卡片：仿 Web `.model-card` 左侧 4px 深墨竖条、纸面底板与平滑悬停过渡。"""
 
     download_clicked = Signal(str)
     cancel_clicked = Signal(str)
@@ -191,77 +203,124 @@ class ModelCardWidget(QFrame):
     def __init__(self, spec: ModelSpec, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.spec = spec
-        self.setObjectName("ModelCard")
         self._is_downloading = False
+        self._hover_t = 0.0
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 13, 16, 13)
-        layout.setSpacing(8)
+        self._hover_anim = QVariantAnimation(self)
+        self._hover_anim.setDuration(180)
+        self._hover_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._hover_anim.valueChanged.connect(self._on_hover_step)
 
-        # 第一行：标题 + 用途标签 + 就绪状态
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(18, 12, 16, 12)
+        self._layout.setSpacing(6)
+
+        # 第一行：标题 + 开源最强铭牌 + 就绪状态印章
         top = QHBoxLayout()
         top.setSpacing(8)
 
         title = QLabel(spec.display_name)
-        title.setStyleSheet("font-size: 14px; font-weight: 700; color: #F4F4F6;")
+        title.setFont(resolve_serif_font(10.8, title=True, bold=True))
+        title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         top.addWidget(title)
 
         metric = QLabel(spec.metrics_badge)
         metric.setObjectName("BadgeInfo")
+        metric.setFont(resolve_serif_font(8.8, bold=True))
         top.addWidget(metric)
 
         top.addStretch()
 
         self.status_pill = QLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
+        self.status_pill.setFont(resolve_serif_font(8.8))
         top.addWidget(self.status_pill)
-        layout.addLayout(top)
+        self._layout.addLayout(top)
 
-        # 第二行：文件名、体积与功能说明
+        # 第二行：权重文件与上游来源描述
         meta = QLabel(
-            f"权重文件：{spec.filename}（{spec.size_mb_text}）  ·  "
-            f"配置文件：{spec.yaml_filename}  ·  开源仓库：{spec.upstream_repo}"
+            f"权重文件：{spec.filename} ({spec.size_mb_text})  ·  "
+            f"配置：{spec.yaml_filename}  ·  来源：{spec.upstream_repo}"
         )
         meta.setObjectName("MutedHint")
+        meta.setFont(resolve_serif_font(9.2))
         meta.setWordWrap(True)
-        layout.addWidget(meta)
+        self._layout.addWidget(meta)
 
         role = QLabel(spec.role_summary)
-        role.setStyleSheet("font-size: 12px; color: #D4D4D8;")
+        role.setFont(resolve_serif_font(9.4))
+        role.setStyleSheet(f"color: {PALETTE['ink_body']};")
         role.setWordWrap(True)
-        layout.addWidget(role)
+        self._layout.addWidget(role)
 
         # 第三行：下载进度区
         self.progress_wrap = QWidget()
         p_layout = QVBoxLayout(self.progress_wrap)
-        p_layout.setContentsMargins(0, 2, 0, 0)
+        p_layout.setContentsMargins(0, 4, 0, 2)
         p_layout.setSpacing(4)
 
         self.progress_bar = SmoothProgressBar()
         self.progress_text = QLabel("")
         self.progress_text.setObjectName("MutedHint")
+        self.progress_text.setFont(resolve_serif_font(9.0))
 
         p_layout.addWidget(self.progress_bar)
         p_layout.addWidget(self.progress_text)
         self.progress_wrap.setVisible(False)
-        layout.addWidget(self.progress_wrap)
+        self._layout.addWidget(self.progress_wrap)
 
         # 第四行：操作按钮
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.action_btn = QPushButton("下载模型")
-        self.action_btn.setObjectName("PrimaryCTA")
+        self.action_btn = EngravedInkButton("下载模型", hero=False)
         self.action_btn.clicked.connect(self._on_action_clicked)
         btn_row.addWidget(self.action_btn)
 
-        self.import_btn = QPushButton("从本地 / 网盘导入 .ckpt")
+        self.import_btn = QPushButton("从本地 / 网盘导入")
         self.import_btn.setObjectName("SecondaryButton")
         self.import_btn.clicked.connect(lambda: self.import_clicked.emit(self.spec.model_id))
         btn_row.addWidget(self.import_btn)
 
         btn_row.addStretch()
-        layout.addLayout(btn_row)
+        self._layout.addLayout(btn_row)
+
+    def _on_hover_step(self, val: float) -> None:
+        self._hover_t = float(val)
+        shift = round(2.0 * self._hover_t)
+        self._layout.setContentsMargins(18 + shift, 12, 16, 12)
+        self.update()
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(1.0)
+        self._hover_anim.start()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover_anim.stop()
+        self._hover_anim.setStartValue(self._hover_t)
+        self._hover_anim.setEndValue(0.0)
+        self._hover_anim.start()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        painter.setPen(QPen(QColor(PALETTE["barline"]), 1.0))
+        painter.setBrush(QColor(PALETTE["paper_folio"]))
+        painter.drawRoundedRect(rect, 2.0, 2.0)
+
+        # 左侧 4px 深墨装订竖条（悬停平滑转浓墨 #171512）
+        left_col = _lerp_color(QColor(PALETTE["barline_heavy"]), QColor(PALETTE["ink_deep"]), self._hover_t)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(left_col)
+        painter.drawRect(QRectF(0.5, 0.5, 4.0, max(0.0, self.height() - 1.0)))
 
     def _on_action_clicked(self) -> None:
         if self._is_downloading:
@@ -285,37 +344,35 @@ class ModelCardWidget(QFrame):
             self.status_pill.setText("下载中")
             self.status_pill.setObjectName("BadgeInfo")
             self.progress_wrap.setVisible(True)
-            self.action_btn.setText("暂停 / 取消下载")
-            self.action_btn.setObjectName("DangerButton")
             self.action_btn.setEnabled(True)
+            self.action_btn.set_running_visual(True, "暂停 / 取消下载")
             self.import_btn.setEnabled(False)
         elif is_ready:
-            self.status_pill.setText("已就绪")
+            self.status_pill.setText("✓ 已就绪")
             self.status_pill.setObjectName("BadgeReady")
             self.progress_wrap.setVisible(False)
             self.progress_bar.setAnimatedPercent(100, immediate=True)
-            self.action_btn.setText("模型已就绪")
-            self.action_btn.setObjectName("SecondaryButton")
+            self.action_btn.set_running_visual(False)
+            self.action_btn.setText("✓ 已就绪")
             self.action_btn.setEnabled(False)
             self.import_btn.setEnabled(not any_downloading)
         else:
             self.progress_wrap.setVisible(False)
+            self.action_btn.set_running_visual(False)
             if part_bytes > 0:
                 mb = part_bytes / (1024 * 1024)
                 self.status_pill.setText(f"已缓存 {mb:.1f} MB")
                 self.status_pill.setObjectName("BadgeInfo")
                 self.action_btn.setText(f"继续断点下载 ({self.spec.size_mb_text})")
             else:
-                self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未下载")
+                self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未获取")
                 self.status_pill.setObjectName("BadgeMissing")
                 self.action_btn.setText(f"下载模型 ({self.spec.size_mb_text})")
 
-            self.action_btn.setObjectName("PrimaryCTA")
             self.action_btn.setEnabled(not any_downloading)
             self.import_btn.setEnabled(not any_downloading)
 
         repolish(self.status_pill)
-        repolish(self.action_btn)
 
     def apply_progress(self, prog: DownloadProgress) -> None:
         """更新卡片内实时下载进度与速率提示。"""
@@ -334,7 +391,7 @@ class ModelCardWidget(QFrame):
 
 
 class ModelManagerPage(QWidget):
-    """模型与下载中心主页面。"""
+    """模型与下载馆主页面（古典乐谱纸版）。"""
 
     models_changed = Signal()
     mode_unlocked_requested = Signal(str)
@@ -358,10 +415,10 @@ class ModelManagerPage(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 12, 16, 14)
+        outer.setContentsMargins(20, 14, 20, 14)
         outer.setSpacing(12)
 
-        # 顶部控制栏：流式自适应换行，避免窄窗下撑宽整个窗口
+        # 顶部下载线路栏
         route_card = QFrame()
         route_card.setObjectName("SectionCard")
         rc_outer = QVBoxLayout(route_card)
@@ -371,8 +428,9 @@ class ModelManagerPage(QWidget):
         rc_flow_wrap = QWidget()
         rc_flow = FlowLayout(rc_flow_wrap, margin=0, h_spacing=10, v_spacing=8)
 
-        route_title = QLabel("下载路线：")
-        route_title.setObjectName("SectionTitle")
+        route_title = QLabel("下载线路：")
+        route_title.setObjectName("ParamLabel")
+        route_title.setFont(resolve_serif_font(10.5, title=True, bold=True))
         rc_flow.addWidget(route_title)
 
         self.route_selector = SlidingSegmentedControl(
@@ -387,8 +445,7 @@ class ModelManagerPage(QWidget):
         self.route_selector.selection_changed.connect(self._set_route_mode)
         rc_flow.addWidget(self.route_selector)
 
-        self.btn_download_missing = QPushButton("一键下载缺失模型")
-        self.btn_download_missing.setObjectName("PrimaryCTA")
+        self.btn_download_missing = EngravedInkButton("一键下载缺失模型", hero=False)
         self.btn_download_missing.clicked.connect(self.download_all_missing)
         rc_flow.addWidget(self.btn_download_missing)
 
@@ -400,28 +457,30 @@ class ModelManagerPage(QWidget):
         rc_outer.addWidget(rc_flow_wrap)
         outer.addWidget(route_card)
 
-        # 123 网盘分流 + 拖放导入快捷区
+        # 123 网盘分流与本地权重直拖导入信封区
         netdisk_card = NetdiskDropBanner()
         netdisk_card.files_dropped.connect(self._import_dropped_files)
         nd_layout = QHBoxLayout(netdisk_card)
-        nd_layout.setContentsMargins(14, 11, 14, 11)
+        nd_layout.setContentsMargins(16, 12, 16, 12)
         nd_layout.setSpacing(12)
 
         nd_text_col = QVBoxLayout()
         nd_text_col.setSpacing(3)
-        nd_title = QLabel("国内用户备用 · 123 网盘下载与本地权重导入")
-        nd_title.setStyleSheet("font-size: 13px; font-weight: 700; color: #F5B85B;")
+        nd_title = QLabel("✉ 国内备用 · 123 网盘分流与本地权重直拖导入")
+        nd_title.setFont(resolve_serif_font(10.2, title=True, bold=True))
+        nd_title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         nd_desc = QLabel(
             f"网盘地址：{NETDISK_URL}  ·  "
-            "从网盘下载 .ckpt 后，把文件直接拖到此区域，或点击右侧“导入 .ckpt”自动校验归位。"
+            "从网盘下载 .ckpt 后直接拖至此虚线信封区，自动校验归位。"
         )
         nd_desc.setObjectName("MutedHint")
+        nd_desc.setFont(resolve_serif_font(9.2))
         nd_desc.setWordWrap(True)
         nd_text_col.addWidget(nd_title)
         nd_text_col.addWidget(nd_desc)
         nd_layout.addLayout(nd_text_col, stretch=1)
 
-        btn_copy_nd = QPushButton("复制网盘链接")
+        btn_copy_nd = QPushButton("复制链接")
         btn_copy_nd.setObjectName("SecondaryButton")
         btn_copy_nd.clicked.connect(self._copy_netdisk_link)
         nd_layout.addWidget(btn_copy_nd)
@@ -431,14 +490,14 @@ class ModelManagerPage(QWidget):
         btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
         nd_layout.addWidget(btn_open_nd)
 
-        btn_pick_ckpt = QPushButton("导入 .ckpt 文件")
+        btn_pick_ckpt = QPushButton("导入 .ckpt")
         btn_pick_ckpt.setObjectName("SecondaryButton")
         btn_pick_ckpt.clicked.connect(lambda: self._browse_and_import(target_model_id=None))
         nd_layout.addWidget(btn_pick_ckpt)
 
         outer.addWidget(netdisk_card)
 
-        # 3 张模型卡片滚动区
+        # 3 张模型藏书卡滚动区
         scroll = VerticalScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -499,15 +558,17 @@ class ModelManagerPage(QWidget):
             )
 
         if busy:
-            self.btn_download_missing.setText("正在下载队列中...")
             self.btn_download_missing.setEnabled(False)
+            self.btn_download_missing.set_running_visual(True, "正在获取缺失模型…")
         elif not missing_specs:
-            self.btn_download_missing.setText("全部 3 个模型已就绪")
+            self.btn_download_missing.set_running_visual(False)
+            self.btn_download_missing.setText("✓ 全部模型已备齐")
             self.btn_download_missing.setEnabled(False)
         else:
             total_mb = sum(m.size_bytes for m in missing_specs) / (1024 * 1024)
+            self.btn_download_missing.set_running_visual(False)
             self.btn_download_missing.setText(
-                f"一键下载缺失模型（{len(missing_specs)} 个 · {total_mb:.1f} MB）"
+                f"一键下载缺失模型（{len(missing_specs)} 项 · {total_mb:.1f} MB）"
             )
             self.btn_download_missing.setEnabled(True)
 
@@ -575,7 +636,7 @@ class ModelManagerPage(QWidget):
 
     def _on_single_model_finished(self, model_id: str, success: bool, message: str) -> None:
         self.log_message.emit(
-            f"[模型中心] {MODEL_SPECS[model_id].short_name}: {'完成' if success else message}"
+            f"[下载馆] {MODEL_SPECS[model_id].short_name}: {'完成' if success else message}"
         )
         self.refresh_all_statuses()
         self.models_changed.emit()
@@ -621,7 +682,7 @@ class ModelManagerPage(QWidget):
         """优雅取消当前下载任务并保留断点缓存。"""
         if self.is_downloading():
             self._cancel_event.set()
-            self.log_message.emit("[模型中心] 正在暂停下载并保存 .part 断点缓存...")
+            self.log_message.emit("[下载馆] 正在暂停下载并保存 .part 断点缓存...")
 
     def _browse_and_import(self, target_model_id: Optional[str]) -> None:
         title = (

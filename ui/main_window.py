@@ -1,17 +1,27 @@
-"""主窗口框架：硬件机架导航栏、滑块切换动画、实时电平指示与双向状态同步。"""
+"""主窗口框架：古典 Urtext 总谱纸画布、扉页五线谱抬头、墨线滑动导航与状态印章联动。"""
 
 from __future__ import annotations
 
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtGui import QCloseEvent, QGuiApplication
+from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt
+from PySide6.QtGui import (
+    QCloseEvent,
+    QColor,
+    QGuiApplication,
+    QLinearGradient,
+    QPainter,
+    QPaintEvent,
+    QPen,
+    QPixmap,
+)
 from PySide6.QtWidgets import (
-    QFrame,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -19,17 +29,109 @@ from PySide6.QtWidgets import (
 from core.model_catalog import MODEL_ORDER, get_all_model_statuses
 from core.pipeline import HardwareInfo
 from ui.model_manager_page import ModelManagerPage
+from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
     AnimatedStackedWidget,
     AudioLevelMeter,
+    ScoreHeaderFrame,
     SlidingSegmentedControl,
+    TrebleClefWidget,
     repolish,
 )
 from ui.workspace_page import WorkspacePage
 
 
+class _ScoreSheetCanvas(QWidget):
+    """仿 Web 原型 `.score-window` 的纸张底纹、细点阵质感与装订内框线画布（带高分屏 QPixmap 缓存）。"""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._bg_cache: Optional[QPixmap] = None
+        self._cache_size = QSize()
+        self._cache_dpr = 0.0
+
+    def _ensure_bg_cache(self) -> QPixmap:
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        sz = self.size()
+        if (
+            self._bg_cache is not None
+            and self._cache_size == sz
+            and abs(self._cache_dpr - dpr) < 0.01
+        ):
+            return self._bg_cache
+
+        pix_w = max(1, round(sz.width() * dpr))
+        pix_h = max(1, round(sz.height() * dpr))
+        pix = QPixmap(pix_w, pix_h)
+        pix.setDevicePixelRatio(dpr)
+
+        painter = QPainter(pix)
+        w = float(sz.width())
+        h = float(sz.height())
+
+        painter.fillRect(QRectF(0.0, 0.0, w, h), QColor(PALETTE["paper_sheet"]))
+
+        grad = QLinearGradient(QPointF(0.0, 0.0), QPointF(0.0, h))
+        grad.setColorAt(0.0, QColor(255, 254, 250, 118))
+        grad.setColorAt(1.0, QColor(226, 217, 198, 52))
+        painter.fillRect(QRectF(0.0, 0.0, w, h), grad)
+
+        painter.setPen(QColor(120, 106, 82, 11))
+        for y in range(11, int(h), 22):
+            for x in range(11, int(w), 22):
+                painter.drawPoint(x, y)
+
+        painter.setPen(QPen(QColor(PALETTE["stave_line"]), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(4.5, 4.5, max(0.0, w - 9.0), max(0.0, h - 9.0)))
+        painter.end()
+
+        self._bg_cache = pix
+        self._cache_size = QSize(sz)
+        self._cache_dpr = dpr
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        cache = self._ensure_bg_cache()
+        dirty = event.rect()
+        dpr = cache.devicePixelRatio()
+        src = QRectF(dirty.x() * dpr, dirty.y() * dpr, dirty.width() * dpr, dirty.height() * dpr)
+        painter = QPainter(self)
+        painter.drawPixmap(QRectF(dirty), cache, src)
+
+
+class _BrandPlateWidget(QWidget):
+    """带高音谱号与总谱标题的扉页铭牌（轻衬底遮挡下方穿透五线谱，悬停谱号微倾）。"""
+
+    def __init__(self, clef_widget: TrebleClefWidget, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._clef = clef_widget
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        self._clef.set_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._clef.set_hovered(False)
+        super().leaveEvent(event)
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(249, 245, 234, 242))
+
+
+class _StampTrayWidget(QWidget):
+    """右侧印章托盘（以浅纸半透衬底衔接背后穿越的五线谱）。"""
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(249, 245, 234, 242))
+
+
 class MainWindow(QMainWindow):
-    """RoFormer Studio PySide6 主窗口。"""
+    """RoFormer Studio PySide6 古典乐谱纸风格主窗口。"""
 
     def __init__(
         self,
@@ -46,7 +148,7 @@ class MainWindow(QMainWindow):
         self._sep_busy = False
         self._dl_busy = False
 
-        self.setWindowTitle("RoFormer Studio — 专业多轨音频分离工作站")
+        self.setWindowTitle("RoFormer Studio — 古典乐谱总谱分轨工作台")
         self.setMinimumSize(880, 620)
 
         self._build_ui()
@@ -56,11 +158,11 @@ class MainWindow(QMainWindow):
     def _fit_window_to_screen(self) -> None:
         """结合当前屏幕可用区域与 DPI 缩放设置合适窗口大小并居中显示。"""
         screen = QGuiApplication.primaryScreen()
-        target_w, target_h = 1150, 750
+        target_w, target_h = 1160, 790
         if screen is not None:
             avail = screen.availableGeometry()
             target_w = min(target_w, max(880, avail.width() - 40))
-            target_h = min(target_h, max(620, avail.height() - 50))
+            target_h = min(target_h, max(620, avail.height() - 48))
             self.resize(target_w, target_h)
             x = avail.x() + (avail.width() - target_w) // 2
             y = avail.y() + (avail.height() - target_h) // 2
@@ -69,64 +171,86 @@ class MainWindow(QMainWindow):
             self.resize(target_w, target_h)
 
     def _build_ui(self) -> None:
-        central = QWidget()
+        central = _ScoreSheetCanvas()
         self.setCentralWidget(central)
 
         root = QVBoxLayout(central)
-        root.setContentsMargins(0, 0, 0, 0)
+        root.setContentsMargins(5, 5, 5, 5)
         root.setSpacing(0)
 
-        # ---- 顶部专业控制台导航栏 ----
-        header = QFrame()
-        header.setObjectName("TopHeader")
-        header.setFixedHeight(58)
+        # ---- 顶部总谱扉页抬头（五线谱穿底 + 高音谱号 + 滑动墨线尺 + 音叉印章） ----
+        header = ScoreHeaderFrame()
+        header.setFixedHeight(76)
         h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(18, 8, 18, 8)
+        h_layout.setContentsMargins(22, 8, 22, 10)
         h_layout.setSpacing(12)
+
+        clef = TrebleClefWidget()
+        brand_plate = _BrandPlateWidget(clef)
+        bp_layout = QHBoxLayout(brand_plate)
+        bp_layout.setContentsMargins(4, 2, 14, 2)
+        bp_layout.setSpacing(11)
+        bp_layout.addWidget(clef)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
         title_lbl = QLabel("RoFormer Studio")
         title_lbl.setObjectName("AppTitle")
-        sub_lbl = QLabel("多轨音频分离工作站")
+        title_lbl.setFont(resolve_serif_font(16.5, title=True, bold=True))
+        sub_lbl = QLabel("Partition & Stems · 音频分轨总谱工作台")
         sub_lbl.setObjectName("AppSubtitle")
+        sub_lbl.setFont(resolve_serif_font(9.2))
         title_col.addWidget(title_lbl)
         title_col.addWidget(sub_lbl)
-        h_layout.addLayout(title_col)
+        bp_layout.addLayout(title_col)
 
-        h_layout.addSpacing(8)
+        h_layout.addWidget(brand_plate)
+        h_layout.addStretch()
 
-        # 滑动胶囊导航栏
+        # 滑动墨线导航尺（Fixed 水平策略保障窄屏文字不被略写）
         self.nav_selector = SlidingSegmentedControl(
             [
-                (0, "分离工作台"),
-                (1, "模型与下载中心"),
+                (0, "Ⅰ. 乐谱分离台"),
+                (1, "Ⅱ. 模型与下载馆"),
             ],
             initial_value=0,
             accent_style=False,
         )
+        self.nav_selector.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.nav_selector.selection_changed.connect(lambda idx: self.switch_page(int(idx)))
         h_layout.addWidget(self.nav_selector)
 
         h_layout.addStretch()
 
+        stamp_tray = _StampTrayWidget()
+        stamp_tray.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        st_layout = QHBoxLayout(stamp_tray)
+        st_layout.setContentsMargins(6, 2, 4, 2)
+        st_layout.setSpacing(8)
+        st_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
         self.activity_meter = AudioLevelMeter(bars=5)
-        self.activity_meter.setToolTip("后台运算与传输状态指示")
-        h_layout.addWidget(self.activity_meter)
+        self.activity_meter.setToolTip("演奏运算节拍指示")
+        st_layout.addWidget(self.activity_meter)
 
         self.header_model_pill = QLabel("模型检测中...")
         self.header_model_pill.setObjectName("BadgeMuted")
-        h_layout.addWidget(self.header_model_pill)
+        self.header_model_pill.setFont(resolve_serif_font(8.8, bold=True))
+        self.header_model_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        st_layout.addWidget(self.header_model_pill)
 
         self.hw_pill = QLabel(self.hw_info.summary_text)
         self.hw_pill.setObjectName(
             "HardwareOkPill" if self.hw_info.cuda_available else "HardwareCpuPill"
         )
-        h_layout.addWidget(self.hw_pill)
+        self.hw_pill.setFont(resolve_serif_font(8.8, bold=True))
+        self.hw_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        st_layout.addWidget(self.hw_pill)
 
+        h_layout.addWidget(stamp_tray)
         root.addWidget(header)
 
-        # ---- 带平滑滑动过渡的多页签容器 ----
+        # ---- 书页翻页过渡容器 ----
         self.stack = AnimatedStackedWidget()
         self.workspace_page = WorkspacePage(
             base_dir=self.base_dir,
@@ -158,12 +282,12 @@ class MainWindow(QMainWindow):
         self.activity_meter.set_active(self._sep_busy or self._dl_busy)
 
     def switch_page(self, index: int) -> None:
-        """切换主功能页并同步滑动导航条与平滑页面过渡动画。"""
+        """切换主功能页并同步滑动导航尺与书页轻翻过渡动画（状态校验延后以免阻塞首帧）。"""
         self.nav_selector.set_current_value(index, emit=False, animate=True)
-        if index == 1:
-            self.model_page.refresh_all_statuses()
         if self.stack.currentIndex() != index:
             self.stack.setCurrentIndexAnimated(index)
+        if index == 1:
+            QTimer.singleShot(250, self.model_page.refresh_all_statuses)
 
     def _on_request_download_models(self, model_ids: List[str], unlock_mode_id: str) -> None:
         self.switch_page(1)
@@ -179,8 +303,8 @@ class MainWindow(QMainWindow):
         self.switch_page(0)
         QMessageBox.information(
             self,
-            "模型就绪，已解锁模式",
-            "所需模型已全部下载并校验通过，已自动切回工作台并选中对应分离模式。",
+            "模型就绪，已解锁乐章模式",
+            "所需模型已全部下载并校验通过，已自动翻回分离台并选中对应工作模式。",
         )
 
     def _refresh_header_model_badge(self) -> None:
@@ -188,10 +312,10 @@ class MainWindow(QMainWindow):
         ready_count = sum(1 for mid in MODEL_ORDER if statuses[mid].is_ready)
         total = len(MODEL_ORDER)
         if ready_count == total:
-            self.header_model_pill.setText(f"模型 {ready_count}/{total} 就绪")
+            self.header_model_pill.setText(f"✓ 模型 {ready_count}/{total} 已备齐")
             self.header_model_pill.setObjectName("BadgeReady")
         else:
-            self.header_model_pill.setText(f"模型 {ready_count}/{total} 就绪")
+            self.header_model_pill.setText(f"✕ 模型 {ready_count}/{total} · 缺权重")
             self.header_model_pill.setObjectName("BadgeMissing")
         repolish(self.header_model_pill)
 

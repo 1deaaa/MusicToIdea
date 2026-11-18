@@ -30,7 +30,7 @@ def main() -> int:
     from core.model_catalog import MODEL_ORDER, MODEL_SPECS, auto_register_models
     from core.pipeline import configure_ffmpeg_env, detect_hardware_info
     from ui.main_window import MainWindow
-    from ui.theme import APP_STYLESHEET, PALETTE
+    from ui.theme import APP_STYLESHEET, PALETTE, configure_sheet_music_fonts, resolve_serif_font
 
     # 校验配套模型配置文件存在（不在此阻塞下载 .ckpt，改为在界面中按需获取）
     missing_yamls = [
@@ -55,7 +55,10 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("RoFormer Studio")
 
-    # 配置全局深色调色板，避免原生控件与滚动区继承亮色背景
+    # 配置古典乐谱纸全局调色板与衬线字体回退链，避免原生控件回退为黑体或暗色
+    configure_sheet_music_fonts()
+    app.setFont(resolve_serif_font(9.8))
+
     palette = QPalette()
     palette.setColor(QPalette.ColorRole.Window, QColor(PALETTE["bg_root"]))
     palette.setColor(QPalette.ColorRole.Base, QColor(PALETTE["bg_input"]))

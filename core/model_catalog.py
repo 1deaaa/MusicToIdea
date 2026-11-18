@@ -85,7 +85,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Roformer-Leap-Xe-Vocals",
         size_bytes=267_796_851,
         min_size_bytes=240_000_000,
-        metrics_badge="2 轨 · 人声 / 伴奏",
+        metrics_badge="人声/伴奏 · 开源最强",
         cn_urls=(
             "https://hf-mirror.com/pcunwa/BS-Roformer-Leap/resolve/main/Xe/bs_leap_xe_voc.ckpt",
         ),
@@ -105,7 +105,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Rofo-SW-Fixed",
         size_bytes=699_412_152,
         min_size_bytes=600_000_000,
-        metrics_badge="6 轨 · 全乐器",
+        metrics_badge="6 轨乐器 · 开源最强",
         cn_urls=(
             "https://hf-mirror.com/FractalSurfer/BS-RoFormer-SW-6stem/resolve/main/BS-Rofo-SW-Fixed.ckpt",
             "https://hf-mirror.com/enerjazzer/BS-ROFO-SW-Fixed/resolve/main/BS-Rofo-SW-Fixed.ckpt",
@@ -127,7 +127,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Roformer-Karaoke-Anvuew",
         size_bytes=204_486_925,
         min_size_bytes=180_000_000,
-        metrics_badge="人声细拆 · 主唱 / 和声",
+        metrics_badge="主唱/和声 · 开源最强",
         cn_urls=(
             "https://hf-mirror.com/anvuew/karaoke_bs_roformer/resolve/main/karaoke_bs_roformer_anvuew.ckpt",
         ),
@@ -148,7 +148,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
         mode_id="vocal_inst",
         title="人声与伴奏分离",
         subtitle="输出：人声、伴奏（速度快，适合消音伴奏或干声提取）",
-        badge="2 轨",
+        badge="2 轨 · 开源最强",
         description="直接使用 Leap Xe 将整首歌曲拆分为纯净人声与完整伴奏两条音轨。",
         required_models=("leap_xe",),
     ),
@@ -156,7 +156,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
         mode_id="six_stem_direct",
         title="六轨分轨（单模型直出）",
         subtitle="输出：人声、贝斯、鼓组、吉他、钢琴、其他（可选合并纯伴奏）",
-        badge="6 轨",
+        badge="6 轨 · 乐器开源最强",
         description="单次推理同时分离出人声、贝斯、鼓组、吉他、钢琴和其他共 6 条音轨，支持自动合并纯伴奏。",
         required_models=("sw_fixed",),
         supports_accompaniment_merge=True,
@@ -165,7 +165,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
         mode_id="six_stem_hybrid",
         title="六轨分轨（高质量混合）",
         subtitle="组合输出：高纯度人声/伴奏 + 贝斯、鼓组、吉他、钢琴、其他",
-        badge="高质量推荐",
+        badge="全 6 轨开源最强 · 推荐",
         description=(
             "以人声模型输出高质量人声与总伴奏，以六轨模型输出贝斯、鼓组、吉他、钢琴和其他共 5 轨乐器。"
             "默认“并行取优”避免频谱空洞；若人声漏进乐器较多，可改选“先去人声再分轨”。"
@@ -177,7 +177,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
         mode_id="lead_backing",
         title="主唱与和声分离",
         subtitle="输出：总人声、主唱干声、和声伴唱、纯伴奏",
-        badge="人声细拆",
+        badge="人声细拆 · 开源最强",
         description=(
             "默认先从歌曲提取人声，再拆为主唱干声与和声/伴唱；"
             "若输入文件本身已是纯人声，可勾选下方选项跳过伴奏提取直接拆。"
@@ -189,7 +189,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
         mode_id="full_flagship",
         title="全音轨完整拆解",
         subtitle="输出：总人声、主唱、和声、伴奏 + 贝斯、鼓组、吉他、钢琴、其他",
-        badge="全 9 轨输出",
+        badge="9 轨全输出 · 开源最强",
         description="一次运行全部 3 个模型，输出主唱、和声、总人声、伴奏与 5 种乐器共 9 条完整分轨，耗时最长，适合需要全部精细分轨时选用。",
         required_models=("leap_xe", "sw_fixed", "karaoke_anvuew"),
         supports_hybrid_strategy=True,

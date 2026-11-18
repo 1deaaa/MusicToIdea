@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, Qt, QThread, QUrl, Signal
+from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -18,7 +18,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QScrollArea,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -44,10 +43,12 @@ from ui.widgets import (
     AudioDropListWidget,
     CollapsiblePanel,
     FileDropSectionCard,
+    FlowLayout,
     MissingModelsDialog,
     PipelineFlowBar,
     SlidingSegmentedControl,
     SmoothProgressBar,
+    VerticalScrollArea,
     WorkflowModeCard,
     fade_in_widget,
 )
@@ -169,23 +170,24 @@ class WorkspacePage(QWidget):
 
         splitter.addWidget(left_scroll)
         splitter.addWidget(right_panel)
-        splitter.setSizes([510, 620])
-        splitter.setStretchFactor(0, 45)
-        splitter.setStretchFactor(1, 55)
+        splitter.setSizes([505, 615])
+        splitter.setStretchFactor(0, 46)
+        splitter.setStretchFactor(1, 54)
 
         root.addWidget(splitter, stretch=1)
 
-    def _build_left_panel(self) -> QScrollArea:
-        scroll = QScrollArea()
+    def _build_left_panel(self) -> VerticalScrollArea:
+        scroll = VerticalScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
-        scroll.setMinimumWidth(490)
+        scroll.setMinimumWidth(445)
+        self.left_scroll = scroll
 
         container = QWidget()
         container.setObjectName("ScrollContent")
         col = QVBoxLayout(container)
-        col.setContentsMargins(0, 0, 6, 0)
+        col.setContentsMargins(0, 0, 8, 4)
         col.setSpacing(10)
 
         # ---- 卡片 1：工作流模式选择 ----
@@ -196,10 +198,13 @@ class WorkspacePage(QWidget):
         mc_layout.setSpacing(6)
 
         mc_header = QHBoxLayout()
-        mc_title = QLabel("1. 分离模式（仅就绪模型模式可直接选中）")
+        mc_title = QLabel("1. 选择分离模式")
         mc_title.setObjectName("SectionTitle")
+        mc_hint = QLabel("仅绿色已就绪模式可直接点击")
+        mc_hint.setObjectName("MutedHint")
         mc_header.addWidget(mc_title)
         mc_header.addStretch()
+        mc_header.addWidget(mc_hint)
         mc_layout.addLayout(mc_header)
 
         for mode_id in WORKFLOW_ORDER:
@@ -245,8 +250,8 @@ class WorkspacePage(QWidget):
 
         self.hybrid_selector = SlidingSegmentedControl(
             [
-                ("parallel", "并行取优（推荐 · 防频谱空洞）"),
-                ("cascade", "先去人声再分轨（防漏轨）"),
+                ("parallel", "并行取优（推荐）"),
+                ("cascade", "先去人声再分轨"),
             ],
             initial_value="parallel",
             compact=True,
@@ -306,9 +311,9 @@ class WorkspacePage(QWidget):
 
         self.overlap_selector = SlidingSegmentedControl(
             [
-                (2, "Overlap 2 快速"),
-                (4, "Overlap 4 均衡"),
-                (8, "Overlap 8 精细"),
+                (2, "2 · 快速"),
+                (4, "4 · 均衡"),
+                (8, "8 · 精细"),
             ],
             initial_value=4,
             compact=True,
@@ -318,9 +323,9 @@ class WorkspacePage(QWidget):
         ov_row.addStretch()
         oc_layout.addLayout(ov_row)
 
-        # 显存/速度开关
-        perf_row = QHBoxLayout()
-        perf_row.setSpacing(14)
+        # 显存/速度开关（自适应流式折行，避免窄窗右侧裁切）
+        perf_wrap = QWidget()
+        perf_flow = FlowLayout(perf_wrap, margin=0, h_spacing=14, v_spacing=4)
         self.chk_autocast = QCheckBox("FP16 混合精度加速（推荐）")
         self.chk_autocast.setChecked(self.hw_info.recommend_autocast)
         self.chk_autocast.setEnabled(self.hw_info.cuda_available)
@@ -329,10 +334,9 @@ class WorkspacePage(QWidget):
         self.chk_low_vram.setChecked(self.hw_info.recommend_low_vram)
         self.chk_low_vram.setEnabled(self.hw_info.cuda_available)
 
-        perf_row.addWidget(self.chk_autocast)
-        perf_row.addWidget(self.chk_low_vram)
-        perf_row.addStretch()
-        oc_layout.addLayout(perf_row)
+        perf_flow.addWidget(self.chk_autocast)
+        perf_flow.addWidget(self.chk_low_vram)
+        oc_layout.addWidget(perf_wrap)
 
         col.addWidget(opts_card)
         col.addStretch()
@@ -342,7 +346,7 @@ class WorkspacePage(QWidget):
 
     def _build_right_panel(self) -> QWidget:
         panel = QWidget()
-        panel.setMinimumWidth(460)
+        panel.setMinimumWidth(400)
         col = QVBoxLayout(panel)
         col.setContentsMargins(4, 0, 0, 0)
         col.setSpacing(10)
@@ -354,39 +358,39 @@ class WorkspacePage(QWidget):
         qc_layout.setContentsMargins(14, 11, 14, 11)
         qc_layout.setSpacing(8)
 
-        q_top = QHBoxLayout()
-        q_top.setSpacing(6)
+        q_top_wrap = QWidget()
+        q_top_flow = FlowLayout(q_top_wrap, margin=0, h_spacing=6, v_spacing=6)
+
         q_title = QLabel("3. 待分离队列")
         q_title.setObjectName("SectionTitle")
-        q_top.addWidget(q_title)
+        q_top_flow.addWidget(q_title)
 
         self.queue_count_pill = QLabel("已选 0 首")
         self.queue_count_pill.setObjectName("BadgeMuted")
         self.queue_count_pill.setToolTip("每首分离完成后会自动从队列中移出")
-        q_top.addWidget(self.queue_count_pill)
-        q_top.addStretch()
+        q_top_flow.addWidget(self.queue_count_pill)
 
-        self.btn_add_files = QPushButton("添加音频文件")
+        self.btn_add_files = QPushButton("添加文件")
         self.btn_add_files.setObjectName("SecondaryButton")
         self.btn_add_files.clicked.connect(self._browse_files)
-        q_top.addWidget(self.btn_add_files)
+        q_top_flow.addWidget(self.btn_add_files)
 
         self.btn_add_folder = QPushButton("添加文件夹")
         self.btn_add_folder.setObjectName("SecondaryButton")
         self.btn_add_folder.clicked.connect(self._browse_folder)
-        q_top.addWidget(self.btn_add_folder)
+        q_top_flow.addWidget(self.btn_add_folder)
 
-        self.btn_remove_sel = QPushButton("移除选中")
+        self.btn_remove_sel = QPushButton("移除")
         self.btn_remove_sel.setObjectName("SecondaryButton")
         self.btn_remove_sel.clicked.connect(self._remove_selected_files)
-        q_top.addWidget(self.btn_remove_sel)
+        q_top_flow.addWidget(self.btn_remove_sel)
 
         self.btn_clear_queue = QPushButton("清空")
         self.btn_clear_queue.setObjectName("SecondaryButton")
         self.btn_clear_queue.clicked.connect(self._clear_queue)
-        q_top.addWidget(self.btn_clear_queue)
+        q_top_flow.addWidget(self.btn_clear_queue)
 
-        qc_layout.addLayout(q_top)
+        qc_layout.addWidget(q_top_wrap)
 
         self.queue_list = AudioDropListWidget()
         self.queue_list.setMinimumHeight(140)
@@ -607,6 +611,9 @@ class WorkspacePage(QWidget):
         self.hybrid_panel.set_expanded(bool(spec and spec.supports_hybrid_strategy), animate=animate)
         self.pure_vocal_panel.set_expanded(bool(spec and spec.supports_pure_vocal_skip), animate=animate)
         self.merge_acc_panel.set_expanded(bool(spec and spec.supports_accompaniment_merge), animate=animate)
+        if hasattr(self, "left_scroll"):
+            QTimer.singleShot(0, self.left_scroll.sync_content_width)
+            QTimer.singleShot(210, self.left_scroll.sync_content_width)
 
     def _update_flow_preview(self) -> None:
         mode = self._selected_mode_id

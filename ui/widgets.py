@@ -12,9 +12,12 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QParallelAnimationGroup,
+    QPoint,
     QPointF,
     QPropertyAnimation,
+    QRect,
     QRectF,
+    QSize,
     QTimer,
     QVariantAnimation,
     Qt,
@@ -40,9 +43,12 @@ from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
+    QLayout,
+    QLayoutItem,
     QListWidget,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
@@ -115,6 +121,112 @@ def fade_in_widget(widget: QWidget, duration: int = 160) -> None:
     anim.start()
 
 
+class FlowLayout(QLayout):
+    """自适应折行流式布局：当横向空间收窄时自动换行，绝不撑破父容器或滚动区宽度。"""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        margin: int = 0,
+        h_spacing: int = 6,
+        v_spacing: int = 6,
+    ) -> None:
+        super().__init__(parent)
+        self._items: List[QLayoutItem] = []
+        self._h_space = h_spacing
+        self._v_space = v_spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self) -> None:
+        while self._items:
+            self.takeAt(0)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        effective = rect.adjusted(left, top, -right, -bottom)
+        x = effective.x()
+        y = effective.y()
+        line_height = 0
+
+        for item in self._items:
+            hint = item.sizeHint()
+            next_x = x + hint.width() + self._h_space
+            if next_x - self._h_space > effective.right() and line_height > 0:
+                x = effective.x()
+                y = y + line_height + self._v_space
+                next_x = x + hint.width() + self._h_space
+                line_height = 0
+
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), hint))
+
+            x = next_x
+            line_height = max(line_height, hint.height())
+
+        return y + line_height - rect.y() + bottom
+
+
+class VerticalScrollArea(QScrollArea):
+    """锁定内部容器宽度严格贴合视口的垂直滚动区，防止切换工作流时内容横向撑破。"""
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.sync_content_width()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.sync_content_width()
+
+    def sync_content_width(self) -> None:
+        """同步内部内容控件宽度为当前可视视口宽度。"""
+        content = self.widget()
+        if content is not None:
+            vp_w = self.viewport().width()
+            if vp_w > 0:
+                content.setFixedWidth(vp_w)
+
+
 class SlidingSegmentedControl(QWidget):
     """带有实体胶囊平滑滑动动画的专业分段切换控件。"""
 
@@ -169,20 +281,15 @@ class SlidingSegmentedControl(QWidget):
         self._pill_w = float(val)
         self.update()
 
-    def sizeHint(self):  # noqa: N802
+    def sizeHint(self) -> QSize:  # noqa: N802
         fm = self.fontMetrics()
-        pad = 20 if self._compact else 28
+        pad = 16 if self._compact else 24
         total_w = sum(fm.horizontalAdvance(lbl) + pad for _, lbl in self._items) + 8
-        return super().sizeHint().expandedTo(self._qsize(max(total_w, 120), self.height()))
+        return QSize(max(total_w, 120), self.height())
 
-    def minimumSizeHint(self):  # noqa: N802
-        return self.sizeHint()
-
-    @staticmethod
-    def _qsize(w: int, h: int):
-        from PySide6.QtCore import QSize
-
-        return QSize(w, h)
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        hint = self.sizeHint()
+        return QSize(min(hint.width(), 160), self.height())
 
     def current_value(self) -> object:
         """返回当前选中项的值。"""
@@ -338,7 +445,10 @@ class SlidingSegmentedControl(QWidget):
                 painter.setPen(QColor("#ECECEF"))
             else:
                 painter.setPen(QColor("#9A9AA3"))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            display_txt = painter.fontMetrics().elidedText(
+                label, Qt.TextElideMode.ElideRight, max(int(rect.width()) - 6, 12)
+            )
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_txt)
 
 
 class AnimatedStackedWidget(QStackedWidget):
@@ -346,6 +456,7 @@ class AnimatedStackedWidget(QStackedWidget):
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._anim: Optional[QVariantAnimation] = None
         self._overlay: Optional[_TransitionOverlay] = None
 
@@ -368,7 +479,9 @@ class AnimatedStackedWidget(QStackedWidget):
 
         old_pix = old_widget.grab()
         self.setCurrentIndex(target_index)
-        new_widget.resize(self.size())
+        new_widget.setGeometry(self.rect())
+        if new_widget.layout() is not None:
+            new_widget.layout().activate()
         new_pix = new_widget.grab()
 
         direction = 1 if target_index > old_idx else -1
@@ -616,15 +729,18 @@ class WorkflowModeCard(QFrame):
 
         self.title_label = QLabel(spec.title)
         self.title_label.setObjectName("ModeTitle")
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         top_row.addWidget(self.title_label)
 
         self.badge_label = QLabel(spec.badge)
         self.badge_label.setObjectName("BadgeInfo")
+        self.badge_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         top_row.addWidget(self.badge_label)
         top_row.addStretch()
 
         self.status_pill = QLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
+        self.status_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         top_row.addWidget(self.status_pill)
         root.addLayout(top_row)
 
@@ -727,14 +843,12 @@ class WorkflowModeCard(QFrame):
 
 
 class PipelineFlowBar(QFrame):
-    """可视化展示当前工作流阶段路径，支持节点错峰依次渐入动效。"""
+    """可视化展示当前工作流阶段路径，支持自动折行与节点错峰依次渐入动效。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setObjectName("FlowBanner")
-        self._layout = QHBoxLayout(self)
-        self._layout.setContentsMargins(10, 7, 10, 7)
-        self._layout.setSpacing(6)
+        self._layout = FlowLayout(self, margin=8, h_spacing=5, v_spacing=5)
         self._stagger_timers: List[QTimer] = []
 
     def set_nodes(self, nodes: List[Tuple[str, bool]]) -> None:
@@ -746,6 +860,8 @@ class PipelineFlowBar(QFrame):
 
         while self._layout.count():
             item = self._layout.takeAt(0)
+            if item is None:
+                continue
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
@@ -762,12 +878,13 @@ class PipelineFlowBar(QFrame):
             self._layout.addWidget(pill)
             created_widgets.append(pill)
 
-        self._layout.addStretch()
+        self._layout.invalidate()
+        self.updateGeometry()
 
         for idx, w in enumerate(created_widgets):
             timer = QTimer(self)
             timer.setSingleShot(True)
-            timer.timeout.connect(lambda target=w: fade_in_widget(target, duration=160))
+            timer.timeout.connect(lambda target=w: fade_in_widget(target, duration=150))
             timer.start(idx * 45)
             self._stagger_timers.append(timer)
 

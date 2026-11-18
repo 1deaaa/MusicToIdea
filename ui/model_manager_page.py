@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -37,8 +36,10 @@ from core.model_catalog import (
     get_all_model_statuses,
 )
 from ui.widgets import (
+    FlowLayout,
     SlidingSegmentedControl,
     SmoothProgressBar,
+    VerticalScrollArea,
     _accept_url_drag_event,
     _extract_dropped_local_paths,
     _lerp_color,
@@ -360,41 +361,43 @@ class ModelManagerPage(QWidget):
         outer.setContentsMargins(16, 12, 16, 14)
         outer.setSpacing(12)
 
-        # 顶部控制栏：带平滑滑动块的网络线路切换 + 批量下载 + 打开目录
+        # 顶部控制栏：流式自适应换行，避免窄窗下撑宽整个窗口
         route_card = QFrame()
         route_card.setObjectName("SectionCard")
-        rc_layout = QHBoxLayout(route_card)
-        rc_layout.setContentsMargins(14, 10, 14, 10)
-        rc_layout.setSpacing(10)
+        rc_outer = QVBoxLayout(route_card)
+        rc_outer.setContentsMargins(14, 10, 14, 10)
+        rc_outer.setSpacing(8)
 
-        route_title = QLabel("下载网络线路：")
+        rc_flow_wrap = QWidget()
+        rc_flow = FlowLayout(rc_flow_wrap, margin=0, h_spacing=10, v_spacing=8)
+
+        route_title = QLabel("下载路线：")
         route_title.setObjectName("SectionTitle")
-        rc_layout.addWidget(route_title)
+        rc_flow.addWidget(route_title)
 
         self.route_selector = SlidingSegmentedControl(
             [
-                (ROUTE_AUTO, "智能双线（自动测速）"),
-                (ROUTE_CN_MIRROR, "国内镜像（hf-mirror）"),
-                (ROUTE_GLOBAL, "海外官方（HuggingFace）"),
+                (ROUTE_AUTO, "智能双线（自动）"),
+                (ROUTE_CN_MIRROR, "国内镜像"),
+                (ROUTE_GLOBAL, "海外官方"),
             ],
             initial_value=ROUTE_AUTO,
             compact=True,
         )
         self.route_selector.selection_changed.connect(self._set_route_mode)
-        rc_layout.addWidget(self.route_selector)
+        rc_flow.addWidget(self.route_selector)
 
-        rc_layout.addStretch()
-
-        self.btn_download_missing = QPushButton("一键下载全部缺失模型")
+        self.btn_download_missing = QPushButton("一键下载缺失模型")
         self.btn_download_missing.setObjectName("PrimaryCTA")
         self.btn_download_missing.clicked.connect(self.download_all_missing)
-        rc_layout.addWidget(self.btn_download_missing)
+        rc_flow.addWidget(self.btn_download_missing)
 
         btn_open_dir = QPushButton("打开 models 目录")
         btn_open_dir.setObjectName("SecondaryButton")
         btn_open_dir.clicked.connect(self._open_models_dir)
-        rc_layout.addWidget(btn_open_dir)
+        rc_flow.addWidget(btn_open_dir)
 
+        rc_outer.addWidget(rc_flow_wrap)
         outer.addWidget(route_card)
 
         # 123 网盘分流 + 拖放导入快捷区
@@ -436,14 +439,14 @@ class ModelManagerPage(QWidget):
         outer.addWidget(netdisk_card)
 
         # 3 张模型卡片滚动区
-        scroll = QScrollArea()
+        scroll = VerticalScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.viewport().setAutoFillBackground(False)
         scroll_inner = QWidget()
         scroll_inner.setObjectName("ScrollContent")
         cards_layout = QVBoxLayout(scroll_inner)
-        cards_layout.setContentsMargins(0, 0, 4, 0)
+        cards_layout.setContentsMargins(0, 0, 8, 4)
         cards_layout.setSpacing(10)
 
         for mid in MODEL_ORDER:

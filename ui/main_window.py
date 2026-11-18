@@ -47,7 +47,7 @@ class MainWindow(QMainWindow):
         self._dl_busy = False
 
         self.setWindowTitle("RoFormer Studio — 专业多轨音频分离工作站")
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(880, 620)
 
         self._build_ui()
         self._fit_window_to_screen()
@@ -59,8 +59,8 @@ class MainWindow(QMainWindow):
         target_w, target_h = 1150, 750
         if screen is not None:
             avail = screen.availableGeometry()
-            target_w = min(target_w, max(980, avail.width() - 60))
-            target_h = min(target_h, max(640, avail.height() - 60))
+            target_w = min(target_w, max(880, avail.width() - 40))
+            target_h = min(target_h, max(620, avail.height() - 50))
             self.resize(target_w, target_h)
             x = avail.x() + (avail.width() - target_w) // 2
             y = avail.y() + (avail.height() - target_h) // 2
@@ -88,19 +88,19 @@ class MainWindow(QMainWindow):
         title_col.setSpacing(1)
         title_lbl = QLabel("RoFormer Studio")
         title_lbl.setObjectName("AppTitle")
-        sub_lbl = QLabel("多轨音频分离工作站 · 人声 / 主唱和声 / 六轨乐器")
+        sub_lbl = QLabel("多轨音频分离工作站")
         sub_lbl.setObjectName("AppSubtitle")
         title_col.addWidget(title_lbl)
         title_col.addWidget(sub_lbl)
         h_layout.addLayout(title_col)
 
-        h_layout.addSpacing(12)
+        h_layout.addSpacing(8)
 
         # 滑动胶囊导航栏
         self.nav_selector = SlidingSegmentedControl(
             [
-                (0, "  分离工作台  "),
-                (1, "  模型与下载中心  "),
+                (0, "分离工作台"),
+                (1, "模型与下载中心"),
             ],
             initial_value=0,
             accent_style=False,

@@ -548,9 +548,53 @@ class PySide6UITests(unittest.TestCase):
                 runner.run_batch(
                     cfg,
                     log_cb=lambda _m: None,
+                    # 仅保留最后执行
                     track_done_cb=lambda tr: done_paths.append(tr.input_file),
                 )
             self.assertEqual(done_paths, [s1, s2])
+
+    def test_responsive_geometry_stability_across_mode_and_tab_switches(self) -> None:
+        from PySide6.QtCore import QPoint
+        from ui.main_window import MainWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            patched = {}
+            for mid in MODEL_ORDER:
+                spec = MODEL_SPECS[mid]
+                (mdir / spec.yaml_filename).write_text("training: {}\n", encoding="utf-8")
+                _create_fake_zip_ckpt(mdir / spec.filename)
+                patched[mid] = spec.__class__(**{**spec.__dict__, "min_size_bytes": 100})
+
+            hw = HardwareInfo(True, "Test GPU", 16.0, 8, True, False, "GPU: Test GPU (16.0 GB)")
+            with mock.patch.dict("core.model_catalog.MODEL_SPECS", patched):
+                win = MainWindow(base_dir=root, models_dir=mdir, hw_info=hw)
+                win.show()
+                try:
+                    for w, h in ((1150, 750), (900, 640)):
+                        win.resize(w, h)
+                        self.app.processEvents()
+                        vp = win.workspace_page.left_scroll.viewport()
+                        for mid in WORKFLOW_ORDER:
+                            win.workspace_page._on_mode_card_clicked(mid)
+                            self.app.processEvents()
+                            win.workspace_page.left_scroll.sync_content_width()
+                            self.app.processEvents()
+                            self.assertEqual(win.width(), w)
+                            self.assertEqual(win.height(), h)
+                            for card in win.workspace_page._mode_cards.values():
+                                right_edge = card.mapTo(vp, QPoint(card.width(), 0)).x()
+                                self.assertLessEqual(right_edge, vp.width())
+                        win.switch_page(1)
+                        self.app.processEvents()
+                        self.assertEqual(win.width(), w)
+                        win.switch_page(0)
+                        self.app.processEvents()
+                        self.assertEqual(win.width(), w)
+                finally:
+                    win.close()
 
 
 if __name__ == "__main__":

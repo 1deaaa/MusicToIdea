@@ -173,9 +173,10 @@ def detect_hardware_info() -> HardwareInfo:
             gpu_name = props.name
             vram_gb = props.total_memory / (1024 ** 3)
             low_vram = vram_gb < 6.5
-            summary = f"GPU 加速已就绪：{gpu_name}（显存 {vram_gb:.1f} GB）"
+            short_gpu = gpu_name.replace("NVIDIA GeForce ", "").strip()
+            summary = f"GPU: {short_gpu} ({vram_gb:.1f} GB)"
             if low_vram:
-                summary += " · 建议开启低显存分段与混合精度"
+                summary += " · 低显存建议分段"
             return HardwareInfo(
                 cuda_available=True,
                 gpu_name=gpu_name,
@@ -195,7 +196,7 @@ def detect_hardware_info() -> HardwareInfo:
         cpu_count=cpu_count,
         recommend_autocast=False,
         recommend_low_vram=False,
-        summary_text=f"CPU 推理模式（{cpu_count} 逻辑核心 · 未启用 NVIDIA CUDA，建议耐心等待）",
+        summary_text=f"CPU 模式（{cpu_count} 核心）",
     )
 
 

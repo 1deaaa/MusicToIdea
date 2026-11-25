@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,10 +14,51 @@ from typing import Dict, List, Optional, Tuple
 # 123 网盘分流地址（兼容国内小白一键手动导入）
 NETDISK_URL = "https://www.123865.com/s/fuDMjv-gp05d"
 
+# 模型大类标识
+CATEGORY_SEPARATION = "separation"
+CATEGORY_MIDI = "midi"
+
+# MuScriptor 各档位默认 config.json（用于网盘手动导入 .safetensors 时自动补齐）
+MUSCRIPTOR_CONFIG_JSONS: Dict[str, str] = {
+    "muscriptor_small": json.dumps(
+        {
+            "model_type": "muscriptor",
+            "variant": "small",
+            "dim": 768,
+            "num_heads": 12,
+            "num_layers": 14,
+            "card": 1393,
+        },
+        indent=2,
+    ),
+    "muscriptor_medium": json.dumps(
+        {
+            "model_type": "muscriptor",
+            "variant": "medium",
+            "dim": 1024,
+            "num_heads": 16,
+            "num_layers": 24,
+            "card": 1395,
+        },
+        indent=2,
+    ),
+    "muscriptor_large": json.dumps(
+        {
+            "model_type": "muscriptor",
+            "variant": "large",
+            "dim": 1536,
+            "num_heads": 24,
+            "num_layers": 48,
+            "card": 1395,
+        },
+        indent=2,
+    ),
+}
+
 
 @dataclass(frozen=True)
 class ModelSpec:
-    """单个开源音频分离模型的元数据与多线路下载定义。"""
+    """单个开源模型（音频分离或转 MIDI 乐谱）的元数据、协议声明与多线路下载定义。"""
 
     model_id: str
     short_name: str
@@ -32,11 +74,30 @@ class ModelSpec:
     global_urls: Tuple[str, ...]
     upstream_repo: str
     default_overlap: int = 4
+    category: str = CATEGORY_SEPARATION
+    model_format: str = "ckpt"  # "ckpt" | "onnx" | "zip_onnx" | "safetensors" | "builtin_pt"
+    relative_subdir: str = ""
+    license_id: str = "MIT"
+    is_non_commercial: bool = False
+    license_notice: str = ""
+    track_role: str = ""
+    usage_hint: str = ""
+    required_archive_files: Tuple[str, ...] = ()
+    companion_files: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...], str], ...] = ()
+    bundled_package_file: Optional[Tuple[str, str]] = None
 
     @property
     def size_mb_text(self) -> str:
-        """返回人类可读的文件体积估算文本（MiB）。"""
-        return f"{self.size_bytes / (1024 * 1024):.1f} MB"
+        """返回人类可读的文件体积估算文本（MiB / GiB）。"""
+        mb = self.size_bytes / (1024 * 1024)
+        if mb >= 1024.0:
+            return f"{self.size_bytes / (1024 ** 3):.2f} GB"
+        return f"{mb:.1f} MB"
+
+    @property
+    def requires_yaml(self) -> bool:
+        """是否依赖同目录下的 RoFormer YAML 配置文件。"""
+        return bool(self.yaml_filename)
 
 
 @dataclass(frozen=True)
@@ -55,6 +116,29 @@ class WorkflowModeSpec:
 
 
 @dataclass(frozen=True)
+class MidiTargetSpec:
+    """独立/联动转 MIDI 轨道目标定义。"""
+
+    target_id: str
+    title: str
+    subtitle: str
+    engine_label: str
+    recommended_models: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ModelCardGroup:
+    """模型与下载馆展示卡片分组（支持同模型多尺寸合并在一张卡片内切换）。"""
+
+    group_id: str
+    title: str
+    category: str
+    variant_ids: Tuple[str, ...]
+    variant_labels: Tuple[Tuple[str, str], ...] = ()
+    default_variant_id: str = ""
+
+
+@dataclass(frozen=True)
 class ModelStatus:
     """本地模型文件的就绪状态快照。"""
 
@@ -69,12 +153,15 @@ class ModelStatus:
 
     @property
     def is_ready(self) -> bool:
-        """模型权重与配置文件同时有效时返回 True。"""
-        return self.ckpt_valid and self.yaml_exists
+        """模型权重与配置文件（或归档文件）同时有效时返回 True。"""
+        if self.spec.requires_yaml:
+            return self.ckpt_valid and self.yaml_exists
+        return self.ckpt_valid
 
 
-# 三款专业开源音频分离模型目录
+# 三款专业开源音频分离模型 + 九项转 MIDI 乐谱模型目录
 MODEL_SPECS: Dict[str, ModelSpec] = {
+    # ==================== I. 音频分离模型 ====================
     "leap_xe": ModelSpec(
         model_id="leap_xe",
         short_name="Leap Xe",
@@ -94,6 +181,13 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         ),
         upstream_repo="pcunwa/BS-Roformer-Leap (Xe)",
         default_overlap=2,
+        category=CATEGORY_SEPARATION,
+        model_format="ckpt",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 pcunwa/BS-Roformer-Leap，仅供个人学习与研究交流）。",
+        track_role="人声 / 伴奏 · SOTA",
+        usage_hint="提取干声或消音伴奏首选，适合与 SW-Fixed 混合协同。",
     ),
     "sw_fixed": ModelSpec(
         model_id="sw_fixed",
@@ -116,6 +210,13 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         ),
         upstream_repo="FractalSurfer/BS-RoFormer-SW-6stem",
         default_overlap=4,
+        category=CATEGORY_SEPARATION,
+        model_format="ckpt",
+        license_id="CC BY-NC-SA 4.0",
+        is_non_commercial=True,
+        license_notice="权重协议 CC BY-NC-SA 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
+        track_role="6 轨全乐器 · 开源最强",
+        usage_hint="分轨后可直接对接 Transkun（钢琴）/ ADTOF（鼓组）/ GAME（人声）/ MuScriptor（吉他·贝斯）扒谱。",
     ),
     "karaoke_anvuew": ModelSpec(
         model_id="karaoke_anvuew",
@@ -136,10 +237,384 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         ),
         upstream_repo="anvuew/karaoke_bs_roformer",
         default_overlap=4,
+        category=CATEGORY_SEPARATION,
+        model_format="ckpt",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 anvuew/karaoke_bs_roformer）。",
+        track_role="主唱 / 和声 · SOTA",
+        usage_hint="主唱干声可直接交给 GAME 精扒主旋律 MIDI，大幅降低和声叠音干扰。",
+    ),
+    # ==================== II. 转 MIDI 乐谱模型 ====================
+    "transkun_v2": ModelSpec(
+        model_id="transkun_v2",
+        short_name="Transkun V2",
+        display_name="钢琴专精转 MIDI 模型 (Transkun V2)",
+        role_summary="钢琴轨唯一最佳 SOTA。Neural Semi-CRF 事件级钢琴扒谱模型，MAESTRO Note w/ Offset F1 达 98.32%–98.40%，保留力度与延音踏板。",
+        filename="transkun_2.0.pt",
+        yaml_filename="",
+        registration_name="Transkun V2 Piano",
+        size_bytes=59_140_000,
+        min_size_bytes=45_000_000,
+        metrics_badge="钢琴轨最佳 SOTA (随包内置)",
+        cn_urls=(),
+        global_urls=(),
+        upstream_repo="Yujia-Yan/Transkun (PyPI transkun==2.0.1)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="builtin_pt",
+        relative_subdir="midi",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（已随 transkun==2.0.1 内置 2.0.pt 与 2.0.conf，开箱即用无需额外下载）。",
+        track_role="钢琴轨唯一最佳 SOTA",
+        usage_hint="专精钢琴（含复调和弦、动态力度与 CC64 延音踏板）；另有纯 ONNX 参考源 TuesdayCrowd/transkun-onnx (MIT)。",
+        bundled_package_file=("transkun", "pretrained/2.0.pt"),
+    ),
+    "adtof_drums": ModelSpec(
+        model_id="adtof_drums",
+        short_name="ADTOF ONNX",
+        display_name="鼓组专精转 MIDI 模型 (ADTOF Frame_RNN ONNX)",
+        role_summary="鼓组轨唯一最佳 SOTA。基于 359 小时真实非合成音乐训练的鼓组瞬态识别，精确输出底鼓/军鼓/通鼓/踩镲/吊镲 5 类鼓谱。",
+        filename="adtof_frame_rnn.onnx",
+        yaml_filename="",
+        registration_name="ADTOF Frame_RNN ONNX",
+        size_bytes=2_171_762,
+        min_size_bytes=1_800_000,
+        metrics_badge="鼓组轨最佳 SOTA (2.1 MB)",
+        cn_urls=(
+            "https://hf-mirror.com/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
+        ),
+        global_urls=(
+            "https://huggingface.co/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
+        ),
+        upstream_repo="thebluescreen/adtof-drums-onnx (MZehren/ADTOF)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="onnx",
+        relative_subdir="midi",
+        license_id="CC BY-NC-SA 4.0",
+        is_non_commercial=True,
+        license_notice="权重协议 CC BY-NC-SA 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
+        track_role="鼓组轨唯一最佳 SOTA",
+        usage_hint="纯 ONNX 单文件极速推理（内置标准阈值 [0.22, 0.24, 0.32, 0.22, 0.30] 与峰值拾取），映射至 GM Channel 10。",
+    ),
+    "game_small": ModelSpec(
+        model_id="game_small",
+        short_name="GAME Small",
+        display_name="人声转 MIDI 模型 · 轻量版 (OpenVPI GAME v1.0.3 Small)",
+        role_summary="人声轨最佳 SOTA 序列（轻量版）。针对人声演唱特化的音高与音符边界模型（支持中/粤/日/英），ONNX 推理绕开旧版 NumPy 冲突。",
+        filename="GAME-1.0.3-small-onnx.zip",
+        yaml_filename="",
+        registration_name="OpenVPI GAME v1.0.3 Small",
+        size_bytes=45_676_364,
+        min_size_bytes=35_000_000,
+        metrics_badge="人声轨最佳 SOTA · 轻量",
+        cn_urls=(
+            "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-small-onnx.zip",
+            "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-small-onnx.zip",
+        ),
+        global_urls=(
+            "https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-small-onnx.zip",
+        ),
+        upstream_repo="openvpi/GAME (v1.0.3)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="zip_onnx",
+        relative_subdir="midi/game-1.0.3-small",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
+        track_role="人声 / 主唱 / 和声最佳 SOTA（轻量）",
+        usage_hint="体积仅 43.6 MB，适合快速提取人声旋律 MIDI 与测试验证。",
+        required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
+    ),
+    "game_medium": ModelSpec(
+        model_id="game_medium",
+        short_name="GAME Medium",
+        display_name="人声转 MIDI 模型 · 均衡版 (OpenVPI GAME v1.0.3 Medium)",
+        role_summary="人声轨最佳 SOTA 均衡推荐。D3PM 扩散边界切分与真假音音高稳定度更高。",
+        filename="GAME-1.0.3-medium-onnx.zip",
+        yaml_filename="",
+        registration_name="OpenVPI GAME v1.0.3 Medium",
+        size_bytes=179_775_226,
+        min_size_bytes=140_000_000,
+        metrics_badge="人声轨最佳 SOTA · 均衡推荐",
+        cn_urls=(
+            "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-medium-onnx.zip",
+            "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-medium-onnx.zip",
+        ),
+        global_urls=(
+            "https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-medium-onnx.zip",
+        ),
+        upstream_repo="openvpi/GAME (v1.0.3)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="zip_onnx",
+        relative_subdir="midi/game-1.0.3-medium",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
+        track_role="人声 / 主唱 / 和声最佳 SOTA（均衡）",
+        usage_hint="推荐日常流行/ACG/民谣人声主旋律扒谱使用，精度与耗时均衡。",
+        required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
+    ),
+    "game_large": ModelSpec(
+        model_id="game_large",
+        short_name="GAME Large",
+        display_name="人声转 MIDI 模型 · 旗舰版 (OpenVPI GAME v1.0.3 Large)",
+        role_summary="人声轨最高精度 SOTA。对滑音、装饰音与颤音音高边界刻画最细。",
+        filename="GAME-1.0.3-large-onnx.zip",
+        yaml_filename="",
+        registration_name="OpenVPI GAME v1.0.3 Large",
+        size_bytes=361_619_205,
+        min_size_bytes=300_000_000,
+        metrics_badge="人声轨最佳 SOTA · 旗舰",
+        cn_urls=(
+            "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip",
+            "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip",
+        ),
+        global_urls=(
+            "https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip",
+        ),
+        upstream_repo="openvpi/GAME (v1.0.3)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="zip_onnx",
+        relative_subdir="midi/game-1.0.3-large",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
+        track_role="人声 / 主唱 / 和声最佳 SOTA（最高精度）",
+        usage_hint="旗舰人声扒谱精度；配合 Karaoke Anvuew 主唱干声效果最佳。",
+        required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
+    ),
+    "muscriptor_small": ModelSpec(
+        model_id="muscriptor_small",
+        short_name="MuScriptor Small",
+        display_name="吉他/贝斯/多乐器转 MIDI · Small (100M)",
+        role_summary="吉他、贝斯及其他杂项乐器最佳开源系列（低显存版），支持指定乐器条件锁定避免误识别。",
+        filename="model.safetensors",
+        yaml_filename="",
+        registration_name="MuScriptor Small",
+        size_bytes=411_888_600,
+        min_size_bytes=380_000_000,
+        metrics_badge="吉他/贝斯/其他最佳 · 低显存",
+        cn_urls=(
+            "https://hf-mirror.com/cocktailpeanut/muscriptor-small/resolve/main/model.safetensors",
+        ),
+        global_urls=(
+            "https://huggingface.co/cocktailpeanut/muscriptor-small/resolve/main/model.safetensors",
+        ),
+        upstream_repo="cocktailpeanut/muscriptor-small (镜像自 MuScriptor)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="safetensors",
+        relative_subdir="midi/muscriptor-small",
+        license_id="CC BY-NC 4.0",
+        is_non_commercial=True,
+        license_notice="推理代码 MIT，权重 CC BY-NC 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
+        track_role="吉他 / 贝斯 / 其他轨最佳（兼全曲兜底）",
+        usage_hint="约 412 MB，适合 ≤6GB 显存显卡。全曲一键转 MIDI 时负责吉他/贝斯/弦乐等，钢琴/鼓/人声仍自动交由各自专精 SOTA。",
+        companion_files=(
+            (
+                "config.json",
+                ("https://hf-mirror.com/cocktailpeanut/muscriptor-small/resolve/main/config.json",),
+                ("https://huggingface.co/cocktailpeanut/muscriptor-small/resolve/main/config.json",),
+                MUSCRIPTOR_CONFIG_JSONS["muscriptor_small"],
+            ),
+        ),
+    ),
+    "muscriptor_medium": ModelSpec(
+        model_id="muscriptor_medium",
+        short_name="MuScriptor Medium",
+        display_name="吉他/贝斯/多乐器转 MIDI · Medium (307M)",
+        role_summary="吉他、贝斯及弦乐/合成器等其他乐器最佳 SOTA 均衡档位，支持 36 类乐器条件锁定。",
+        filename="model.safetensors",
+        yaml_filename="",
+        registration_name="MuScriptor Medium",
+        size_bytes=1_228_144_472,
+        min_size_bytes=1_100_000_000,
+        metrics_badge="吉他/贝斯/其他最佳 · 均衡推荐",
+        cn_urls=(
+            "https://hf-mirror.com/cocktailpeanut/muscriptor-medium/resolve/main/model.safetensors",
+        ),
+        global_urls=(
+            "https://huggingface.co/cocktailpeanut/muscriptor-medium/resolve/main/model.safetensors",
+        ),
+        upstream_repo="cocktailpeanut/muscriptor-medium (镜像自 MuScriptor)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="safetensors",
+        relative_subdir="midi/muscriptor-medium",
+        license_id="CC BY-NC 4.0",
+        is_non_commercial=True,
+        license_notice="推理代码 MIT，权重 CC BY-NC 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
+        track_role="吉他 / 贝斯 / 其他轨最佳（兼全曲兜底）",
+        usage_hint="8GB 显卡黄金推荐（BF16/FP16 仅约 2.2 GB 显存），在全曲一键模式下负责吉他/贝斯/其他轨与总谱补全。",
+        companion_files=(
+            (
+                "config.json",
+                ("https://hf-mirror.com/cocktailpeanut/muscriptor-medium/resolve/main/config.json",),
+                ("https://huggingface.co/cocktailpeanut/muscriptor-medium/resolve/main/config.json",),
+                MUSCRIPTOR_CONFIG_JSONS["muscriptor_medium"],
+            ),
+        ),
+    ),
+    "muscriptor_large": ModelSpec(
+        model_id="muscriptor_large",
+        short_name="MuScriptor Large",
+        display_name="吉他/贝斯/多乐器转 MIDI · Large (1.4B)",
+        role_summary="吉他、贝斯及其他多乐器 1.4B 旗舰精度版，对复音扫弦、贝斯律动与复杂编曲织体捕捉最强。",
+        filename="model.safetensors",
+        yaml_filename="",
+        registration_name="MuScriptor Large",
+        size_bytes=5_465_642_136,
+        min_size_bytes=5_000_000_000,
+        metrics_badge="吉他/贝斯/其他最佳 · 1.4B 旗舰",
+        cn_urls=(
+            "https://hf-mirror.com/cocktailpeanut/muscriptor-large/resolve/main/model.safetensors",
+        ),
+        global_urls=(
+            "https://huggingface.co/cocktailpeanut/muscriptor-large/resolve/main/model.safetensors",
+        ),
+        upstream_repo="cocktailpeanut/muscriptor-large (镜像自 MuScriptor)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="safetensors",
+        relative_subdir="midi/muscriptor-large",
+        license_id="CC BY-NC 4.0",
+        is_non_commercial=True,
+        license_notice="推理代码 MIT，权重 CC BY-NC 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
+        track_role="吉他 / 贝斯 / 其他轨最佳（兼全曲兜底）",
+        usage_hint="建议 ≥10GB 显存开启 BF16/FP16（约 4.8 GB 显存）；负责吉他/贝斯/其他轨高精扒谱。",
+        companion_files=(
+            (
+                "config.json",
+                ("https://hf-mirror.com/cocktailpeanut/muscriptor-large/resolve/main/config.json",),
+                ("https://huggingface.co/cocktailpeanut/muscriptor-large/resolve/main/config.json",),
+                MUSCRIPTOR_CONFIG_JSONS["muscriptor_large"],
+            ),
+        ),
+    ),
+    "beat_this": ModelSpec(
+        model_id="beat_this",
+        short_name="Beat This! final0",
+        display_name="节拍与小节线对齐引擎 (Beat This! final0)",
+        role_summary="为 MuScriptor 与导出 MIDI 探测真实动态 BPM、拍号与小节线；未下载或离线时自动安全跳过不卡死。",
+        filename="beat_this-final0.ckpt",
+        yaml_filename="",
+        registration_name="Beat This final0",
+        size_bytes=81_058_141,
+        min_size_bytes=70_000_000,
+        metrics_badge="拍速/小节线 · 可选辅助",
+        cn_urls=(
+            "https://hf-mirror.com/MuScriptor/assets/resolve/main/beat_this-final0.ckpt",
+        ),
+        global_urls=(
+            "https://huggingface.co/MuScriptor/assets/resolve/main/beat_this-final0.ckpt",
+        ),
+        upstream_repo="MuScriptor/assets (CPJKU/beat_this)",
+        default_overlap=1,
+        category=CATEGORY_MIDI,
+        model_format="ckpt",
+        relative_subdir="midi",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（来源 MuScriptor/assets，本地未准备时自动回退至恒定拍速导出，永不阻塞）。",
+        track_role="节拍 / 小节线对齐",
+        usage_hint="避免国内网络直连境外 JKU 网盘超时；下载后即可为转写 MIDI 自动写入精准 Tempo Map。",
     ),
 }
 
-MODEL_ORDER: Tuple[str, ...] = ("leap_xe", "sw_fixed", "karaoke_anvuew")
+SEPARATION_MODEL_ORDER: Tuple[str, ...] = ("leap_xe", "sw_fixed", "karaoke_anvuew")
+MIDI_MODEL_ORDER: Tuple[str, ...] = (
+    "transkun_v2",
+    "adtof_drums",
+    "game_small",
+    "game_medium",
+    "game_large",
+    "muscriptor_small",
+    "muscriptor_medium",
+    "muscriptor_large",
+    "beat_this",
+)
+# 保持既有 MODEL_ORDER 仅包含 3 个核心分离模型，确保现有测试与注册逻辑 100% 兼容
+MODEL_ORDER: Tuple[str, ...] = SEPARATION_MODEL_ORDER
+ALL_MODEL_ORDER: Tuple[str, ...] = SEPARATION_MODEL_ORDER + MIDI_MODEL_ORDER
+
+# 下载馆卡片分组（同模型多档位尺寸合并为单卡片内部切换）
+SEPARATION_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
+    ModelCardGroup(
+        group_id="leap_xe",
+        title="人声与伴奏分离模型 (Leap Xe)",
+        category=CATEGORY_SEPARATION,
+        variant_ids=("leap_xe",),
+        default_variant_id="leap_xe",
+    ),
+    ModelCardGroup(
+        group_id="sw_fixed",
+        title="六轨全乐器分离模型 (SW-Fixed)",
+        category=CATEGORY_SEPARATION,
+        variant_ids=("sw_fixed",),
+        default_variant_id="sw_fixed",
+    ),
+    ModelCardGroup(
+        group_id="karaoke_anvuew",
+        title="主唱与和声分离模型 (Karaoke Anvuew)",
+        category=CATEGORY_SEPARATION,
+        variant_ids=("karaoke_anvuew",),
+        default_variant_id="karaoke_anvuew",
+    ),
+)
+
+MIDI_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
+    ModelCardGroup(
+        group_id="transkun_v2",
+        title="钢琴专精转 MIDI 模型 (Transkun V2)",
+        category=CATEGORY_MIDI,
+        variant_ids=("transkun_v2",),
+        default_variant_id="transkun_v2",
+    ),
+    ModelCardGroup(
+        group_id="adtof_drums",
+        title="鼓组专精转 MIDI 模型 (ADTOF Frame_RNN ONNX)",
+        category=CATEGORY_MIDI,
+        variant_ids=("adtof_drums",),
+        default_variant_id="adtof_drums",
+    ),
+    ModelCardGroup(
+        group_id="game_group",
+        title="人声专精转 MIDI 模型 (OpenVPI GAME v1.0.3 ONNX)",
+        category=CATEGORY_MIDI,
+        variant_ids=("game_small", "game_medium", "game_large"),
+        variant_labels=(
+            ("game_small", "Small · 43.6M（显存最小）"),
+            ("game_medium", "Medium · 171M（均衡开销）"),
+            ("game_large", "Large · 345M（效果最好）"),
+        ),
+        default_variant_id="game_medium",
+    ),
+    ModelCardGroup(
+        group_id="muscriptor_group",
+        title="吉他 / 贝斯 / 多乐器转 MIDI 模型 (MuScriptor)",
+        category=CATEGORY_MIDI,
+        variant_ids=("muscriptor_small", "muscriptor_medium", "muscriptor_large"),
+        variant_labels=(
+            ("muscriptor_small", "Small · 393M（显存最小）"),
+            ("muscriptor_medium", "Medium · 1.14G（均衡开销）"),
+            ("muscriptor_large", "Large · 5.09G（效果最好）"),
+        ),
+        default_variant_id="muscriptor_medium",
+    ),
+    ModelCardGroup(
+        group_id="beat_this",
+        title="节拍与小节线对齐引擎 (Beat This! final0)",
+        category=CATEGORY_MIDI,
+        variant_ids=("beat_this",),
+        default_variant_id="beat_this",
+    ),
+)
 
 
 # 五种分层工作流模式
@@ -155,7 +630,7 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
     "six_stem_direct": WorkflowModeSpec(
         mode_id="six_stem_direct",
         title="六轨分轨（单模型直出）",
-        subtitle="输出：人声、贝斯、鼓组、吉他、钢琴、其他（可选合并纯伴奏）",
+        subtitle="输出：人声、贝斯、鼓组、吉他、钢琴及其他（可选合并纯伴奏与转 MIDI）",
         badge="6 轨 · 乐器开源最强",
         description="单次推理同时分离出人声、贝斯、鼓组、吉他、钢琴和其他共 6 条音轨，支持自动合并纯伴奏。",
         required_models=("sw_fixed",),
@@ -205,6 +680,93 @@ WORKFLOW_ORDER: Tuple[str, ...] = (
 )
 
 
+# 转 MIDI 目标乐器配置表（明确标出各音轨唯一最佳 SOTA 模型及全曲自动多模型编排）
+MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
+    "auto": MidiTargetSpec(
+        target_id="auto",
+        title="全曲一键 SOTA（自动分轨 → 各轨专精路由）",
+        subtitle="自动先做高纯六轨分离，再按「人声→GAME · 钢琴→Transkun · 鼓→ADTOF · 吉他/贝斯→MuScriptor」各自最佳模型转写并合成总谱",
+        engine_label="3 专精 + 1 通用 SOTA 联合编排",
+        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "game_medium", "muscriptor_medium"),
+    ),
+    "piano": MidiTargetSpec(
+        target_id="piano",
+        title="钢琴单轨 · 最佳模型：Transkun V2",
+        subtitle="钢琴轨唯一最佳 SOTA · 保留动态力度与 CC64 延音踏板",
+        engine_label="Transkun V2 (钢琴最佳 · 内置)",
+        recommended_models=("transkun_v2",),
+    ),
+    "drums": MidiTargetSpec(
+        target_id="drums",
+        title="鼓组单轨 · 最佳模型：ADTOF Frame_RNN ONNX",
+        subtitle="鼓组轨唯一最佳 SOTA · 精准识别底鼓/军鼓/通鼓/踩镲/吊镲",
+        engine_label="ADTOF ONNX (鼓组最佳)",
+        recommended_models=("adtof_drums",),
+    ),
+    "vocals": MidiTargetSpec(
+        target_id="vocals",
+        title="人声单轨 · 最佳模型：OpenVPI GAME v1.0.3 ONNX",
+        subtitle="人声轨唯一最佳 SOTA · 滑音/颤音与中粤日英多语种切分",
+        engine_label="GAME v1.0.3 ONNX (人声最佳)",
+        recommended_models=("game_large", "game_medium", "game_small"),
+    ),
+    "guitar": MidiTargetSpec(
+        target_id="guitar",
+        title="吉他单轨 · 最佳模型：MuScriptor (吉他锁定)",
+        subtitle="吉他轨最佳 SOTA · 锁定原声/清音/失真电吉他条件约束",
+        engine_label="MuScriptor (吉他最佳)",
+        recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    ),
+    "bass": MidiTargetSpec(
+        target_id="bass",
+        title="贝斯单轨 · 最佳模型：MuScriptor (贝斯锁定)",
+        subtitle="贝斯轨最佳 SOTA · 锁定原声/电贝斯低频条件约束",
+        engine_label="MuScriptor (贝斯最佳)",
+        recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    ),
+    "other": MidiTargetSpec(
+        target_id="other",
+        title="其他乐器 / 伴奏合集 · MuScriptor 通用多轨",
+        subtitle="弦乐/合成器/管乐最佳 · 仅用于杂项轨或全曲兜底",
+        engine_label="MuScriptor (通用多轨)",
+        recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    ),
+}
+
+MIDI_DIRECT_TARGET_ORDER: Tuple[str, ...] = ("auto", "piano", "drums", "vocals", "guitar", "bass")
+MIDI_STEM_EXPORT_ORDER: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other")
+
+
+def get_model_target_dir(spec: ModelSpec, models_dir: str | Path) -> Path:
+    """解析模型权重文件实际存放的目标目录。"""
+    root = Path(models_dir)
+    if spec.relative_subdir:
+        return root / spec.relative_subdir
+    return root
+
+
+def get_model_file_path(spec: ModelSpec, models_dir: str | Path) -> Path:
+    """解析模型主权重文件（或 ZIP 归档下载解压目标目录/文件）路径。"""
+    if spec.model_format == "builtin_pt":
+        override = get_model_target_dir(spec, models_dir) / spec.filename
+        if override.is_file():
+            return override
+        if spec.bundled_package_file is not None:
+            try:
+                from importlib.resources import files
+
+                pkg_name, rel_path = spec.bundled_package_file
+                candidate = Path(str(files(pkg_name).joinpath(rel_path)))
+                if candidate.is_file():
+                    return candidate
+            except Exception:
+                pass
+        return override
+    if spec.model_format == "zip_onnx":
+        return get_model_target_dir(spec, models_dir)
+    return get_model_target_dir(spec, models_dir) / spec.filename
+
+
 def validate_ckpt_file(path: str | Path, min_size_bytes: int = 1, require_zip: bool = True) -> Tuple[bool, str]:
     """校验模型权重文件是否存在、体积达标且具备合法 PyTorch/ZIP 容器结构。"""
     target = Path(path)
@@ -230,18 +792,275 @@ def validate_ckpt_file(path: str | Path, min_size_bytes: int = 1, require_zip: b
     return True, "校验通过"
 
 
+def validate_safetensors_file(path: str | Path, min_size_bytes: int = 1) -> Tuple[bool, str]:
+    """快速 O(1) 校验 .safetensors 文件体积与 8 字节 JSON 张量索引头结构。"""
+    target = Path(path)
+    if not target.is_file():
+        return False, "文件不存在"
+
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取文件大小: {exc}"
+
+    if size < min_size_bytes:
+        return False, f"文件过小 ({size:,} 字节，预期至少 {min_size_bytes:,} 字节)，可能下载不完整"
+
+    if size < 16:
+        return False, "safetensors 文件头不完整"
+
+    try:
+        with open(target, "rb") as fh:
+            raw_len = fh.read(8)
+            header_len = struct.unpack("<Q", raw_len)[0]
+            if header_len <= 0 or header_len > 100_000_000 or 8 + header_len > size:
+                return False, "safetensors 头部长度异常，文件可能已损坏"
+            header_json = fh.read(header_len)
+            parsed = json.loads(header_json.decode("utf-8"))
+            if not isinstance(parsed, dict) or not parsed:
+                return False, "safetensors 张量索引为空"
+    except Exception as exc:
+        return False, f"safetensors 校验失败: {exc}"
+
+    return True, "校验通过"
+
+
+def inspect_muscriptor_safetensors_variant(path: str | Path) -> Optional[str]:
+    """根据 MuScriptor safetensors 权重头部隐藏维度与层数自动识别 small / medium / large 档位。"""
+    target = Path(path)
+    if not target.is_file():
+        return None
+    try:
+        size = target.stat().st_size
+        with open(target, "rb") as fh:
+            header_len = struct.unpack("<Q", fh.read(8))[0]
+            if 2 <= header_len <= 20_000_000 and 8 + header_len <= size:
+                meta = json.loads(fh.read(header_len).decode("utf-8"))
+                out_norm = meta.get("out_norm.weight") or {}
+                shape = out_norm.get("shape")
+                if isinstance(shape, list) and len(shape) == 1:
+                    dim = int(shape[0])
+                    if dim == 768:
+                        return "muscriptor_small"
+                    if dim == 1024:
+                        return "muscriptor_medium"
+                    if dim == 1536:
+                        return "muscriptor_large"
+    except Exception:
+        pass
+
+    # 头部未命中时退回文件体积区间判断
+    try:
+        size = target.stat().st_size
+        if 350_000_000 <= size <= 600_000_000:
+            return "muscriptor_small"
+        if 1_000_000_000 <= size <= 1_800_000_000:
+            return "muscriptor_medium"
+        if size >= 4_500_000_000:
+            return "muscriptor_large"
+    except OSError:
+        pass
+    return None
+
+
+def validate_onnx_file(
+    path: str | Path,
+    min_size_bytes: int = 1,
+    *,
+    verify_session: bool = False,
+) -> Tuple[bool, str]:
+    """校验 ONNX 文件是否存在、体积达标，必要时通过 onnxruntime 加载图结构。"""
+    target = Path(path)
+    if not target.is_file():
+        return False, "文件不存在"
+
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取文件大小: {exc}"
+
+    if size < min_size_bytes:
+        return False, f"文件过小 ({size:,} 字节，预期至少 {min_size_bytes:,} 字节)，可能下载不完整"
+
+    if verify_session:
+        try:
+            import onnxruntime as ort
+
+            ort.InferenceSession(str(target), providers=["CPUExecutionProvider"])
+        except Exception as exc:
+            return False, f"ONNX 模型加载校验失败: {exc}"
+
+    return True, "校验通过"
+
+
+def validate_zip_onnx_dir(
+    target_dir: str | Path,
+    required_files: Tuple[str, ...],
+    min_total_bytes: int = 1,
+    *,
+    verify_sessions: bool = False,
+) -> Tuple[bool, int, str]:
+    """校验解压后的 ONNX 套件目录（如 OpenVPI GAME v1.0.3）是否完整。"""
+    folder = Path(target_dir)
+    if not folder.is_dir():
+        return False, 0, "尚未解压模型套件"
+
+    total_size = 0
+    missing: List[str] = []
+    for rel in required_files:
+        fp = folder / rel
+        if not fp.is_file() or fp.stat().st_size <= 0:
+            missing.append(rel)
+        else:
+            total_size += fp.stat().st_size
+
+    if missing:
+        return False, total_size, f"缺少组件: {', '.join(missing)}"
+
+    cfg_path = folder / "config.json"
+    if cfg_path.is_file():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if not isinstance(cfg, dict) or "samplerate" not in cfg:
+                return False, total_size, "config.json 内容无效"
+        except Exception as exc:
+            return False, total_size, f"config.json 解析失败: {exc}"
+
+    if total_size < min_total_bytes:
+        return False, total_size, f"解压文件总体积过小 ({total_size:,} 字节)"
+
+    if verify_sessions:
+        try:
+            import onnxruntime as ort
+
+            for rel in required_files:
+                if rel.endswith(".onnx"):
+                    ort.InferenceSession(str(folder / rel), providers=["CPUExecutionProvider"])
+        except Exception as exc:
+            return False, total_size, f"ONNX 组件校验失败: {exc}"
+
+    return True, total_size, "校验通过"
+
+
 def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
-    """检查指定模型在本地 models 目录中的完整就绪情况。"""
+    """检查指定模型（分离或转 MIDI）在本地 models 目录或内置包中的完整就绪情况。"""
     spec = MODEL_SPECS[model_id]
     root = Path(models_dir)
-    ckpt_path = root / spec.filename
-    yaml_path = root / spec.yaml_filename
+    target_dir = get_model_target_dir(spec, root)
+    ckpt_path = get_model_file_path(spec, root)
+    yaml_path = root / spec.yaml_filename if spec.yaml_filename else target_dir / "config.json"
 
+    if spec.model_format == "builtin_pt":
+        ckpt_exists = ckpt_path.is_file()
+        ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
+        if not ckpt_exists:
+            return ModelStatus(
+                spec=spec,
+                ckpt_exists=False,
+                ckpt_valid=False,
+                yaml_exists=False,
+                ckpt_size=0,
+                reason="未检测到 transkun 内置权重 2.0.pt",
+                ckpt_path=ckpt_path,
+                yaml_path=yaml_path,
+            )
+        valid, reason = validate_ckpt_file(ckpt_path, min_size_bytes=spec.min_size_bytes, require_zip=True)
+        return ModelStatus(
+            spec=spec,
+            ckpt_exists=True,
+            ckpt_valid=valid,
+            yaml_exists=True,
+            ckpt_size=ckpt_size,
+            reason="已就绪（随包内置）" if valid else reason,
+            ckpt_path=ckpt_path,
+            yaml_path=yaml_path,
+        )
+
+    if spec.model_format == "zip_onnx":
+        ok, total_size, reason = validate_zip_onnx_dir(
+            ckpt_path,
+            spec.required_archive_files,
+            min_total_bytes=spec.min_size_bytes,
+            verify_sessions=False,
+        )
+        cfg_exists = (ckpt_path / "config.json").is_file()
+        return ModelStatus(
+            spec=spec,
+            ckpt_exists=ckpt_path.is_dir() and total_size > 0,
+            ckpt_valid=ok,
+            yaml_exists=cfg_exists,
+            ckpt_size=total_size,
+            reason="已就绪" if ok else (f"尚未下载模型套件 ({spec.size_mb_text})" if total_size == 0 else reason),
+            ckpt_path=ckpt_path,
+            yaml_path=ckpt_path / "config.json",
+        )
+
+    if spec.model_format == "safetensors":
+        ckpt_exists = ckpt_path.is_file()
+        ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
+        if not ckpt_exists:
+            return ModelStatus(
+                spec=spec,
+                ckpt_exists=False,
+                ckpt_valid=False,
+                yaml_exists=(target_dir / "config.json").is_file(),
+                ckpt_size=0,
+                reason=f"尚未下载模型文件 ({spec.size_mb_text})",
+                ckpt_path=ckpt_path,
+                yaml_path=target_dir / "config.json",
+            )
+        valid, reason = validate_safetensors_file(ckpt_path, min_size_bytes=spec.min_size_bytes)
+        cfg_ok = (target_dir / "config.json").is_file()
+        if valid and not cfg_ok and model_id in MUSCRIPTOR_CONFIG_JSONS:
+            try:
+                target_dir.mkdir(parents=True, exist_ok=True)
+                (target_dir / "config.json").write_text(MUSCRIPTOR_CONFIG_JSONS[model_id], encoding="utf-8")
+                cfg_ok = True
+            except OSError:
+                pass
+        return ModelStatus(
+            spec=spec,
+            ckpt_exists=True,
+            ckpt_valid=valid and cfg_ok,
+            yaml_exists=cfg_ok,
+            ckpt_size=ckpt_size,
+            reason="已就绪" if (valid and cfg_ok) else (reason if not valid else "缺少 config.json"),
+            ckpt_path=ckpt_path,
+            yaml_path=target_dir / "config.json",
+        )
+
+    if spec.model_format == "onnx":
+        ckpt_exists = ckpt_path.is_file()
+        ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
+        if not ckpt_exists:
+            return ModelStatus(
+                spec=spec,
+                ckpt_exists=False,
+                ckpt_valid=False,
+                yaml_exists=True,
+                ckpt_size=0,
+                reason=f"尚未下载模型文件 ({spec.size_mb_text})",
+                ckpt_path=ckpt_path,
+                yaml_path=yaml_path,
+            )
+        valid, reason = validate_onnx_file(ckpt_path, min_size_bytes=spec.min_size_bytes, verify_session=False)
+        return ModelStatus(
+            spec=spec,
+            ckpt_exists=True,
+            ckpt_valid=valid,
+            yaml_exists=True,
+            ckpt_size=ckpt_size,
+            reason="已就绪" if valid else reason,
+            ckpt_path=ckpt_path,
+            yaml_path=yaml_path,
+        )
+
+    # 默认 ckpt（含 3 款分离 RoFormer 与 beat_this）
     ckpt_exists = ckpt_path.is_file()
-    yaml_exists = yaml_path.is_file()
+    yaml_exists = yaml_path.is_file() if spec.requires_yaml else True
     ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
 
-    if not yaml_exists:
+    if spec.requires_yaml and not yaml_exists:
         return ModelStatus(
             spec=spec,
             ckpt_exists=ckpt_exists,
@@ -258,7 +1077,7 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
             spec=spec,
             ckpt_exists=False,
             ckpt_valid=False,
-            yaml_exists=True,
+            yaml_exists=yaml_exists,
             ckpt_size=0,
             reason=f"尚未下载模型文件 ({spec.size_mb_text})",
             ckpt_path=ckpt_path,
@@ -270,7 +1089,7 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
         spec=spec,
         ckpt_exists=True,
         ckpt_valid=ckpt_valid,
-        yaml_exists=True,
+        yaml_exists=yaml_exists,
         ckpt_size=ckpt_size,
         reason="已就绪" if ckpt_valid else reason,
         ckpt_path=ckpt_path,
@@ -278,13 +1097,46 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
     )
 
 
-def get_all_model_statuses(models_dir: str | Path) -> Dict[str, ModelStatus]:
-    """获取目录内全部内置 SOTA 模型的状态字典。"""
-    return {mid: get_model_status(mid, models_dir) for mid in MODEL_ORDER}
+def get_all_model_statuses(models_dir: str | Path, *, include_midi: bool = False) -> Dict[str, ModelStatus]:
+    """获取目录内全部内置模型状态字典（默认返回分离模型，include_midi=True 时返回全部）。"""
+    order = ALL_MODEL_ORDER if include_midi else MODEL_ORDER
+    return {mid: get_model_status(mid, models_dir) for mid in order}
+
+
+def get_all_midi_model_statuses(models_dir: str | Path) -> Dict[str, ModelStatus]:
+    """获取全部转 MIDI 乐谱模型的状态字典。"""
+    return {mid: get_model_status(mid, models_dir) for mid in MIDI_MODEL_ORDER}
+
+
+def get_best_available_game_model(models_dir: str | Path) -> Optional[ModelStatus]:
+    """按 Large -> Medium -> Small 顺序返回本地已就绪的 OpenVPI GAME ONNX 模型。"""
+    for mid in ("game_large", "game_medium", "game_small"):
+        st = get_model_status(mid, models_dir)
+        if st.is_ready:
+            return st
+    return None
+
+
+def get_best_available_muscriptor_model(
+    models_dir: str | Path,
+    preferred_variant: str = "auto",
+) -> Optional[ModelStatus]:
+    """根据用户偏好（auto/small/medium/large）返回本地已就绪的 MuScriptor 模型。"""
+    pref = (preferred_variant or "auto").lower()
+    if pref in ("small", "medium", "large"):
+        cand = f"muscriptor_{pref}"
+        st = get_model_status(cand, models_dir)
+        if st.is_ready:
+            return st
+    for mid in ("muscriptor_medium", "muscriptor_small", "muscriptor_large"):
+        st = get_model_status(mid, models_dir)
+        if st.is_ready:
+            return st
+    return None
 
 
 def get_required_model_ids(mode_id: str, skip_vocal_extract: bool = False) -> Tuple[str, ...]:
-    """根据工作流模式和纯人声开关计算实际需要的模型 ID 列表。"""
+    """根据工作流模式和纯人声开关计算实际需要的分离模型 ID 列表。"""
     if mode_id == "lead_backing" and skip_vocal_extract:
         return ("karaoke_anvuew",)
     return WORKFLOW_MODES[mode_id].required_models
@@ -295,7 +1147,7 @@ def get_missing_models_for_mode(
     models_dir: str | Path,
     skip_vocal_extract: bool = False,
 ) -> List[ModelSpec]:
-    """返回指定工作流在当前环境下尚未就绪的模型清单。"""
+    """返回指定分离工作流在当前环境下尚未就绪的模型清单。"""
     required_ids = get_required_model_ids(mode_id, skip_vocal_extract=skip_vocal_extract)
     missing: List[ModelSpec] = []
     for mid in required_ids:
@@ -303,6 +1155,104 @@ def get_missing_models_for_mode(
         if not status.is_ready:
             missing.append(MODEL_SPECS[mid])
     return missing
+
+
+def get_missing_models_for_midi_targets(
+    targets: Tuple[str, ...] | List[str],
+    models_dir: str | Path,
+    *,
+    muscriptor_variant: str = "auto",
+    recommended_muscriptor: str = "muscriptor_medium",
+) -> List[ModelSpec]:
+    """检查给定转 MIDI 目标清单缺失的最优专精/通用模型（去重返回）。"""
+    missing_ids: List[str] = []
+    seen = set()
+
+    def _add(mid: str) -> None:
+        if mid not in seen:
+            seen.add(mid)
+            missing_ids.append(mid)
+
+    for target in targets:
+        t = target.lower()
+        if t == "piano":
+            if not get_model_status("transkun_v2", models_dir).is_ready:
+                _add("transkun_v2")
+        elif t == "drums":
+            if not get_model_status("adtof_drums", models_dir).is_ready:
+                _add("adtof_drums")
+        elif t in ("vocals", "lead_vocals", "backing_vocals"):
+            if get_best_available_game_model(models_dir) is None:
+                _add("game_medium")
+        else:
+            if get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is None:
+                pref_id = (
+                    f"muscriptor_{muscriptor_variant}"
+                    if muscriptor_variant in ("small", "medium", "large")
+                    else recommended_muscriptor
+                )
+                if pref_id not in MODEL_SPECS:
+                    pref_id = "muscriptor_medium"
+                _add(pref_id)
+
+    return [MODEL_SPECS[mid] for mid in missing_ids]
+
+
+def get_missing_models_for_direct_midi(
+    target_profile: str,
+    models_dir: str | Path,
+    *,
+    skip_separation: bool = False,
+    muscriptor_variant: str = "auto",
+    recommended_muscriptor: str = "muscriptor_medium",
+) -> List[ModelSpec]:
+    """校验「一键转 MIDI」模式所需全套模型：
+    - 全曲自动模式（默认 skip_separation=False）：需分轨(Leap Xe + SW-Fixed) + 全部各轨最佳 SOTA(Transkun/ADTOF/GAME/MuScriptor)；
+    - 仅单模型兜底或单乐器单轨模式：仅检查目标对应的 SOTA 模型。
+    """
+    profile = (target_profile or "auto").lower()
+    if profile == "auto" and not skip_separation:
+        missing_specs: List[ModelSpec] = []
+        seen = set()
+        for spec in get_missing_models_for_mode("six_stem_hybrid", models_dir):
+            if spec.model_id not in seen:
+                seen.add(spec.model_id)
+                missing_specs.append(spec)
+        for spec in get_missing_models_for_midi_targets(
+            ("piano", "drums", "vocals", "guitar"),
+            models_dir,
+            muscriptor_variant=muscriptor_variant,
+            recommended_muscriptor=recommended_muscriptor,
+        ):
+            if spec.model_id not in seen:
+                seen.add(spec.model_id)
+                missing_specs.append(spec)
+        return missing_specs
+
+    return get_missing_models_for_midi_targets(
+        (profile,),
+        models_dir,
+        muscriptor_variant=muscriptor_variant,
+        recommended_muscriptor=recommended_muscriptor,
+    )
+
+
+def get_stem_sota_routing_table(
+    models_dir: str | Path,
+    *,
+    muscriptor_variant: str = "auto",
+) -> List[Tuple[str, str, bool]]:
+    """返回各音轨与唯一最佳 SOTA 模型的对应关系及当前本地就绪状态。"""
+    transkun_ready = get_model_status("transkun_v2", models_dir).is_ready
+    adtof_ready = get_model_status("adtof_drums", models_dir).is_ready
+    game_st = get_best_available_game_model(models_dir)
+    mus_st = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant)
+    return [
+        ("钢琴轨", "Transkun V2", transkun_ready),
+        ("鼓组轨", "ADTOF ONNX", adtof_ready),
+        ("人声轨", game_st.spec.short_name if game_st else "GAME v1.0.3 ONNX", game_st is not None),
+        ("吉他/贝斯/其他", mus_st.spec.short_name if mus_st else "MuScriptor", mus_st is not None),
+    ]
 
 
 def auto_register_models(models_dir: str | Path) -> None:
@@ -335,7 +1285,7 @@ def auto_register_models(models_dir: str | Path) -> None:
         changed = True
 
     root = Path(models_dir)
-    for mid in MODEL_ORDER:
+    for mid in SEPARATION_MODEL_ORDER:
         spec = MODEL_SPECS[mid]
         yaml_exists = (root / spec.yaml_filename).is_file()
         if not yaml_exists:

@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.model_catalog import MODEL_ORDER, get_all_model_statuses
+from core.model_catalog import MIDI_MODEL_ORDER, MODEL_ORDER, get_all_model_statuses
 from core.pipeline import HardwareInfo
 from ui.model_manager_page import ModelManagerPage
 from ui.theme import PALETTE, resolve_serif_font
@@ -131,7 +131,7 @@ class _StampTrayWidget(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """RoFormer Studio PySide6 古典乐谱纸风格主窗口。"""
+    """ScoreStem Studio PySide6 古典乐谱纸风格主窗口。"""
 
     def __init__(
         self,
@@ -148,7 +148,7 @@ class MainWindow(QMainWindow):
         self._sep_busy = False
         self._dl_busy = False
 
-        self.setWindowTitle("RoFormer Studio — 古典乐谱总谱分轨工作台")
+        self.setWindowTitle("ScoreStem Studio — 音频分轨与智能扒谱工作台")
         self.setMinimumSize(880, 620)
 
         self._build_ui()
@@ -194,10 +194,10 @@ class MainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        title_lbl = QLabel("RoFormer Studio")
+        title_lbl = QLabel("ScoreStem Studio")
         title_lbl.setObjectName("AppTitle")
         title_lbl.setFont(resolve_serif_font(16.5, title=True, bold=True))
-        sub_lbl = QLabel("Partition & Stems · 音频分轨总谱工作台")
+        sub_lbl = QLabel("Stems & MIDI · 音频分轨与扒谱工坊")
         sub_lbl.setObjectName("AppSubtitle")
         sub_lbl.setFont(resolve_serif_font(9.2))
         title_col.addWidget(title_lbl)
@@ -210,7 +210,7 @@ class MainWindow(QMainWindow):
         # 滑动墨线导航尺（Fixed 水平策略保障窄屏文字不被略写）
         self.nav_selector = SlidingSegmentedControl(
             [
-                (0, "Ⅰ. 乐谱分离台"),
+                (0, "Ⅰ. 分轨扒谱台"),
                 (1, "Ⅱ. 模型与下载馆"),
             ],
             initial_value=0,
@@ -233,19 +233,28 @@ class MainWindow(QMainWindow):
         self.activity_meter.setToolTip("演奏运算节拍指示")
         st_layout.addWidget(self.activity_meter)
 
+        pills_col = QVBoxLayout()
+        pills_col.setContentsMargins(0, 0, 0, 0)
+        pills_col.setSpacing(3)
+        pills_col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
         self.header_model_pill = QLabel("模型检测中...")
         self.header_model_pill.setObjectName("BadgeMuted")
-        self.header_model_pill.setFont(resolve_serif_font(8.8, bold=True))
+        self.header_model_pill.setFont(resolve_serif_font(8.4, bold=True))
         self.header_model_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        st_layout.addWidget(self.header_model_pill)
+        pills_col.addWidget(self.header_model_pill, alignment=Qt.AlignmentFlag.AlignRight)
 
-        self.hw_pill = QLabel(self.hw_info.summary_text)
+        hw_badge_text = self._format_compact_hw_badge()
+        self.hw_pill = QLabel(hw_badge_text)
         self.hw_pill.setObjectName(
             "HardwareOkPill" if self.hw_info.cuda_available else "HardwareCpuPill"
         )
-        self.hw_pill.setFont(resolve_serif_font(8.8, bold=True))
+        self.hw_pill.setFont(resolve_serif_font(8.4, bold=True))
         self.hw_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        st_layout.addWidget(self.hw_pill)
+        self.hw_pill.setToolTip(self._format_hw_tooltip())
+        pills_col.addWidget(self.hw_pill, alignment=Qt.AlignmentFlag.AlignRight)
+
+        st_layout.addLayout(pills_col)
 
         h_layout.addWidget(stamp_tray)
         root.addWidget(header)
@@ -297,25 +306,56 @@ class MainWindow(QMainWindow):
         self.workspace_page.refresh_model_readiness(auto_pick_if_needed=False)
         self._refresh_header_model_badge()
 
+    def _format_compact_hw_badge(self) -> str:
+        """返回适合窄屏标题栏紧凑展示的显卡/算力短铭牌。"""
+        if not self.hw_info.cuda_available:
+            return self.hw_info.summary_text
+        short_gpu = self.hw_info.gpu_name.replace("NVIDIA GeForce ", "").strip()
+        if len(short_gpu) > 22:
+            short_gpu = short_gpu[:21] + "…"
+        vram = f"{self.hw_info.vram_gb:.0f}G" if self.hw_info.vram_gb else ""
+        prec = self.hw_info.recommended_precision
+        parts = [p for p in (short_gpu, vram, prec) if p]
+        return " · ".join(parts)
+
+    def _format_hw_tooltip(self) -> str:
+        """生成详细硬件能力悬停说明。"""
+        if not self.hw_info.cuda_available:
+            return f"{self.hw_info.summary_text}\n推理精度：FP32"
+        cc = (
+            f"SM {self.hw_info.compute_capability[0]}.{self.hw_info.compute_capability[1]}"
+            if self.hw_info.compute_capability
+            else "未知"
+        )
+        return (
+            f"显卡型号：{self.hw_info.gpu_name}\n"
+            f"架构代际：{self.hw_info.gpu_arch} ({cc})\n"
+            f"可用显存：{self.hw_info.vram_gb:.1f} GB\n"
+            f"推荐精度：{self.hw_info.recommended_precision}\n"
+            f"ONNX CUDA：{'已就绪' if self.hw_info.onnx_cuda_available else 'CPU 极速回退'}"
+        )
+
     def _on_mode_unlocked(self, mode_id: str) -> None:
         self.workspace_page.try_select_unlocked_mode(mode_id)
         self._refresh_header_model_badge()
         self.switch_page(0)
         QMessageBox.information(
             self,
-            "模型就绪，已解锁乐章模式",
-            "所需模型已全部下载并校验通过，已自动翻回分离台并选中对应工作模式。",
+            "模型就绪，已解锁工作流",
+            "所需模型已全部下载并校验通过，已自动切回工作台并选中对应工作模式。",
         )
 
     def _refresh_header_model_badge(self) -> None:
-        statuses = get_all_model_statuses(self.models_dir)
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
         ready_count = sum(1 for mid in MODEL_ORDER if statuses[mid].is_ready)
         total = len(MODEL_ORDER)
+        midi_ready = sum(1 for mid in MIDI_MODEL_ORDER if statuses[mid].is_ready)
+        midi_total = len(MIDI_MODEL_ORDER)
         if ready_count == total:
-            self.header_model_pill.setText(f"✓ 模型 {ready_count}/{total} 已备齐")
+            self.header_model_pill.setText(f"✓ 分离 {ready_count}/{total} · 扒谱 {midi_ready}/{midi_total}")
             self.header_model_pill.setObjectName("BadgeReady")
         else:
-            self.header_model_pill.setText(f"✕ 模型 {ready_count}/{total} · 缺权重")
+            self.header_model_pill.setText(f"✕ 分离 {ready_count}/{total} · 扒谱 {midi_ready}/{midi_total}")
             self.header_model_pill.setObjectName("BadgeMissing")
         repolish(self.header_model_pill)
 

@@ -1,0 +1,991 @@
+"""各轨专精 + 通用多乐器混血转 MIDI 推理引擎（Transkun V2 / ADTOF ONNX / GAME ONNX / MuScriptor）。"""
+
+from __future__ import annotations
+
+import contextlib
+import gc
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import warnings
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import numpy as np
+import pretty_midi
+import soundfile as sf
+import soxr
+import torch
+
+from core.model_catalog import (
+    MODEL_SPECS,
+    get_best_available_game_model,
+    get_best_available_muscriptor_model,
+    get_model_status,
+)
+
+
+LogFn = Callable[[str], None]
+
+# ADTOF 标准 5 类打击乐 GM MIDI 音高映射与作者推荐阈值
+ADTOF_DRUM_LABELS: Tuple[int, ...] = (35, 38, 47, 42, 49)  # Kick, Snare, Tom, Hi-Hat, Cymbal/Ride
+ADTOF_DEFAULT_THRESHOLDS: Tuple[float, ...] = (0.22, 0.24, 0.32, 0.22, 0.30)
+
+# MuScriptor 乐器条件预设映射
+MUSCRIPTOR_INSTRUMENT_GROUPS: Dict[str, Optional[List[str]]] = {
+    "auto": None,
+    "full_mix": None,
+    "other": None,
+    "guitar": ["acoustic_guitar", "clean_electric_guitar", "distorted_electric_guitar"],
+    "bass": ["acoustic_bass", "electric_bass"],
+    "piano": ["acoustic_piano", "electric_piano"],
+    "vocals": ["voice"],
+    "lead_vocals": ["voice"],
+    "backing_vocals": ["voice"],
+    "drums": ["drums"],
+}
+
+# 各轨道转写友好名称与默认 GM 音色程序号
+STEM_MIDI_META: Dict[str, Tuple[str, int, bool]] = {
+    "vocals": ("Vocals", 53, False),
+    "lead_vocals": ("Lead Vocals", 53, False),
+    "backing_vocals": ("Backing Vocals", 52, False),
+    "piano": ("Piano", 0, False),
+    "drums": ("Drums", 0, True),
+    "guitar": ("Guitar", 25, False),
+    "bass": ("Bass", 33, False),
+    "other": ("Other Instruments", 48, False),
+    "full_mix": ("Full Mix", 0, False),
+}
+
+
+class MidiCancelledError(RuntimeError):
+    """用户在转 MIDI 过程中主动中止任务。"""
+
+
+def _resolve_ffmpeg(base_dir: Optional[Path] = None) -> Optional[Path]:
+    """查找便携目录或 imageio-ffmpeg 提供的 ffmpeg.exe。"""
+    candidates: List[Path] = []
+    if base_dir is not None:
+        candidates.extend([
+            base_dir / ".runtime" / "ffmpeg" / "ffmpeg.exe",
+            base_dir / "ffmpeg.exe",
+        ])
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    found = shutil.which("ffmpeg")
+    if found:
+        return Path(found)
+    try:
+        import imageio_ffmpeg
+
+        p = Path(imageio_ffmpeg.get_ffmpeg_exe())
+        if p.is_file():
+            return p
+    except Exception:
+        pass
+    return None
+
+
+def load_audio_resampled(
+    audio_path: str | Path,
+    *,
+    target_sr: int,
+    mono: bool = True,
+    base_dir: Optional[Path] = None,
+) -> np.ndarray:
+    """读取任意受支持音频并重采样至 target_sr。
+
+    返回 float32 数组：mono=True 时为 [samples]，mono=False 时为 [samples, channels]。
+    """
+    src = Path(audio_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到输入音频文件: {src}")
+
+    data: Optional[np.ndarray] = None
+    sr: int = target_sr
+
+    try:
+        arr, sr = sf.read(str(src), dtype="float32", always_2d=True)
+        data = arr
+    except Exception:
+        ffmpeg_exe = _resolve_ffmpeg(base_dir)
+        if ffmpeg_exe is None:
+            raise RuntimeError(f"无法解码音频 {src.name}，且未找到 FFmpeg 运行时。")
+        with tempfile.TemporaryDirectory() as tmp:
+            wav_tmp = Path(tmp) / "decoded.wav"
+            cmd = [
+                str(ffmpeg_exe),
+                "-y",
+                "-i",
+                str(src),
+                "-ac",
+                "1" if mono else "2",
+                "-ar",
+                str(target_sr),
+                "-f",
+                "wav",
+                str(wav_tmp),
+            ]
+            res = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if res.returncode != 0 or not wav_tmp.is_file():
+                raise RuntimeError(f"FFmpeg 解码音频失败 ({src.name})")
+            data, sr = sf.read(str(wav_tmp), dtype="float32", always_2d=True)
+
+    assert data is not None
+    if mono:
+        wave = data.mean(axis=1)
+        if sr != target_sr:
+            wave = soxr.resample(wave, sr, target_sr)
+        return np.asarray(wave, dtype=np.float32)
+
+    if sr != target_sr:
+        data = soxr.resample(data, sr, target_sr)
+    return np.asarray(data, dtype=np.float32)
+
+
+def _has_ort_cuda_runtime() -> bool:
+    """检测当前进程是否具备 onnxruntime-gpu CUDAExecutionProvider 所需的 CUDA/cuDNN 动态库。"""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    for dll in ("cublasLt64_13.dll", "cublas64_13.dll"):
+        try:
+            ctypes.WinDLL(dll)
+        except OSError:
+            return False
+    return True
+
+
+def _create_ort_session(onnx_path: str | Path):
+    """创建 ONNX Runtime 推理会话，在缺少 CUDA 13 DLL 时安静回退到 CPUExecutionProvider。"""
+    import onnxruntime as ort
+
+    try:
+        ort.set_default_logger_severity(3)
+    except Exception:
+        pass
+
+    avail = ort.get_available_providers()
+    providers: List[str] = []
+    if "CUDAExecutionProvider" in avail and _has_ort_cuda_runtime():
+        providers.append("CUDAExecutionProvider")
+    providers.append("CPUExecutionProvider")
+
+    opts = ort.SessionOptions()
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
+
+
+# ==================== 1. Transkun V2 (钢琴专精) ====================
+
+
+def transcribe_piano_transkun(
+    audio_path: str | Path,
+    out_midi_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    device: Optional[str] = None,
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """使用 Transkun V2 将钢琴音频转写为保留力度与延音踏板 (CC64) 的 MIDI 文件。"""
+    import moduleconf
+    from importlib.resources import files
+    from transkun.Data import writeMidi
+
+    st = get_model_status("transkun_v2", models_dir)
+    if not st.is_ready:
+        raise FileNotFoundError("未检测到 Transkun V2 权重，请确认依赖已完整安装。")
+
+    t_pkg = files("transkun")
+    override_conf = Path(models_dir) / "midi" / "transkun_2.0.conf"
+    conf_path = override_conf if override_conf.is_file() else Path(str(t_pkg.joinpath("pretrained/2.0.conf")))
+    weight_path = st.ckpt_path
+
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    if log_cb:
+        log_cb(f"    [Transkun V2] 加载钢琴模型 ({device.upper()})...")
+
+    conf_mgr = moduleconf.parseFromFile(str(conf_path))
+    TransKun = conf_mgr["Model"].module.TransKun
+    conf = conf_mgr["Model"].config
+
+    model = TransKun(conf=conf).to(device)
+    checkpoint = torch.load(str(weight_path), map_location=device, weights_only=False)
+    state_dict = checkpoint.get("best_state_dict") or checkpoint.get("state_dict")
+    model.load_state_dict(state_dict, strict=False)
+    model.eval()
+
+    try:
+        audio = load_audio_resampled(
+            audio_path,
+            target_sr=int(model.fs),
+            mono=False,
+            base_dir=base_dir,
+        )
+        # 静音保护：纯静音轨道直接输出空轨 MIDI
+        if audio.size == 0 or float(np.max(np.abs(audio))) < 1e-5:
+            out = Path(out_midi_path)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            pm = pretty_midi.PrettyMIDI(resolution=960)
+            pm.instruments.append(pretty_midi.Instrument(program=0, name="Piano (Transkun V2)"))
+            pm.write(str(out))
+            return out
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message=".*use_reentrant.*", category=UserWarning)
+            warnings.filterwarnings("ignore", message=".*requires_grad.*", category=UserWarning)
+            warnings.filterwarnings("ignore", message=".*flash attention.*", category=UserWarning)
+            with torch.no_grad():
+                x = torch.from_numpy(audio).to(device)
+                notes_est = model.transcribe(
+                    x,
+                    stepInSecond=None,
+                    segmentSizeInSecond=None,
+                    discardSecondHalf=False,
+                )
+
+        midi = writeMidi(notes_est)
+        if midi.instruments:
+            midi.instruments[0].name = "Piano (Transkun V2)"
+        out = Path(out_midi_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        midi.write(str(out))
+        return out
+    finally:
+        del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+# ==================== 2. ADTOF Frame_RNN ONNX (鼓组专精) ====================
+
+
+class NotePeakPickingProcessor:
+    """madmom NotePeakPickingProcessor 的纯 NumPy 轻量实现（与 ADTOF 论文一致）。"""
+
+    def __init__(
+        self,
+        threshold: float = 0.5,
+        pre_avg: float = 0.1,
+        post_avg: float = 0.01,
+        pre_max: float = 0.02,
+        post_max: float = 0.01,
+        combine: float = 0.02,
+        fps: int = 100,
+    ) -> None:
+        self.threshold = float(threshold)
+        self.pre_avg = float(pre_avg)
+        self.post_avg = float(post_avg)
+        self.pre_max = float(pre_max)
+        self.post_max = float(post_max)
+        self.combine = float(combine)
+        self.fps = int(fps)
+
+    @staticmethod
+    def _moving_average(x: np.ndarray, win_left: int, win_right: int) -> np.ndarray:
+        if win_left <= 0 and win_right <= 0:
+            return x
+        kernel = np.ones(win_left + 1 + win_right, dtype=np.float32)
+        kernel /= kernel.size
+        padded = np.pad(x, (win_left, win_right), mode="edge")
+        ma = np.convolve(padded, kernel, mode="valid")
+        return ma.astype(np.float32, copy=False)
+
+    @staticmethod
+    def _local_maxima(x: np.ndarray, w_left: int, w_right: int) -> np.ndarray:
+        if w_left <= 0 and w_right <= 0:
+            return x
+        size = w_left + 1 + w_right
+        padded = np.pad(x, (w_left, w_right), mode="edge")
+        windows = np.stack([padded[k : k + len(x)] for k in range(size)], axis=0)
+        return windows.max(axis=0)
+
+    def process(self, activation: np.ndarray) -> List[Tuple[float, float]]:
+        """返回 [(onset_sec, peak_strength), ...] 列表。"""
+        act = np.asarray(activation, dtype=np.float32).reshape(-1)
+        if act.size == 0:
+            return []
+
+        pre_avg_f = int(round(self.pre_avg * self.fps))
+        post_avg_f = int(round(self.post_avg * self.fps))
+        if pre_avg_f > 0 or post_avg_f > 0:
+            avg = self._moving_average(act, pre_avg_f, post_avg_f)
+            proc = np.maximum(0.0, act - avg)
+        else:
+            proc = act
+
+        pre_max_f = int(round(self.pre_max * self.fps))
+        post_max_f = int(round(self.post_max * self.fps))
+        if pre_max_f > 0 or post_max_f > 0:
+            win_max = self._local_maxima(proc, pre_max_f, post_max_f)
+            is_peak = (proc >= win_max) & (proc >= self.threshold)
+        else:
+            is_peak = proc >= self.threshold
+
+        peak_indices = np.where(is_peak)[0]
+        if peak_indices.size == 0:
+            return []
+
+        combine_frames = max(1, int(round(self.combine * self.fps)))
+        kept: List[int] = []
+        group: List[int] = [int(peak_indices[0])]
+        for idx in peak_indices[1:]:
+            if idx - group[-1] <= combine_frames:
+                group.append(int(idx))
+            else:
+                kept.append(int(max(group, key=lambda i: proc[i])))
+                group = [int(idx)]
+        kept.append(int(max(group, key=lambda i: proc[i])))
+
+        return [(i / float(self.fps), float(act[i])) for i in kept]
+
+
+def pick_adtof_drum_hits(
+    activations: np.ndarray,
+    *,
+    thresholds: Sequence[float] = ADTOF_DEFAULT_THRESHOLDS,
+    labels: Sequence[int] = ADTOF_DRUM_LABELS,
+    fps: int = 100,
+) -> Dict[int, List[Tuple[float, float]]]:
+    """对 ADTOF [1, T, 5] 或 [T, 5] Sigmoid 激活输出执行峰值拾取。"""
+    arr = np.asarray(activations, dtype=np.float32)
+    if arr.ndim == 3:
+        arr = arr[0]
+    if arr.ndim != 2 or arr.shape[1] != len(labels):
+        raise ValueError(f"ADTOF 输出维度异常: {arr.shape}，预期 [T, {len(labels)}]")
+
+    out: Dict[int, List[Tuple[float, float]]] = {}
+    for col_idx, (pitch, thr) in enumerate(zip(labels, thresholds)):
+        picker = NotePeakPickingProcessor(
+            threshold=float(thr),
+            pre_avg=0.1,
+            post_avg=0.01,
+            pre_max=0.02,
+            post_max=0.01,
+            combine=0.02,
+            fps=fps,
+        )
+        out[int(pitch)] = picker.process(arr[:, col_idx])
+    return out
+
+
+def _estimate_velocity(waveform: np.ndarray, sr: int, onset_s: float, strength: float = 0.6) -> int:
+    """结合局部音频 RMS 能量与模型置信度估算自然 MIDI 力度 [48..122]。"""
+    center = int(round(onset_s * sr))
+    lo = max(0, center - int(0.01 * sr))
+    hi = min(len(waveform), center + int(0.06 * sr))
+    rms = float(np.sqrt(np.mean(waveform[lo:hi] ** 2))) if hi > lo else 0.1
+    loudness_norm = min(1.0, max(0.0, (rms * 3.2) * 0.65 + float(strength) * 0.35))
+    return int(round(48 + loudness_norm * 74))
+
+
+def transcribe_drums_adtof(
+    audio_path: str | Path,
+    out_midi_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    thresholds: Sequence[float] = ADTOF_DEFAULT_THRESHOLDS,
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """使用 ADTOF Frame_RNN ONNX 将鼓组音频转写为标准 GM Channel 10 鼓组 MIDI。"""
+    st = get_model_status("adtof_drums", models_dir)
+    if not st.is_ready:
+        raise FileNotFoundError(f"未检测到 ADTOF 鼓组模型: {st.reason}")
+
+    if log_cb:
+        log_cb("    [ADTOF ONNX] 正在识别底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲瞬态...")
+
+    wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
+    peak_amp = float(np.max(np.abs(wave))) if wave.size > 0 else 0.0
+    if wave.size == 0 or peak_amp < 1e-5:
+        out = Path(out_midi_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pm = pretty_midi.PrettyMIDI(resolution=480)
+        pm.instruments.append(pretty_midi.Instrument(program=0, is_drum=True, name="Drums (ADTOF)"))
+        pm.write(str(out))
+        return out
+
+    if peak_amp > 1.0:
+        wave = wave / peak_amp
+
+    sess = _create_ort_session(st.ckpt_path)
+    acts = sess.run(None, {"waveform": wave[None, :].astype(np.float32)})[0]
+    hits = pick_adtof_drum_hits(acts, thresholds=thresholds, labels=ADTOF_DRUM_LABELS, fps=100)
+
+    midi = pretty_midi.PrettyMIDI(resolution=480)
+    drum_inst = pretty_midi.Instrument(program=0, is_drum=True, name="Drums (ADTOF)")
+    for pitch, events in hits.items():
+        for onset_s, score in events:
+            vel = _estimate_velocity(wave, 44100, onset_s, strength=score)
+            drum_inst.notes.append(
+                pretty_midi.Note(
+                    velocity=vel,
+                    pitch=int(pitch),
+                    start=float(onset_s),
+                    end=float(onset_s + 0.08),
+                )
+            )
+    drum_inst.notes.sort(key=lambda n: (n.start, n.pitch))
+    midi.instruments.append(drum_inst)
+
+    out = Path(out_midi_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    midi.write(str(out))
+    return out
+
+
+# ==================== 3. OpenVPI GAME v1.0.3 ONNX (人声专精) ====================
+
+
+class _AudioSilenceSlicer:
+    """按静音谷底智能切分长人声音频（移植自 openvpi/GAME inference/slicer2.py）。"""
+
+    def __init__(
+        self,
+        sr: int,
+        threshold_db: float = -40.0,
+        min_length_ms: int = 1000,
+        min_interval_ms: int = 200,
+        hop_ms: int = 20,
+        max_sil_kept_ms: int = 100,
+        max_chunk_sec: float = 24.0,
+    ) -> None:
+        self.sr = int(sr)
+        self.threshold = 10.0 ** (threshold_db / 20.0)
+        self.hop_size = max(1, round(sr * hop_ms / 1000.0))
+        min_interval = sr * min_interval_ms / 1000.0
+        self.win_size = max(self.hop_size, min(round(min_interval), 4 * self.hop_size))
+        self.min_length = max(1, round(sr * min_length_ms / 1000.0 / self.hop_size))
+        self.min_interval = max(1, round(min_interval / self.hop_size))
+        self.max_sil_kept = max(1, round(sr * max_sil_kept_ms / 1000.0 / self.hop_size))
+        self.max_chunk_samples = int(max_chunk_sec * sr)
+
+    def _compute_rms(self, samples: np.ndarray) -> np.ndarray:
+        pad = self.win_size // 2
+        y = np.pad(samples, (pad, pad), mode="constant")
+        out_frames = max(1, (len(y) - self.win_size) // self.hop_size + 1)
+        rms = np.empty(out_frames, dtype=np.float32)
+        for idx in range(out_frames):
+            s = idx * self.hop_size
+            seg = y[s : s + self.win_size]
+            rms[idx] = float(np.sqrt(np.mean(seg * seg)))
+        return rms
+
+    def slice(self, waveform: np.ndarray) -> List[Tuple[float, np.ndarray]]:
+        """返回 [(offset_seconds, chunk_float32_1d), ...] 列表，并限制最长段防止显存/内存峰值过高。"""
+        samples = waveform.mean(axis=0) if waveform.ndim > 1 else waveform
+        if len(samples) == 0:
+            return []
+        if (len(samples) + self.hop_size - 1) // self.hop_size <= self.min_length:
+            raw_chunks = [(0.0, samples)]
+        else:
+            rms_list = self._compute_rms(samples)
+            sil_tags: List[Tuple[int, int]] = []
+            silence_start: Optional[int] = None
+            clip_start = 0
+            for i, rms in enumerate(rms_list):
+                if rms < self.threshold:
+                    if silence_start is None:
+                        silence_start = i
+                    continue
+                if silence_start is None:
+                    continue
+                is_leading_sil = silence_start == 0 and i > self.max_sil_kept
+                need_slice = (i - silence_start >= self.min_interval) and (i - clip_start >= self.min_length)
+                if not is_leading_sil and not need_slice:
+                    silence_start = None
+                    continue
+                if i - silence_start <= self.max_sil_kept:
+                    pos = int(rms_list[silence_start : i + 1].argmin()) + silence_start
+                    sil_tags.append((0, pos) if silence_start == 0 else (pos, pos))
+                    clip_start = pos
+                elif i - silence_start <= self.max_sil_kept * 2:
+                    pos = int(rms_list[i - self.max_sil_kept : silence_start + self.max_sil_kept + 1].argmin()) + (i - self.max_sil_kept)
+                    pos_l = int(rms_list[silence_start : silence_start + self.max_sil_kept + 1].argmin()) + silence_start
+                    pos_r = int(rms_list[i - self.max_sil_kept : i + 1].argmin()) + (i - self.max_sil_kept)
+                    if silence_start == 0:
+                        sil_tags.append((0, pos_r))
+                        clip_start = pos_r
+                    else:
+                        sil_tags.append((min(pos_l, pos), max(pos_r, pos)))
+                        clip_start = max(pos_r, pos)
+                else:
+                    pos_l = int(rms_list[silence_start : silence_start + self.max_sil_kept + 1].argmin()) + silence_start
+                    pos_r = int(rms_list[i - self.max_sil_kept : i + 1].argmin()) + (i - self.max_sil_kept)
+                    sil_tags.append((0, pos_r) if silence_start == 0 else (pos_l, pos_r))
+                    clip_start = pos_r
+                silence_start = None
+
+            total_frames = len(rms_list)
+            if silence_start is not None and total_frames - silence_start >= self.min_interval:
+                sil_end = min(total_frames, silence_start + self.max_sil_kept)
+                pos = int(rms_list[silence_start : sil_end + 1].argmin()) + silence_start
+                sil_tags.append((pos, total_frames + 1))
+
+            if not sil_tags:
+                raw_chunks = [(0.0, samples)]
+            else:
+                raw_chunks = []
+                if sil_tags[0][0] > 0:
+                    end_s = min(len(samples), sil_tags[0][0] * self.hop_size)
+                    raw_chunks.append((0.0, samples[:end_s]))
+                for idx in range(len(sil_tags) - 1):
+                    b = sil_tags[idx][1] * self.hop_size
+                    e = min(len(samples), sil_tags[idx + 1][0] * self.hop_size)
+                    if e > b:
+                        raw_chunks.append((b / self.sr, samples[b:e]))
+                if sil_tags[-1][1] < total_frames:
+                    b = sil_tags[-1][1] * self.hop_size
+                    if len(samples) > b:
+                        raw_chunks.append((b / self.sr, samples[b:]))
+
+        # 安全分段：确保单段不超过 max_chunk_samples
+        bounded: List[Tuple[float, np.ndarray]] = []
+        for off_s, chunk in raw_chunks:
+            if len(chunk) <= self.max_chunk_samples:
+                bounded.append((off_s, chunk))
+            else:
+                for start in range(0, len(chunk), self.max_chunk_samples):
+                    sub = chunk[start : start + self.max_chunk_samples]
+                    if len(sub) >= int(0.15 * self.sr):
+                        bounded.append((off_s + start / self.sr, sub))
+        return bounded
+
+
+def transcribe_vocals_game(
+    audio_path: str | Path,
+    out_midi_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    language: str = "auto",
+    seg_threshold: float = 0.2,
+    seg_radius_sec: float = 0.02,
+    est_threshold: float = 0.2,
+    d3pm_steps: int = 8,
+    track_name: str = "Vocals (GAME)",
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """使用 OpenVPI GAME v1.0.3 ONNX 将人声干声转写为高精人声 MIDI。"""
+    st = get_best_available_game_model(models_dir)
+    if st is None:
+        raise FileNotFoundError("本地未就绪 OpenVPI GAME v1.0.3 ONNX 模型，请先前往模型中心下载。")
+
+    game_dir = st.ckpt_path
+    cfg = json.loads((game_dir / "config.json").read_text(encoding="utf-8"))
+    sr = int(cfg.get("samplerate", 44100))
+    timestep = float(cfg.get("timestep", 0.01))
+    lang_map: Dict[str, int] = cfg.get("languages") or {}
+    loop_enabled = bool(cfg.get("loop", True))
+
+    lang_code = (language or "auto").lower()
+    lang_id = int(lang_map.get(lang_code, 0)) if lang_code != "auto" else 0
+
+    if log_cb:
+        log_cb(f"    [GAME ONNX] 使用 {st.spec.short_name} (语种={lang_code}) 提取人声旋律与边界...")
+
+    wave = load_audio_resampled(audio_path, target_sr=sr, mono=True, base_dir=base_dir)
+    if wave.size == 0 or float(np.max(np.abs(wave))) < 1e-5:
+        out = Path(out_midi_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pm = pretty_midi.PrettyMIDI(resolution=480)
+        pm.instruments.append(pretty_midi.Instrument(program=53, name=track_name))
+        pm.write(str(out))
+        return out
+
+    enc = _create_ort_session(game_dir / "encoder.onnx")
+    seg = _create_ort_session(game_dir / "segmenter.onnx")
+    est = _create_ort_session(game_dir / "estimator.onnx")
+    dur2bd = _create_ort_session(game_dir / "dur2bd.onnx")
+    bd2dur = _create_ort_session(game_dir / "bd2dur.onnx")
+
+    seg_input_names = {inp.name for inp in seg.get_inputs()}
+    radius_frames = max(1, int(round(seg_radius_sec / timestep)))
+
+    slicer = _AudioSilenceSlicer(sr=sr, threshold_db=-40.0, min_length_ms=1000, min_interval_ms=200, max_sil_kept_ms=100)
+    chunks = slicer.slice(wave)
+
+    raw_notes: List[Tuple[float, float, int, int]] = []
+    for chunk_offset_s, chunk_wav in chunks:
+        if len(chunk_wav) < int(0.08 * sr):
+            continue
+        chunk_dur_s = len(chunk_wav) / float(sr)
+        x_seg, x_est, mask_t = enc.run(
+            None,
+            {
+                "waveform": chunk_wav[None, :].astype(np.float32),
+                "duration": np.array([chunk_dur_s], dtype=np.float32),
+            },
+        )
+        known_bd = dur2bd.run(
+            None,
+            {
+                "durations": np.array([[chunk_dur_s]], dtype=np.float32),
+                "maskT": mask_t,
+            },
+        )[0]
+
+        bd = known_bd
+        steps = d3pm_steps if (loop_enabled and "prev_boundaries" in seg_input_names) else 1
+        for step_idx in range(steps):
+            seg_feed: Dict[str, np.ndarray] = {
+                "x_seg": x_seg,
+                "known_boundaries": known_bd,
+                "maskT": mask_t,
+                "threshold": np.array(seg_threshold, dtype=np.float32),
+                "radius": np.array(radius_frames, dtype=np.int64),
+            }
+            if "language" in seg_input_names:
+                seg_feed["language"] = np.array([lang_id], dtype=np.int64)
+            if "prev_boundaries" in seg_input_names:
+                seg_feed["prev_boundaries"] = bd
+            if "t" in seg_input_names:
+                t_val = float(step_idx) / float(max(steps, 1))
+                seg_feed["t"] = np.array([t_val], dtype=np.float32)
+            bd = seg.run(None, seg_feed)[0]
+
+        durs, mask_n = bd2dur.run(None, {"boundaries": bd, "maskT": mask_t})
+        pres, scores = est.run(
+            None,
+            {
+                "x_est": x_est,
+                "boundaries": bd,
+                "maskT": mask_t,
+                "maskN": mask_n,
+                "threshold": np.array(est_threshold, dtype=np.float32),
+            },
+        )
+
+        # 将帧时长累加为相对起始/结束时刻，遵循 GAME SaveCombinedFileCallback 逻辑
+        dur_row = np.asarray(durs[0], dtype=np.float64)
+        pres_row = np.asarray(pres[0], dtype=bool)
+        score_row = np.asarray(scores[0], dtype=np.float64)
+        valid_mask = np.asarray(mask_n[0], dtype=bool)
+
+        cursor = 0.0
+        for d_val, is_voiced, pitch_val, is_valid_n in zip(dur_row, pres_row, score_row, valid_mask):
+            if not is_valid_n:
+                break
+            onset_rel = cursor
+            offset_rel = min(chunk_dur_s, cursor + max(0.0, float(d_val)))
+            cursor = offset_rel
+            if not is_voiced or offset_rel - onset_rel <= 0.015:
+                continue
+            midi_pitch = max(0, min(127, int(round(float(pitch_val)))))
+            abs_on = chunk_offset_s + onset_rel
+            abs_off = chunk_offset_s + offset_rel
+            vel = _estimate_velocity(wave, sr, abs_on, strength=0.65)
+            raw_notes.append((abs_on, abs_off, midi_pitch, vel))
+
+    # 单旋律顺序去重与防重叠修正（与 GAME 一致）
+    raw_notes.sort(key=lambda item: (item[0], item[1], item[2]))
+    clean_notes: List[Tuple[float, float, int, int]] = []
+    last_end = 0.0
+    for on_s, off_s, pitch, vel in raw_notes:
+        adj_on = max(on_s, last_end)
+        if off_s <= adj_on + 0.005:
+            continue
+        clean_notes.append((adj_on, off_s, pitch, vel))
+        last_end = off_s
+
+    midi = pretty_midi.PrettyMIDI(resolution=480)
+    vocal_inst = pretty_midi.Instrument(program=53, is_drum=False, name=track_name)
+    for on_s, off_s, pitch, vel in clean_notes:
+        vocal_inst.notes.append(
+            pretty_midi.Note(velocity=vel, pitch=pitch, start=on_s, end=off_s)
+        )
+    midi.instruments.append(vocal_inst)
+
+    out = Path(out_midi_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    midi.write(str(out))
+    return out
+
+
+# ==================== 4. MuScriptor (吉他 / 贝斯 / 其他 / 通用多乐器) ====================
+
+
+def _has_local_beat_this_ckpt(models_dir: str | Path) -> Optional[Path]:
+    """查找本地已下载的 beat_this-final0.ckpt，未找到则返回 None。"""
+    local_ckpt = Path(models_dir) / "midi" / "beat_this-final0.ckpt"
+    hub_ckpt = Path(torch.hub.get_dir()) / "checkpoints" / "beat_this-final0.ckpt"
+    for cand in (local_ckpt, hub_ckpt):
+        if cand.is_file() and cand.stat().st_size > 1_000_000:
+            return cand
+    return None
+
+
+@contextlib.contextmanager
+def _local_beat_this_guard(models_dir: str | Path, log_cb: Optional[LogFn] = None):
+    """拦截 beat_this 的海外网盘默认自动拉取，强制本地缓存优先、离线秒退不卡死。"""
+    import beat_this.inference as bt_inf
+    from muscriptor.utils.beats import BeatDetectionError
+
+    orig_load_ckpt = bt_inf.load_checkpoint
+    local_cand = _has_local_beat_this_ckpt(models_dir)
+
+    def _safe_load_checkpoint(checkpoint_path: str, device="cpu"):
+        if str(checkpoint_path) == "final0":
+            cand = _has_local_beat_this_ckpt(models_dir)
+            if cand is not None:
+                try:
+                    return torch.load(str(cand), map_location=device, weights_only=True)
+                except Exception:
+                    return torch.load(str(cand), map_location=device, weights_only=False)
+            raise BeatDetectionError(
+                "本地尚未缓存 beat_this-final0.ckpt，已跳过在线下载并回退为恒定拍速导出。"
+            )
+        return orig_load_ckpt(checkpoint_path, device)
+
+    bt_inf.load_checkpoint = _safe_load_checkpoint
+    if local_cand is None and log_cb:
+        log_cb("    [提示] 本地未安装 Beat This! 节拍引擎，MuScriptor 将安全回退至标准拍速导出（不阻塞网络）。")
+    try:
+        yield
+    finally:
+        bt_inf.load_checkpoint = orig_load_ckpt
+
+
+def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
+    """根据计算设备与精度选择 MuScriptor 最优权重类型。"""
+    if device == "cpu":
+        return torch.float32
+    p = (precision or "FP16").upper()
+    if p == "BF16":
+        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+            return torch.bfloat16
+        return torch.float16
+    if p == "FP16":
+        return torch.float16
+    return torch.float32
+
+
+def transcribe_muscriptor(
+    audio_path: str | Path,
+    out_midi_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    preferred_variant: str = "auto",
+    precision: str = "BF16",
+    target_profile: str = "auto",
+    device: Optional[str] = None,
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """使用 MuScriptor（本地 safetensors + 乐器条件控制）转写吉他/贝斯/多乐器音频至 MIDI。"""
+    from muscriptor import TranscriptionModel
+    from muscriptor.models.lm import TorchAutocast
+
+    st = get_best_available_muscriptor_model(models_dir, preferred_variant=preferred_variant)
+    if st is None:
+        raise FileNotFoundError("本地未就绪 MuScriptor 模型权重，请先前往模型中心下载 small/medium/large。")
+
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    dtype = _resolve_muscriptor_dtype(precision, device)
+    instruments = MUSCRIPTOR_INSTRUMENT_GROUPS.get(target_profile.lower())
+
+    if log_cb:
+        inst_text = ", ".join(instruments) if instruments else "全乐器自动识别"
+        log_cb(
+            f"    [MuScriptor] 加载 {st.spec.short_name} ({device.upper()} · {str(dtype).split('.')[-1]}) | 条件：{inst_text}"
+        )
+
+    # 先转为 16kHz mono float32 tensor，确保 mp3/m4a/aac/opus/flac 均可靠解码
+    wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
+    if wave_16k.size == 0 or float(np.max(np.abs(wave_16k))) < 1e-5:
+        out = Path(out_midi_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        pm = pretty_midi.PrettyMIDI(resolution=480)
+        pm.instruments.append(pretty_midi.Instrument(program=0, name="MuScriptor (Empty)"))
+        pm.write(str(out))
+        return out
+
+    model = None
+    try:
+        model = TranscriptionModel.load_model(
+            weights_path=str(st.ckpt_path),
+            device=device,
+            dtype=dtype,
+        )
+        # 严格对齐 LMModel.autocast 与权重 dtype，避免 BF16 权重在 CUDA 上被误设为 FP16 autocast
+        if device == "cuda" and dtype in (torch.bfloat16, torch.float16):
+            model._model.autocast = TorchAutocast(enabled=True, device_type="cuda", dtype=dtype)
+        else:
+            model._model.autocast = TorchAutocast(enabled=False)
+
+        audio_tensor = torch.from_numpy(wave_16k).unsqueeze(0)
+        has_beat_this = _has_local_beat_this_ckpt(models_dir) is not None
+        with _local_beat_this_guard(models_dir, log_cb=log_cb):
+            midi_bytes, _grid = model.transcribe_and_postprocess(
+                (audio_tensor, 16000),
+                instruments=instruments,
+                detect_tempo="best-effort" if has_beat_this else False,
+            )
+
+        out = Path(out_midi_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(midi_bytes)
+        return out
+    finally:
+        if model is not None:
+            del model
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+
+# ==================== 5. 统一路由与多轨总谱合并 ====================
+
+
+def merge_midi_files(
+    stem_midis: Sequence[Tuple[str, Path]],
+    out_midi_path: str | Path,
+) -> Optional[Path]:
+    """将多条单轨 .mid 合并为带音轨命名与通道隔离的多轨总谱 (.mid)。"""
+    valid_pairs = [(label, Path(p)) for label, p in stem_midis if Path(p).is_file()]
+    if not valid_pairs:
+        return None
+
+    merged = pretty_midi.PrettyMIDI(resolution=480)
+    for stem_label, midi_path in valid_pairs:
+        try:
+            sub = pretty_midi.PrettyMIDI(str(midi_path))
+        except Exception:
+            continue
+        for idx, inst in enumerate(sub.instruments):
+            if not inst.notes and not inst.control_changes:
+                continue
+            cloned = pretty_midi.Instrument(
+                program=inst.program,
+                is_drum=inst.is_drum,
+                name=(inst.name or stem_label) if idx == 0 else f"{stem_label} #{idx + 1}",
+            )
+            cloned.notes = list(inst.notes)
+            cloned.control_changes = list(inst.control_changes)
+            cloned.pitch_bends = list(inst.pitch_bends)
+            merged.instruments.append(cloned)
+
+    if not merged.instruments:
+        merged.instruments.append(pretty_midi.Instrument(program=0, name="Empty Score"))
+
+    out = Path(out_midi_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    merged.write(str(out))
+    return out
+
+
+def classify_stem_role(stem_filename: str) -> str:
+    """根据分离输出的音轨文件名识别其对应的标准乐器角色。"""
+    lower = stem_filename.lower()
+    if "_(piano)" in lower:
+        return "piano"
+    if "_(drums)" in lower:
+        return "drums"
+    if "_(主唱干声_lead)" in lower or "_(lead" in lower:
+        return "lead_vocals"
+    if "_(和声_backing)" in lower or "_(backing" in lower:
+        return "backing_vocals"
+    if "_(vocals_all)" in lower or "_(vocals)" in lower:
+        return "vocals"
+    if "_(guitar)" in lower:
+        return "guitar"
+    if "_(bass)" in lower:
+        return "bass"
+    if "_(other)" in lower:
+        return "other"
+    if "_(instrumental" in lower:
+        return "full_mix"
+    return "other"
+
+
+def transcribe_stem_to_midi(
+    *,
+    audio_path: str | Path,
+    stem_role: str,
+    out_midi_path: str | Path,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    precision: str = "BF16",
+    muscriptor_variant: str = "auto",
+    game_language: str = "auto",
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""
+    role = stem_role.lower()
+
+    if role == "piano":
+        return transcribe_piano_transkun(
+            audio_path,
+            out_midi_path,
+            models_dir=models_dir,
+            base_dir=base_dir,
+            log_cb=log_cb,
+        )
+
+    if role == "drums":
+        return transcribe_drums_adtof(
+            audio_path,
+            out_midi_path,
+            models_dir=models_dir,
+            base_dir=base_dir,
+            log_cb=log_cb,
+        )
+
+    if role in ("vocals", "lead_vocals", "backing_vocals"):
+        # 优先使用专精人声 OpenVPI GAME v1.0.3 ONNX；若用户仅安装了 MuScriptor 则优雅回退
+        if get_best_available_game_model(models_dir) is not None:
+            track_title = STEM_MIDI_META.get(role, ("Vocals", 53, False))[0] + " (GAME)"
+            return transcribe_vocals_game(
+                audio_path,
+                out_midi_path,
+                models_dir=models_dir,
+                base_dir=base_dir,
+                language=game_language,
+                track_name=track_title,
+                log_cb=log_cb,
+            )
+        if get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is not None:
+            if log_cb:
+                log_cb("    [提示] 未检测到 GAME 人声模型，临时回退至 MuScriptor (voice) 转写人声。")
+            return transcribe_muscriptor(
+                audio_path,
+                out_midi_path,
+                models_dir=models_dir,
+                base_dir=base_dir,
+                preferred_variant=muscriptor_variant,
+                precision=precision,
+                target_profile="vocals",
+                log_cb=log_cb,
+            )
+        raise FileNotFoundError("未找到人声转 MIDI 模型，请前往模型下载馆获取 OpenVPI GAME v1.0.3 ONNX。")
+
+    # 吉他 / 贝斯 / 其他 / 全曲混音 -> MuScriptor（传入条件控制）
+    return transcribe_muscriptor(
+        audio_path,
+        out_midi_path,
+        models_dir=models_dir,
+        base_dir=base_dir,
+        preferred_variant=muscriptor_variant,
+        precision=precision,
+        target_profile=role,
+        log_cb=log_cb,
+    )

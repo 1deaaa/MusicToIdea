@@ -150,6 +150,75 @@ QLabel#BadgeMuted {
     font-size: 11.5px;
 }
 
+QLabel#BadgeNonCommercial {
+    background-color: rgba(123, 99, 58, 0.13);
+    color: #664D24;
+    border: 1px solid rgba(123, 99, 58, 0.58);
+    border-radius: 2px;
+    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+QLabel#LicenseNotice {
+    color: #664D24;
+    font-size: 11.5px;
+}
+
+QLabel#LicenseNoticeMuted {
+    color: #5E5649;
+    font-size: 11.5px;
+}
+
+QFrame#NoticeCard {
+    background-color: #F2EBDC;
+    border: 1px solid #B5AA94;
+    border-left: 4px solid #7B633A;
+    border-radius: 2px;
+}
+
+QFrame#VramBanner {
+    background-color: #EFE9DA;
+    border: 1px solid #B5AA94;
+    border-radius: 2px;
+}
+
+QLabel#VramOk {
+    color: #322E27;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+QLabel#VramTight {
+    color: #7B633A;
+    font-size: 11.5px;
+    font-weight: 600;
+}
+
+QLabel#VramExceed {
+    color: #5D4927;
+    font-size: 11.5px;
+    font-weight: 700;
+}
+
+QPushButton#DrawerToggle {
+    background-color: #EFE9DA;
+    color: #322E27;
+    border: 1px solid #C8BFA9;
+    border-radius: 2px;
+    padding: 5px 10px;
+    text-align: left;
+    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#DrawerToggle:hover {
+    background-color: #EBE2CD;
+    border-color: #6B6252;
+    color: #171512;
+}
+
 /* 印刷分谱章节框 */
 QFrame#SectionCard {
     background-color: #FBF8F0;

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 import sys
 import tempfile
 import threading
@@ -28,22 +29,35 @@ from core.downloader import (  # noqa: E402
     import_local_model_file,
 )
 from core.model_catalog import (  # noqa: E402
+    ALL_MODEL_ORDER,
+    MIDI_MODEL_ORDER,
     MODEL_ORDER,
     MODEL_SPECS,
+    SEPARATION_MODEL_ORDER,
     WORKFLOW_MODES,
     WORKFLOW_ORDER,
     auto_register_models,
+    get_missing_models_for_direct_midi,
+    get_missing_models_for_midi_targets,
     get_missing_models_for_mode,
     get_model_status,
+    get_stem_sota_routing_table,
+    inspect_muscriptor_safetensors_variant,
     validate_ckpt_file,
+    validate_safetensors_file,
+    validate_zip_onnx_dir,
 )
 from core.pipeline import (  # noqa: E402
+    DirectMidiConfig,
     HardwareInfo,
     SeparationConfig,
     SeparationRunner,
     build_separator_command,
     collect_audio_files,
     describe_pipeline_steps,
+    detect_hardware_info,
+    estimate_peak_vram,
+    resolve_preset_parameters,
 )
 
 
@@ -52,6 +66,32 @@ def _create_fake_zip_ckpt(path: Path, payload_size: int = 2048) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("archive/data.pkl", b"0" * payload_size)
+    return path
+
+
+def _create_fake_safetensors(path: Path, *, dim: int = 1024, payload_size: int = 256) -> Path:
+    """在测试目录创建带合法 JSON 张量头部索引的伪 safetensors 文件。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    header = {
+        "out_norm.weight": {"dtype": "BF16", "shape": [dim], "data_offsets": [0, payload_size]},
+    }
+    header_bytes = json.dumps(header).encode("utf-8")
+    with open(path, "wb") as fh:
+        fh.write(struct.pack("<Q", len(header_bytes)))
+        fh.write(header_bytes)
+        fh.write(b"\x00" * payload_size)
+    return path
+
+
+def _create_fake_game_zip(path: Path) -> Path:
+    """创建包含 OpenVPI GAME v1.0.3 ONNX 必需文件的测试 ZIP 包。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cfg = json.dumps({"samplerate": 44100, "timestep": 0.01, "languages": {"zh": 1}, "loop": True})
+    with zipfile.ZipFile(path, "w") as zf:
+        prefix = "GAME-1.0.3-small-onnx/"
+        zf.writestr(prefix + "config.json", cfg)
+        for name in ("encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"):
+            zf.writestr(prefix + name, b"ONNX_DUMMY_PAYLOAD" * 8)
     return path
 
 
@@ -595,6 +635,396 @@ class PySide6UITests(unittest.TestCase):
                         self.assertEqual(win.width(), w)
                 finally:
                     win.close()
+
+    def test_ui_midi_direct_mode_presets_vram_and_categorized_manager(self) -> None:
+        from ui.main_window import MainWindow
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            for mid in MODEL_ORDER:
+                (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
+
+            hw = HardwareInfo(
+                cuda_available=True,
+                gpu_name="NVIDIA GeForce RTX 4070 Ti SUPER",
+                vram_gb=16.0,
+                cpu_count=16,
+                recommend_autocast=True,
+                recommend_low_vram=False,
+                summary_text="GPU: RTX 4070 Ti SUPER (16.0 GB · Ada · BF16)",
+                compute_capability=(8, 9),
+                gpu_arch="Ada",
+                supports_bf16=True,
+                supports_fp16=True,
+                recommended_precision="BF16",
+                recommended_preset="max_perf",
+                recommended_segment_size=0,
+                recommended_muscriptor_variant="large",
+                onnx_cuda_available=False,
+            )
+            win = MainWindow(base_dir=root, models_dir=mdir, hw_info=hw)
+            win.show()
+            try:
+                wp = win.workspace_page
+                # 默认根据 Ada 16GB 自动选择自动最强 + BF16
+                self.assertEqual(wp._precision, "BF16")
+                self.assertEqual(wp._perf_preset, "max_perf")
+                self.assertIn("可用 16.0 GB", wp.vram_estimate_label.text())
+
+                # 切到省显存预设应联动分段与精细度
+                wp.perf_preset_selector.set_current_value("low_vram", emit=True, animate=False)
+                self.assertEqual(wp._segment_size_override, 512)
+                self.assertEqual(wp._overlap, 2)
+
+                # 切换至一键转 MIDI 模式，默认「全曲一键SOTA」应展示各轨最佳 SOTA 路由与分轨联动选项
+                wp.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
+                self.app.processEvents()
+                self.assertFalse(wp.direct_midi_container.isHidden())
+                self.assertTrue(wp.sep_modes_container.isHidden())
+                self.assertFalse(wp.direct_sota_route_card.isHidden())
+                self.assertIn("Transkun V2", wp.direct_sota_route_label.text())
+                self.assertIn("ADTOF", wp.direct_sota_route_label.text())
+                self.assertIn("GAME", wp.direct_sota_route_label.text())
+                self.assertIn("MuScriptor", wp.direct_sota_route_label.text())
+                self.assertIn("MIDI", wp.btn_start.text())
+
+                # 选择钢琴时因 transkun 随包内置应显示已就绪，且不再展示全曲路由卡片
+                wp.direct_target_selector.set_current_value("piano", emit=True, animate=False)
+                self.app.processEvents()
+                self.assertTrue(wp.direct_sota_route_card.isHidden())
+                self.assertIn("已就绪", wp.direct_profile_status.text())
+                self.assertIn("最佳模型：Transkun V2", wp.direct_profile_title.text())
+
+                # 模型馆分类筛选、单卡多尺寸切换（GAME / MuScriptor）与精简布局检查
+                win.switch_page(1)
+                self.app.processEvents()
+                mp = win.model_page
+                self.assertFalse(hasattr(mp, "license_banner"))
+                self.assertEqual(len(mp._group_cards), 8)  # 分离 3 张 + 转 MIDI 5 张
+                mus_card = mp._group_cards["muscriptor_group"]
+                self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
+                mus_card.select_variant("muscriptor_large")
+                self.assertEqual(mus_card.active_model_id(), "muscriptor_large")
+                self.assertEqual(mus_card.spec.model_id, "muscriptor_large")
+
+                mp.category_selector.set_current_value("midi", emit=True, animate=False)
+                self.app.processEvents()
+                self.assertTrue(mp.sep_section.isHidden())
+                self.assertFalse(mp.midi_section.isHidden())
+                self.assertTrue(MODEL_SPECS["sw_fixed"].is_non_commercial)
+                self.assertTrue(MODEL_SPECS["adtof_drums"].is_non_commercial)
+                self.assertTrue(MODEL_SPECS["muscriptor_medium"].is_non_commercial)
+            finally:
+                win.close()
+
+
+class MidiAndHardwareTests(unittest.TestCase):
+    """验证转 MIDI 乐谱模型目录、净度校验、纯 NumPy 算法、硬件探测与混血管线。"""
+
+    def test_midi_catalog_licenses_and_validators(self) -> None:
+        self.assertEqual(MODEL_ORDER, SEPARATION_MODEL_ORDER)
+        self.assertEqual(set(ALL_MODEL_ORDER), set(SEPARATION_MODEL_ORDER) | set(MIDI_MODEL_ORDER))
+        self.assertTrue(MODEL_SPECS["sw_fixed"].is_non_commercial)
+        self.assertTrue(MODEL_SPECS["adtof_drums"].is_non_commercial)
+        for v in ("muscriptor_small", "muscriptor_medium", "muscriptor_large"):
+            self.assertTrue(MODEL_SPECS[v].is_non_commercial)
+            self.assertIn("CC BY-NC", MODEL_SPECS[v].license_id)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+
+            # 1. Transkun V2 随包内置即开箱就绪
+            self.assertTrue(get_model_status("transkun_v2", mdir).is_ready)
+
+            # 2. safetensors 头识别与网盘导入自动补齐 config.json
+            st_src = _create_fake_safetensors(root / "model.safetensors", dim=1024, payload_size=512)
+            self.assertTrue(validate_safetensors_file(st_src, min_size_bytes=16)[0])
+            self.assertEqual(inspect_muscriptor_safetensors_variant(st_src), "muscriptor_medium")
+
+            patched_med = MODEL_SPECS["muscriptor_medium"].__class__(
+                **{**MODEL_SPECS["muscriptor_medium"].__dict__, "min_size_bytes": 100}
+            )
+            with (
+                mock.patch.dict("core.model_catalog.MODEL_SPECS", {"muscriptor_medium": patched_med}),
+                mock.patch.dict("core.downloader.MODEL_SPECS", {"muscriptor_medium": patched_med}),
+            ):
+                spec, dest = import_local_model_file(st_src, mdir)
+                self.assertEqual(spec.model_id, "muscriptor_medium")
+                self.assertTrue((dest.parent / "config.json").is_file())
+                self.assertTrue(get_model_status("muscriptor_medium", mdir).is_ready)
+
+            # 3. GAME ZIP 原子解压（展平单层顶目录）与校验
+            zip_src = _create_fake_game_zip(root / "GAME-1.0.3-small-onnx.zip")
+            patched_game = MODEL_SPECS["game_small"].__class__(
+                **{**MODEL_SPECS["game_small"].__dict__, "min_size_bytes": 100}
+            )
+            with (
+                mock.patch.dict("core.model_catalog.MODEL_SPECS", {"game_small": patched_game}),
+                mock.patch.dict("core.downloader.MODEL_SPECS", {"game_small": patched_game}),
+                mock.patch("onnxruntime.InferenceSession", return_value=mock.MagicMock()),
+            ):
+                gspec, gdir = import_local_model_file(zip_src, mdir)
+                self.assertEqual(gspec.model_id, "game_small")
+                ok, _, _ = validate_zip_onnx_dir(gdir, gspec.required_archive_files, min_total_bytes=100)
+                self.assertTrue(ok)
+
+            # 4. 缺省目标与全曲一键 SOTA 依赖检查
+            missing = get_missing_models_for_midi_targets(("piano", "drums"), mdir)
+            self.assertEqual([m.model_id for m in missing], ["adtof_drums"])
+            missing_auto_sota = get_missing_models_for_direct_midi("auto", mdir, skip_separation=False)
+            self.assertEqual(
+                {m.model_id for m in missing_auto_sota},
+                {"leap_xe", "sw_fixed", "adtof_drums", "game_medium", "muscriptor_medium"},
+            )
+            missing_auto_skip = get_missing_models_for_direct_midi("auto", mdir, skip_separation=True)
+            self.assertEqual([m.model_id for m in missing_auto_skip], ["muscriptor_medium"])
+            route_table = get_stem_sota_routing_table(mdir)
+            self.assertEqual([r[0] for r in route_table], ["钢琴轨", "鼓组轨", "人声轨", "吉他/贝斯/其他"])
+
+    def test_hardware_detection_presets_and_vram_estimation(self) -> None:
+        real_hw = detect_hardware_info()
+        self.assertGreaterEqual(real_hw.cpu_count, 1)
+
+        turing_hw = HardwareInfo(
+            cuda_available=True,
+            gpu_name="NVIDIA GeForce RTX 2060",
+            vram_gb=6.0,
+            cpu_count=8,
+            recommend_autocast=True,
+            recommend_low_vram=True,
+            summary_text="GPU: RTX 2060 (6.0 GB · Turing · FP16)",
+            compute_capability=(7, 5),
+            gpu_arch="Turing",
+            supports_bf16=False,
+            supports_fp16=True,
+            recommended_precision="FP16",
+            recommended_preset="low_vram",
+            recommended_segment_size=512,
+            recommended_muscriptor_variant="small",
+        )
+        p_max = resolve_preset_parameters("max_perf", turing_hw)
+        self.assertEqual(p_max["precision"], "FP16")
+
+        est_tight = estimate_peak_vram(
+            turing_hw,
+            workflow_kind="separate",
+            mode_id="six_stem_hybrid",
+            precision="FP32",
+            segment_size_override=0,
+            enable_midi=True,
+            midi_targets=("guitar",),
+            muscriptor_variant="large",
+        )
+        self.assertEqual(est_tight.risk_level, "exceed")
+
+        est_ok = estimate_peak_vram(
+            turing_hw,
+            workflow_kind="separate",
+            mode_id="six_stem_hybrid",
+            precision="FP16",
+            segment_size_override=512,
+            enable_midi=True,
+            midi_targets=("piano", "drums"),
+        )
+        self.assertEqual(est_ok.risk_level, "ok")
+
+    def test_adtof_peak_picker_game_slicer_and_midi_merge(self) -> None:
+        import numpy as np
+        import pretty_midi
+        from core.midi_pipeline import (
+            ADTOF_DRUM_LABELS,
+            _AudioSilenceSlicer,
+            merge_midi_files,
+            pick_adtof_drum_hits,
+        )
+
+        # ADTOF 峰值拾取验证（构造 200 帧，在 0.5s 和 1.2s 放入脉冲）
+        acts = np.zeros((1, 200, 5), dtype=np.float32)
+        acts[0, 50, 0] = 0.85  # Kick (35) @ 0.50s
+        acts[0, 120, 1] = 0.78  # Snare (38) @ 1.20s
+        hits = pick_adtof_drum_hits(acts, fps=100)
+        self.assertAlmostEqual(hits[ADTOF_DRUM_LABELS[0]][0][0], 0.50, places=2)
+        self.assertAlmostEqual(hits[ADTOF_DRUM_LABELS[1]][0][0], 1.20, places=2)
+
+        # GAME Slicer 在静音段正确切片
+        sr = 44100
+        tone = 0.25 * np.sin(2 * np.pi * 440.0 * np.linspace(0, 1.2, int(1.2 * sr), dtype=np.float32))
+        sil = np.zeros(int(0.6 * sr), dtype=np.float32)
+        wave = np.concatenate([tone, sil, tone])
+        chunks = _AudioSilenceSlicer(sr=sr).slice(wave)
+        self.assertEqual(len(chunks), 2)
+        self.assertGreater(chunks[1][0], 1.1)
+
+        # 多轨合并保留乐器名称与鼓通道标识
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            pm_p = pretty_midi.PrettyMIDI()
+            inst_p = pretty_midi.Instrument(program=0, is_drum=False, name="Piano")
+            inst_p.notes.append(pretty_midi.Note(90, 60, 0.1, 0.5))
+            pm_p.instruments.append(inst_p)
+            p_path = tdir / "p.mid"
+            pm_p.write(str(p_path))
+
+            pm_d = pretty_midi.PrettyMIDI()
+            inst_d = pretty_midi.Instrument(program=0, is_drum=True, name="Drums")
+            inst_d.notes.append(pretty_midi.Note(100, 36, 0.0, 0.1))
+            pm_d.instruments.append(inst_d)
+            d_path = tdir / "d.mid"
+            pm_d.write(str(d_path))
+
+            out_merged = merge_midi_files([("piano", p_path), ("drums", d_path)], tdir / "Full.mid")
+            self.assertIsNotNone(out_merged)
+            merged_pm = pretty_midi.PrettyMIDI(str(out_merged))
+            self.assertEqual(len(merged_pm.instruments), 2)
+            self.assertFalse(merged_pm.instruments[0].is_drum)
+            self.assertTrue(merged_pm.instruments[1].is_drum)
+
+    def test_pipeline_with_midi_chaining_and_direct_midi_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            song = root / "track.wav"
+            song.write_bytes(b"RIFFdemo")
+            out_dir = root / "output"
+
+            def fake_step(*, target_dir, output_format, custom_output_names, **kwargs):
+                target_dir.mkdir(parents=True, exist_ok=True)
+                out = {}
+                for stem_base in custom_output_names.values():
+                    p = target_dir / f"{stem_base}.{output_format.lower()}"
+                    p.write_bytes(b"audio")
+                    out[stem_base] = p
+                return out
+
+            called_roles = []
+
+            def fake_transcribe(*, audio_path, stem_role, out_midi_path, **kwargs):
+                import pretty_midi
+
+                called_roles.append(stem_role)
+                pm = pretty_midi.PrettyMIDI()
+                inst = pretty_midi.Instrument(program=0, is_drum=(stem_role == "drums"), name=stem_role)
+                inst.notes.append(pretty_midi.Note(80, 60 if stem_role != "drums" else 36, 0.1, 0.4))
+                pm.instruments.append(inst)
+                out_midi_path.parent.mkdir(parents=True, exist_ok=True)
+                pm.write(str(out_midi_path))
+                return Path(out_midi_path)
+
+            runner = SeparationRunner(root, mdir)
+            cfg = SeparationConfig(
+                mode_id="six_stem_hybrid",
+                input_files=(song,),
+                output_dir=out_dir,
+                enable_midi=True,
+                midi_targets=("vocals", "piano", "drums"),
+                midi_merge_score=True,
+            )
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_mode", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_step),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                results = runner.run_batch(cfg, log_cb=lambda _m: None)
+
+            self.assertEqual(set(called_roles), {"vocals", "piano", "drums"})
+            mids = [p.name for p in results[0].generated_files if p.suffix == ".mid"]
+            self.assertIn("track_(Full_Score).mid", mids)
+            self.assertEqual(len(mids), 4)
+
+            # 测试直转单轨（钢琴 -> Transkun V2）
+            called_roles.clear()
+            direct_cfg = DirectMidiConfig(
+                target_profile="piano",
+                input_files=(song,),
+                output_dir=out_dir,
+            )
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_direct_midi", return_value=[]),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                d_res = runner.run_direct_midi_batch(direct_cfg, log_cb=lambda _m: None)
+            self.assertEqual(called_roles, ["piano"])
+            self.assertEqual(d_res[0].generated_files[0].name, "track_(piano).mid")
+
+            # 测试「全曲一键 SOTA」默认自动先分离（Leap Xe + SW-Fixed），再将 6 轨分派给各自最佳 SOTA 并合成总谱
+            called_roles.clear()
+            sep_models_called = []
+
+            def fake_sep_for_auto(*, model_id, target_dir, output_format, custom_output_names, **kwargs):
+                sep_models_called.append(model_id)
+                return fake_step(
+                    target_dir=target_dir,
+                    output_format=output_format,
+                    custom_output_names=custom_output_names,
+                )
+
+            auto_cfg = DirectMidiConfig(
+                target_profile="auto",
+                input_files=(song,),
+                output_dir=out_dir / "auto_sota",
+                skip_separation=False,
+                keep_separated_stems=False,
+            )
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_direct_midi", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_sep_for_auto),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                auto_res = runner.run_direct_midi_batch(auto_cfg, log_cb=lambda _m: None)
+
+            self.assertEqual(sep_models_called, ["leap_xe", "sw_fixed"])
+            self.assertEqual(set(called_roles), {"vocals", "piano", "drums", "guitar", "bass", "other"})
+            auto_names = {p.name for p in auto_res[0].generated_files}
+            self.assertIn("track_(Full_Score_SOTA).mid", auto_names)
+            self.assertIn("track_(Piano_Transkun).mid", auto_names)
+            self.assertIn("track_(Drums_ADTOF).mid", auto_names)
+            self.assertIn("track_(Vocals_GAME).mid", auto_names)
+            self.assertFalse((out_dir / "auto_sota" / "track" / "_tmp_sep").exists())
+
+            # 测试手动勾选跳过分轨时才直接走通用大模型兜底
+            called_roles.clear()
+            sep_models_called.clear()
+            skip_cfg = DirectMidiConfig(
+                target_profile="auto",
+                input_files=(song,),
+                output_dir=out_dir / "auto_skip",
+                skip_separation=True,
+            )
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_direct_midi", return_value=[]),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                runner.run_direct_midi_batch(skip_cfg, log_cb=lambda _m: None)
+            self.assertEqual(sep_models_called, [])
+            self.assertEqual(called_roles, ["auto"])
+
+    def test_muscriptor_bf16_and_offline_beat_this_guard(self) -> None:
+        import torch
+        from core.midi_pipeline import _local_beat_this_guard, _resolve_muscriptor_dtype
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "models"
+            mdir.mkdir()
+            # 未安装 beat_this 时，guard 应秒退抛出 BeatDetectionError 而不是联网下载
+            import beat_this.inference as bt_inf
+            from muscriptor.utils.beats import BeatDetectionError
+
+            with _local_beat_this_guard(mdir):
+                with self.assertRaises(BeatDetectionError):
+                    bt_inf.load_checkpoint("final0", "cpu")
+
+        self.assertEqual(_resolve_muscriptor_dtype("FP32", "cpu"), torch.float32)
 
 
 if __name__ == "__main__":

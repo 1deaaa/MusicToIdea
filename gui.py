@@ -20,7 +20,7 @@ def ensure_runtime_paths() -> None:
 
 
 def main() -> int:
-    """初始化配置、加载 PySide6 主题并启动 RoFormer Studio 主界面。"""
+    """初始化配置、加载 PySide6 主题并启动 ScoreStem Studio 主界面。"""
     ensure_runtime_paths()
 
     from PySide6.QtCore import Qt
@@ -53,7 +53,7 @@ def main() -> int:
     )
 
     app = QApplication(sys.argv)
-    app.setApplicationName("RoFormer Studio")
+    app.setApplicationName("ScoreStem Studio")
 
     # 配置古典乐谱纸全局调色板与衬线字体回退链，避免原生控件回退为黑体或暗色
     configure_sheet_music_fonts()

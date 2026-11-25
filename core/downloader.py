@@ -1,4 +1,4 @@
-"""多线路断点续传模型下载器与本地网盘权重导入工具。"""
+"""多线路断点续传模型下载器与本地网盘权重导入工具（支持 .ckpt / .onnx / .safetensors / .zip）。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import os
 import shutil
 import threading
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,11 +15,19 @@ from typing import Callable, List, Optional, Tuple
 import requests
 
 from core.model_catalog import (
+    ALL_MODEL_ORDER,
+    CATEGORY_SEPARATION,
     MODEL_SPECS,
+    MUSCRIPTOR_CONFIG_JSONS,
     ModelSpec,
     auto_register_models,
     get_model_status,
+    get_model_target_dir,
+    inspect_muscriptor_safetensors_variant,
     validate_ckpt_file,
+    validate_onnx_file,
+    validate_safetensors_file,
+    validate_zip_onnx_dir,
 )
 
 
@@ -28,13 +37,27 @@ ROUTE_GLOBAL = "global"
 
 ROUTE_LABELS = {
     ROUTE_AUTO: "智能双线（自动测速与回退）",
-    ROUTE_CN_MIRROR: "国内镜像优先（hf-mirror.com）",
-    ROUTE_GLOBAL: "海外官方源（huggingface.co）",
+    ROUTE_CN_MIRROR: "国内镜像优先（hf-mirror / GitHub 加速）",
+    ROUTE_GLOBAL: "海外官方源（huggingface.co / GitHub）",
 }
 
-# 手动导入时可自动识别的文件名别名
+# 手动导入时可自动识别的文件名别名（全部小写比较）
 IMPORT_FILENAME_ALIASES = {
     "bs_roformer_karaoke_anvuew.ckpt": "karaoke_anvuew",
+    "final0.ckpt": "beat_this",
+    "beat_this-final0.ckpt": "beat_this",
+    "adtof_frame_rnn.onnx": "adtof_drums",
+    "game-1.0.3-small-onnx.zip": "game_small",
+    "game-1.0.3-medium-onnx.zip": "game_medium",
+    "game-1.0.3-large-onnx.zip": "game_large",
+    "muscriptor-small.safetensors": "muscriptor_small",
+    "muscriptor_small.safetensors": "muscriptor_small",
+    "muscriptor-medium.safetensors": "muscriptor_medium",
+    "muscriptor_medium.safetensors": "muscriptor_medium",
+    "muscriptor-large.safetensors": "muscriptor_large",
+    "muscriptor_large.safetensors": "muscriptor_large",
+    "2.0.pt": "transkun_v2",
+    "transkun_2.0.pt": "transkun_v2",
 }
 
 
@@ -60,9 +83,18 @@ ProgressCallback = Callable[[DownloadProgress], None]
 LogCallback = Callable[[str], None]
 
 
+def get_part_file_path(model_id: str, models_dir: str | Path) -> Path:
+    """返回指定模型断点缓存文件 .part 的规范路径。"""
+    spec = MODEL_SPECS[model_id]
+    root = Path(models_dir)
+    if spec.model_format == "zip_onnx":
+        return root / "midi" / f"{spec.filename}.part"
+    return get_model_target_dir(spec, root) / f"{spec.filename}.part"
+
+
 def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
     """探测单个地址的连通性与响应耗时（秒），不可用时返回 None。"""
-    headers = {"User-Agent": "RoFormer-GUI/2.0"}
+    headers = {"User-Agent": "RoFormer-GUI/2.1"}
     start = time.monotonic()
     try:
         resp = requests.head(url, headers=headers, allow_redirects=True, timeout=timeout)
@@ -82,8 +114,10 @@ def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
 
 def build_candidate_urls(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> List[Tuple[str, str]]:
     """根据用户选择的网络路线生成有序候选下载列表 [(线路标签, URL), ...]。"""
-    cn_entries = [("国内镜像 hf-mirror", url) for url in spec.cn_urls]
-    global_entries = [("官方源 huggingface.co", url) for url in spec.global_urls]
+    cn_label = "国内镜像"
+    global_label = "官方源"
+    cn_entries = [(cn_label, url) for url in spec.cn_urls]
+    global_entries = [(global_label, url) for url in spec.global_urls]
 
     if route_mode == ROUTE_CN_MIRROR:
         return cn_entries
@@ -125,6 +159,111 @@ def _parse_total_bytes(resp: requests.Response, resume_offset: int, expected_siz
     return expected_size
 
 
+def _validate_single_file(spec: ModelSpec, file_path: Path, *, verify_onnx: bool = True) -> Tuple[bool, str]:
+    """根据模型格式执行对应的完整性与容器结构校验。"""
+    fmt = spec.model_format
+    if fmt == "safetensors":
+        return validate_safetensors_file(file_path, min_size_bytes=spec.min_size_bytes)
+    if fmt == "onnx":
+        return validate_onnx_file(file_path, min_size_bytes=spec.min_size_bytes, verify_session=verify_onnx)
+    if fmt == "zip_onnx":
+        try:
+            size = file_path.stat().st_size
+            if size < spec.min_size_bytes:
+                return False, f"压缩包体积过小 ({size:,} 字节)"
+            with zipfile.ZipFile(file_path, "r") as zf:
+                names = [n.replace("\\", "/") for n in zf.namelist() if not n.endswith("/")]
+                for req in spec.required_archive_files:
+                    if not any(n == req or n.endswith(f"/{req}") for n in names):
+                        return False, f"压缩包内缺少必要文件: {req}"
+            return True, "校验通过"
+        except Exception as exc:
+            return False, f"ZIP 压缩包结构损坏: {exc}"
+    return validate_ckpt_file(file_path, min_size_bytes=spec.min_size_bytes, require_zip=True)
+
+
+def _extract_zip_onnx_archive(
+    zip_path: Path,
+    target_dir: Path,
+    spec: ModelSpec,
+    *,
+    verify_sessions: bool = True,
+) -> Path:
+    """将 GAME v1.0.3 ONNX 压缩包安全原子解压至目标目录（自动展平单层顶目录）。"""
+    staging = target_dir.with_name(f"{target_dir.name}.extract_tmp")
+    if staging.exists():
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            members = [m for m in zf.infolist() if not m.is_dir()]
+            # 检测是否存在统一前缀目录（如 GAME-1.0.3-small-onnx/）
+            top_dirs = {
+                Path(m.filename.replace("\\", "/")).parts[0]
+                for m in members
+                if len(Path(m.filename.replace("\\", "/")).parts) > 1
+            }
+            has_single_root = len(top_dirs) == 1 and all(
+                len(Path(m.filename.replace("\\", "/")).parts) > 1 for m in members
+            )
+
+            for member in members:
+                rel_parts = Path(member.filename.replace("\\", "/")).parts
+                if has_single_root:
+                    rel_parts = rel_parts[1:]
+                if not rel_parts or any(part in ("..", "") for part in rel_parts):
+                    continue
+                dest = staging.joinpath(*rel_parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member, "r") as src_f, open(dest, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f)
+
+        ok, _, reason = validate_zip_onnx_dir(
+            staging,
+            spec.required_archive_files,
+            min_total_bytes=spec.min_size_bytes,
+            verify_sessions=verify_sessions,
+        )
+        if not ok:
+            raise RuntimeError(f"解压内容校验失败: {reason}")
+
+        if target_dir.exists():
+            shutil.rmtree(target_dir, ignore_errors=True)
+        target_dir.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staging, target_dir)
+        return target_dir
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _ensure_companion_files(spec: ModelSpec, target_dir: Path, route_mode: str, log_cb: Optional[LogCallback]) -> None:
+    """下载或补齐模型同级辅助文件（如 MuScriptor 的 config.json）。"""
+    if not spec.companion_files:
+        return
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for rel_name, cn_urls, global_urls, fallback_text in spec.companion_files:
+        dest = target_dir / rel_name
+        if dest.is_file() and dest.stat().st_size > 0:
+            continue
+        urls = list(cn_urls if route_mode == ROUTE_CN_MIRROR else (global_urls if route_mode == ROUTE_GLOBAL else cn_urls + global_urls))
+        fetched = False
+        for url in urls:
+            try:
+                resp = requests.get(url, headers={"User-Agent": "RoFormer-GUI/2.1"}, timeout=(8, 20))
+                if resp.status_code == 200 and resp.content.strip():
+                    dest.write_bytes(resp.content)
+                    fetched = True
+                    break
+            except Exception:
+                continue
+        if not fetched and fallback_text:
+            dest.write_text(fallback_text, encoding="utf-8")
+            if log_cb:
+                log_cb(f"[模型] 已自动写入离线配套配置: {dest.name}")
+
+
 def download_model(
     model_id: str,
     models_dir: str | Path,
@@ -133,7 +272,7 @@ def download_model(
     log_cb: Optional[LogCallback] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Path:
-    """下载并校验指定模型权重，支持 HTTP Range 断点续传与多线路回退。"""
+    """下载并校验指定模型权重，支持 HTTP Range 断点续传、多线路回退与 ZIP 自动解压。"""
     if model_id not in MODEL_SPECS:
         raise ValueError(f"未知的模型标识: {model_id}")
 
@@ -142,7 +281,16 @@ def download_model(
     root.mkdir(parents=True, exist_ok=True)
 
     status = get_model_status(model_id, root)
-    if not status.yaml_exists:
+    if spec.model_format == "builtin_pt":
+        if status.is_ready:
+            if log_cb:
+                log_cb(f"[模型] {spec.short_name} 已随内核安装包内置就绪 ({status.ckpt_path.name})。")
+            return status.ckpt_path
+        raise FileNotFoundError(
+            f"未检测到 {spec.short_name} 内置权重，请确认已按 requirements.txt 安装 transkun==2.0.1。"
+        )
+
+    if spec.requires_yaml and not status.yaml_exists:
         raise FileNotFoundError(
             f"缺少配套模型配置文件 {spec.yaml_filename}，请检查 models 目录是否完整。"
         )
@@ -153,13 +301,20 @@ def download_model(
 
     if status.ckpt_exists and not status.ckpt_valid:
         if log_cb:
-            log_cb(f"[模型] 检测到损坏权重 {spec.filename}（{status.reason}），准备清理并重新下载。")
+            log_cb(f"[模型] 检测到损坏或残缺权重 {spec.filename}（{status.reason}），准备清理并重新下载。")
         try:
-            status.ckpt_path.unlink()
+            if status.ckpt_path.is_dir():
+                shutil.rmtree(status.ckpt_path, ignore_errors=True)
+            elif status.ckpt_path.is_file():
+                status.ckpt_path.unlink()
         except OSError:
             pass
 
-    part_path = root / f"{spec.filename}.part"
+    target_dir = get_model_target_dir(spec, root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    part_path = get_part_file_path(model_id, root)
+    part_path.parent.mkdir(parents=True, exist_ok=True)
+
     if progress_cb:
         progress_cb(
             DownloadProgress(
@@ -179,7 +334,7 @@ def download_model(
         raise RuntimeError(f"当前线路模式下没有可用的下载地址: {route_mode}")
 
     errors: List[str] = []
-    headers_base = {"User-Agent": "RoFormer-GUI/2.0 (Audio-Separator-Client)"}
+    headers_base = {"User-Agent": "RoFormer-GUI/2.1 (Audio-Separator-Client)"}
 
     for idx, (route_label, url) in enumerate(candidates, start=1):
         if cancel_event and cancel_event.is_set():
@@ -187,14 +342,12 @@ def download_model(
 
         resume_offset = part_path.stat().st_size if part_path.is_file() else 0
         if resume_offset >= spec.size_bytes:
-            # 断点文件已达到预期大小时先尝试直接校验，避免重复下载
-            ok, _ = validate_ckpt_file(part_path, min_size_bytes=spec.min_size_bytes, require_zip=True)
+            ok, _ = _validate_single_file(spec, part_path, verify_onnx=True)
             if ok:
-                os.replace(part_path, status.ckpt_path)
-                auto_register_models(root)
+                final_out = _finalize_downloaded_part(spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb)
                 if log_cb:
                     log_cb(f"[模型] 已从完整缓存恢复并就绪: {spec.filename}")
-                return status.ckpt_path
+                return final_out
             part_path.unlink(missing_ok=True)
             resume_offset = 0
 
@@ -215,7 +368,6 @@ def download_model(
                 timeout=(15, 45),
             ) as resp:
                 if resp.status_code == 416:
-                    # Range 超出范围时重置临时文件后重试一次全量拉取
                     part_path.unlink(missing_ok=True)
                     resume_offset = 0
                     resp.close()
@@ -252,17 +404,14 @@ def download_model(
                 else:
                     resp.raise_for_status()
 
-            is_valid, reason = validate_ckpt_file(
-                part_path, min_size_bytes=spec.min_size_bytes, require_zip=True
-            )
+            is_valid, reason = _validate_single_file(spec, part_path, verify_onnx=True)
             if not is_valid:
                 part_path.unlink(missing_ok=True)
                 raise RuntimeError(f"下载内容校验未通过: {reason}")
 
-            os.replace(part_path, status.ckpt_path)
-            auto_register_models(root)
+            final_out = _finalize_downloaded_part(spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb)
             if progress_cb:
-                final_size = status.ckpt_path.stat().st_size
+                final_size = final_out.stat().st_size if final_out.is_file() else spec.size_bytes
                 progress_cb(
                     DownloadProgress(
                         model_id=model_id,
@@ -276,8 +425,8 @@ def download_model(
                     )
                 )
             if log_cb:
-                log_cb(f"[模型] {spec.filename} 下载完成并已通过结构校验。")
-            return status.ckpt_path
+                log_cb(f"[模型] {spec.short_name} ({spec.filename}) 下载完成并已通过结构校验。")
+            return final_out
 
         except DownloadCancelledError:
             raise
@@ -290,6 +439,32 @@ def download_model(
     raise RuntimeError(
         f"模型 {spec.filename} 下载失败，所有候选线路均未成功：\n" + "\n".join(errors)
     )
+
+
+def _finalize_downloaded_part(
+    spec: ModelSpec,
+    part_path: Path,
+    dest_path: Path,
+    target_dir: Path,
+    models_root: Path,
+    route_mode: str,
+    log_cb: Optional[LogCallback],
+) -> Path:
+    """将校验合格的 .part 文件原子部署为最终可用的模型路径。"""
+    if spec.model_format == "zip_onnx":
+        extracted = _extract_zip_onnx_archive(part_path, target_dir, spec, verify_sessions=True)
+        part_path.unlink(missing_ok=True)
+        return extracted
+
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(part_path, dest_path)
+
+    if spec.model_format == "safetensors":
+        _ensure_companion_files(spec, target_dir, route_mode, log_cb)
+
+    if spec.category == CATEGORY_SEPARATION:
+        auto_register_models(models_root)
+    return dest_path
 
 
 def _stream_to_part(
@@ -345,19 +520,43 @@ def _stream_to_part(
 
 
 def match_model_id_for_file(file_path: str | Path, target_model_id: Optional[str] = None) -> Optional[str]:
-    """根据文件名或用户指定目标匹配对应的内置模型 ID。"""
-    name = Path(file_path).name
-    lower_name = name.lower()
+    """根据文件名、safetensors 头部维度或用户指定目标匹配对应的内置模型 ID。"""
+    src = Path(file_path)
+    lower_name = src.name.lower()
 
-    for mid, spec in MODEL_SPECS.items():
-        if lower_name == spec.filename.lower():
-            return mid
+    # 若拖入文件名为 model.safetensors（各尺寸 MuScriptor 通用名），优先用目标或张量维度区分
+    if lower_name == "model.safetensors":
+        if target_model_id and target_model_id.startswith("muscriptor_"):
+            return target_model_id
+        detected = inspect_muscriptor_safetensors_variant(src)
+        if detected:
+            return detected
 
     if lower_name in IMPORT_FILENAME_ALIASES:
         return IMPORT_FILENAME_ALIASES[lower_name]
 
-    if target_model_id and target_model_id in MODEL_SPECS and lower_name.endswith(".ckpt"):
-        return target_model_id
+    for mid in ALL_MODEL_ORDER:
+        spec = MODEL_SPECS[mid]
+        if lower_name == spec.filename.lower() and lower_name != "model.safetensors":
+            return mid
+
+    if lower_name.endswith(".safetensors"):
+        detected = inspect_muscriptor_safetensors_variant(src)
+        if detected:
+            return detected
+
+    if target_model_id and target_model_id in MODEL_SPECS:
+        spec = MODEL_SPECS[target_model_id]
+        ext_map = {
+            "ckpt": (".ckpt",),
+            "builtin_pt": (".pt", ".ckpt"),
+            "onnx": (".onnx",),
+            "zip_onnx": (".zip",),
+            "safetensors": (".safetensors",),
+        }
+        allowed_exts = ext_map.get(spec.model_format, (".ckpt",))
+        if lower_name.endswith(allowed_exts):
+            return target_model_id
 
     return None
 
@@ -367,37 +566,55 @@ def import_local_model_file(
     models_dir: str | Path,
     target_model_id: Optional[str] = None,
 ) -> Tuple[ModelSpec, Path]:
-    """将网盘手工下载的 .ckpt 文件校验并原子复制到 models 目录。"""
+    """将网盘手工下载的模型文件（.ckpt / .onnx / .safetensors / .zip）校验并原子归位到 models 目录。"""
     src = Path(source_path)
     if not src.is_file():
         raise FileNotFoundError(f"找不到源文件: {src}")
 
     matched_id = match_model_id_for_file(src, target_model_id=target_model_id)
     if not matched_id:
-        expected_names = "、".join(MODEL_SPECS[k].filename for k in MODEL_SPECS)
+        expected_names = "、".join(
+            f"{MODEL_SPECS[k].short_name}({MODEL_SPECS[k].filename})"
+            for k in ALL_MODEL_ORDER
+            if MODEL_SPECS[k].model_format != "builtin_pt"
+        )
         raise ValueError(
-            f"无法识别模型文件名 “{src.name}”。请导入以下受支持的权重文件之一：\n{expected_names}"
+            f"无法识别模型文件名 “{src.name}”。请导入受支持的权重或压缩包：\n{expected_names}"
         )
 
     spec = MODEL_SPECS[matched_id]
-    ok, reason = validate_ckpt_file(src, min_size_bytes=spec.min_size_bytes, require_zip=True)
+    ok, reason = _validate_single_file(spec, src, verify_onnx=True)
     if not ok:
-        raise ValueError(f"导入的模型文件未通过完整性校验（{spec.filename}）：{reason}")
+        raise ValueError(f"导入的模型文件未通过完整性校验（{spec.short_name}）：{reason}")
 
     root = Path(models_dir)
     root.mkdir(parents=True, exist_ok=True)
-    yaml_path = root / spec.yaml_filename
-    if not yaml_path.is_file():
-        raise FileNotFoundError(f"缺少配置文件 {spec.yaml_filename}，请确保程序包完整解压。")
+    if spec.requires_yaml:
+        yaml_path = root / spec.yaml_filename
+        if not yaml_path.is_file():
+            raise FileNotFoundError(f"缺少配置文件 {spec.yaml_filename}，请确保程序包完整解压。")
 
-    dest_path = root / spec.filename
+    target_dir = get_model_target_dir(spec, root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    if spec.model_format == "zip_onnx":
+        dest_dir = _extract_zip_onnx_archive(src, target_dir, spec, verify_sessions=True)
+        return spec, dest_dir
+
+    dest_path = target_dir / spec.filename
     if src.resolve() != dest_path.resolve():
-        part_path = root / f"{spec.filename}.import_part"
+        part_path = target_dir / f"{spec.filename}.import_part"
         try:
             shutil.copy2(src, part_path)
             os.replace(part_path, dest_path)
         finally:
             part_path.unlink(missing_ok=True)
 
-    auto_register_models(root)
+    if spec.model_format == "safetensors" and matched_id in MUSCRIPTOR_CONFIG_JSONS:
+        cfg_file = target_dir / "config.json"
+        if not cfg_file.is_file():
+            cfg_file.write_text(MUSCRIPTOR_CONFIG_JSONS[matched_id], encoding="utf-8")
+
+    if spec.category == CATEGORY_SEPARATION:
+        auto_register_models(root)
     return spec, dest_path

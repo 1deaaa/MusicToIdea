@@ -1,4 +1,4 @@
-"""硬件探测、audio-separator 子进程调度与 5 种优化分离工作流引擎。"""
+"""硬件探测、显存实时预估、audio-separator 子进程调度与“分离 + 转 MIDI”统一工作流引擎。"""
 
 from __future__ import annotations
 
@@ -10,15 +10,25 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
+from core.midi_pipeline import (
+    MidiCancelledError,
+    classify_stem_role,
+    merge_midi_files,
+    transcribe_stem_to_midi,
+)
 from core.model_catalog import (
     MODEL_SPECS,
     WORKFLOW_MODES,
     auto_register_models,
+    get_best_available_game_model,
+    get_best_available_muscriptor_model,
+    get_missing_models_for_direct_midi,
     get_missing_models_for_mode,
+    get_required_model_ids,
 )
 
 
@@ -36,12 +46,12 @@ SUPPORTED_AUDIO_EXTENSIONS = {
 
 
 class SeparationCancelledError(RuntimeError):
-    """用户在分离执行过程中主动中止任务。"""
+    """用户在分离或转写执行过程中主动中止任务。"""
 
 
 @dataclass(frozen=True)
 class HardwareInfo:
-    """本机推理硬件能力检测结果。"""
+    """本机推理硬件能力检测结果（前 7 个字段保持构造位置兼容）。"""
 
     cuda_available: bool
     gpu_name: str
@@ -50,11 +60,32 @@ class HardwareInfo:
     recommend_autocast: bool
     recommend_low_vram: bool
     summary_text: str
+    compute_capability: Optional[Tuple[int, int]] = None
+    gpu_arch: str = "CPU"
+    supports_bf16: bool = False
+    supports_fp16: bool = False
+    recommended_precision: str = "FP32"
+    recommended_preset: str = "low_vram"
+    recommended_segment_size: int = 0
+    recommended_muscriptor_variant: str = "small"
+    onnx_cuda_available: bool = False
+
+
+@dataclass(frozen=True)
+class VramEstimate:
+    """当前工作流与硬件参数下的实时显存占用预估。"""
+
+    sep_peak_gb: float
+    midi_peak_gb: float
+    total_peak_gb: float
+    available_gb: Optional[float]
+    risk_level: str  # "ok" | "tight" | "exceed" | "cpu"
+    label_text: str
 
 
 @dataclass(frozen=True)
 class SeparationConfig:
-    """用户提交的单次批量分离作业参数。"""
+    """用户提交的单次批量分离（及可选联动转 MIDI）作业参数。"""
 
     mode_id: str
     input_files: Tuple[Path, ...]
@@ -67,11 +98,35 @@ class SeparationConfig:
     skip_vocal_extract: bool = False  # 仅 lead_backing 模式生效
     merge_accompaniment: bool = True  # 仅 six_stem_direct 模式生效
     keep_debug_stems: bool = False  # 是否保留对比调试残余轨
+    precision: str = "BF16"  # "BF16" | "FP16" | "FP32"
+    segment_size_override: int = 0  # 0 = 原生大窗, 1024 = 均衡, 512 = 省显存
+    enable_midi: bool = False
+    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other")
+    midi_merge_score: bool = True
+    muscriptor_variant: str = "auto"  # "auto" | "small" | "medium" | "large"
+    game_language: str = "auto"  # "auto" | "zh" | "yue" | "ja" | "en"
+
+
+@dataclass(frozen=True)
+class DirectMidiConfig:
+    """一键转 MIDI 作业参数：全曲默认先高纯六轨分离再路由各轨 SOTA，单轨目标直通对应 SOTA。"""
+
+    target_profile: str  # "auto" | "piano" | "drums" | "vocals" | "guitar" | "bass"
+    input_files: Tuple[Path, ...]
+    output_dir: Path
+    precision: str = "BF16"
+    muscriptor_variant: str = "auto"
+    game_language: str = "auto"
+    skip_separation: bool = False  # 仅 target_profile=="auto" 时生效；True=仅用 MuScriptor 整曲直出
+    keep_separated_stems: bool = False  # target_profile=="auto" 且未跳过分轨时是否保留分轨 WAV
+    overlap: int = 4
+    segment_size_override: int = 0
+    use_autocast: bool = True
 
 
 @dataclass(frozen=True)
 class TrackResult:
-    """单首音频文件的分轨完成结果。"""
+    """单首音频文件的分轨/转谱完成结果。"""
 
     input_file: Path
     track_output_dir: Path
@@ -162,8 +217,41 @@ def configure_ffmpeg_env(base_dir: str | Path) -> Optional[Path]:
     return ffmpeg_exe
 
 
+def _classify_cuda_arch(major: int, minor: int) -> Tuple[str, bool, bool]:
+    """根据 CUDA Compute Capability 判断显卡架构代际与 BF16/FP16 原生张量核心能力。"""
+    if major >= 10:
+        return "Blackwell", True, True
+    if major == 8 and minor == 9:
+        return "Ada", True, True
+    if major == 8:
+        return "Ampere", True, True
+    if major == 7 and minor >= 5:
+        return "Turing", False, True
+    if major == 7:
+        return "Volta", False, True
+    if major == 6:
+        return "Pascal", False, False
+    return f"SM{major}.{minor}", False, False
+
+
+def _detect_ort_cuda_ready() -> bool:
+    """无噪检测 onnxruntime CUDAExecutionProvider 所需的 CUDA 13 运行库是否已就绪。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        import onnxruntime as ort
+
+        if "CUDAExecutionProvider" not in ort.get_available_providers():
+            return False
+        ctypes.WinDLL("cublasLt64_13.dll")
+        return True
+    except Exception:
+        return False
+
+
 def detect_hardware_info() -> HardwareInfo:
-    """探测 PyTorch CUDA / 显存规格并给出推理加速建议。"""
+    """探测显卡型号、计算代际（Blackwell/Ada/Ampere/Turing）、BF16/FP16 能力、显存与最优默认配置。"""
     cpu_count = os.cpu_count() or 4
     try:
         import torch
@@ -172,19 +260,51 @@ def detect_hardware_info() -> HardwareInfo:
             props = torch.cuda.get_device_properties(0)
             gpu_name = props.name
             vram_gb = props.total_memory / (1024 ** 3)
+            major, minor = int(props.major), int(props.minor)
+            arch_name, arch_bf16, arch_fp16 = _classify_cuda_arch(major, minor)
+            supports_bf16 = bool(arch_bf16 and torch.cuda.is_bf16_supported())
+            supports_fp16 = bool(arch_fp16)
+
+            if supports_bf16:
+                rec_precision = "BF16"
+            elif supports_fp16:
+                rec_precision = "FP16"
+            else:
+                rec_precision = "FP32"
+
             low_vram = vram_gb < 6.5
+            if vram_gb >= 10.0:
+                rec_preset = "max_perf"
+                rec_seg = 0
+                rec_muscriptor = "large" if vram_gb >= 12.0 else "medium"
+            elif vram_gb >= 6.5:
+                rec_preset = "balanced"
+                rec_seg = 0
+                rec_muscriptor = "medium"
+            else:
+                rec_preset = "low_vram"
+                rec_seg = 512
+                rec_muscriptor = "small"
+
             short_gpu = gpu_name.replace("NVIDIA GeForce ", "").strip()
-            summary = f"GPU: {short_gpu} ({vram_gb:.1f} GB)"
-            if low_vram:
-                summary += " · 低显存建议分段"
+            summary = f"GPU: {short_gpu} ({vram_gb:.1f} GB · {arch_name} · {rec_precision})"
             return HardwareInfo(
                 cuda_available=True,
                 gpu_name=gpu_name,
                 vram_gb=vram_gb,
                 cpu_count=cpu_count,
-                recommend_autocast=True,
+                recommend_autocast=(rec_precision in ("BF16", "FP16")),
                 recommend_low_vram=low_vram,
                 summary_text=summary,
+                compute_capability=(major, minor),
+                gpu_arch=arch_name,
+                supports_bf16=supports_bf16,
+                supports_fp16=supports_fp16,
+                recommended_precision=rec_precision,
+                recommended_preset=rec_preset,
+                recommended_segment_size=rec_seg,
+                recommended_muscriptor_variant=rec_muscriptor,
+                onnx_cuda_available=_detect_ort_cuda_ready(),
             )
     except Exception:
         pass
@@ -196,7 +316,192 @@ def detect_hardware_info() -> HardwareInfo:
         cpu_count=cpu_count,
         recommend_autocast=False,
         recommend_low_vram=False,
-        summary_text=f"CPU 模式（{cpu_count} 核心）",
+        summary_text=f"CPU/ONNX 模式（{cpu_count} 核心）",
+        compute_capability=None,
+        gpu_arch="CPU",
+        supports_bf16=False,
+        supports_fp16=False,
+        recommended_precision="FP32",
+        recommended_preset="low_vram",
+        recommended_segment_size=512,
+        recommended_muscriptor_variant="small",
+        onnx_cuda_available=False,
+    )
+
+
+def resolve_preset_parameters(
+    preset_id: str,
+    hw_info: HardwareInfo,
+) -> Dict[str, object]:
+    """将「自动最强 / 均衡 / 省显存」简化档位映射为具体的精度、分段与 MuScriptor 规模参数。"""
+    if not hw_info.cuda_available:
+        if preset_id == "max_perf":
+            return {
+                "precision": "FP32",
+                "segment_size": 0,
+                "overlap": 4,
+                "muscriptor_variant": "medium",
+            }
+        if preset_id == "balanced":
+            return {
+                "precision": "FP32",
+                "segment_size": 1024,
+                "overlap": 4,
+                "muscriptor_variant": "small",
+            }
+        return {
+            "precision": "FP32",
+            "segment_size": 512,
+            "overlap": 2,
+            "muscriptor_variant": "small",
+        }
+
+    best_prec = hw_info.recommended_precision
+    if preset_id == "max_perf":
+        return {
+            "precision": best_prec,
+            "segment_size": 0,
+            "overlap": 4,
+            "muscriptor_variant": hw_info.recommended_muscriptor_variant,
+        }
+    if preset_id == "balanced":
+        seg = 1024 if (hw_info.vram_gb or 8.0) < 9.0 else 0
+        mus = "small" if (hw_info.vram_gb or 8.0) < 6.5 else "medium"
+        return {
+            "precision": best_prec,
+            "segment_size": seg,
+            "overlap": 4,
+            "muscriptor_variant": mus,
+        }
+    # low_vram
+    return {
+        "precision": "FP16" if hw_info.supports_fp16 else best_prec,
+        "segment_size": 512,
+        "overlap": 2,
+        "muscriptor_variant": "small",
+    }
+
+
+def estimate_peak_vram(
+    hw_info: HardwareInfo,
+    *,
+    workflow_kind: str = "separate",  # "separate" | "midi_only"
+    mode_id: Optional[str] = "six_stem_hybrid",
+    skip_vocal_extract: bool = False,
+    overlap: int = 4,
+    precision: str = "BF16",
+    segment_size_override: int = 0,
+    enable_midi: bool = False,
+    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other"),
+    direct_midi_profile: str = "auto",
+    direct_skip_separation: bool = False,
+    muscriptor_variant: str = "auto",
+    models_dir: Optional[Path] = None,
+) -> VramEstimate:
+    """实时计算当前推理链路的预计峰值显存（分轨与转 MIDI 分步释放，取两者最大峰值）。"""
+    is_auto_sota_pipe = (
+        workflow_kind == "midi_only"
+        and direct_midi_profile == "auto"
+        and not direct_skip_separation
+    )
+    if not hw_info.cuda_available:
+        # 估算系统内存占用
+        cpu_ram = 2.4 if (workflow_kind == "separate" or is_auto_sota_pipe) else 1.6
+        if enable_midi or workflow_kind == "midi_only":
+            var = muscriptor_variant if muscriptor_variant in ("small", "medium", "large") else "small"
+            cpu_ram = max(cpu_ram, {"small": 2.2, "medium": 4.2, "large": 8.8}[var])
+        return VramEstimate(
+            sep_peak_gb=0.0,
+            midi_peak_gb=0.0,
+            total_peak_gb=0.0,
+            available_gb=None,
+            risk_level="cpu",
+            label_text=f"纯 CPU/ONNX 推理（不使用显存 · 预计系统内存 ≈ {cpu_ram:.1f} GB）",
+        )
+
+    prec = (precision or "BF16").upper()
+    is_half = prec in ("BF16", "FP16")
+    cuda_ctx_gb = 0.45
+
+    # 1. 分轨阶段峰值估算（各模型依次执行，取最大单模型峰值）
+    sep_peak = 0.0
+    effective_sep_mode = "six_stem_hybrid" if is_auto_sota_pipe else (
+        mode_id if workflow_kind == "separate" else None
+    )
+    if effective_sep_mode and effective_sep_mode in WORKFLOW_MODES:
+        req_models = get_required_model_ids(
+            effective_sep_mode,
+            skip_vocal_extract=(skip_vocal_extract if workflow_kind == "separate" else False),
+        )
+        model_bases = {
+            "leap_xe": (0.45, 1876, 1.55),  # (权重GB, 原生dim_t, 原生半精度激活GB)
+            "sw_fixed": (0.78, 1101, 1.45),
+            "karaoke_anvuew": (0.38, 1251, 1.15),
+        }
+        ov_extra = 0.18 if overlap >= 8 else (0.06 if overlap >= 4 else 0.0)
+        for mid in req_models:
+            w_gb, native_dim_t, act_half_gb = model_bases.get(mid, (0.5, 1101, 1.3))
+            eff_dim_t = segment_size_override if segment_size_override > 0 else native_dim_t
+            seg_ratio = min(1.35, max(0.32, eff_dim_t / float(native_dim_t)))
+            prec_scale = 1.0 if is_half else 1.72
+            est_m = cuda_ctx_gb + w_gb * (1.0 if is_half else 1.45) + act_half_gb * seg_ratio * prec_scale + ov_extra
+            sep_peak = max(sep_peak, est_m)
+
+    # 2. 转 MIDI 阶段峰值估算
+    midi_peak = 0.0
+    need_midi = (workflow_kind == "midi_only") or (workflow_kind == "separate" and enable_midi)
+    if need_midi:
+        if is_auto_sota_pipe:
+            targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other")
+        elif workflow_kind == "midi_only":
+            targets = (direct_midi_profile,)
+        else:
+            targets = midi_targets
+        if "piano" in targets:
+            midi_peak = max(midi_peak, cuda_ctx_gb + 1.15)
+        if "drums" in targets:
+            midi_peak = max(midi_peak, 0.35 if hw_info.onnx_cuda_available else 0.15)
+        if any(t in targets for t in ("vocals", "lead_vocals", "backing_vocals")):
+            midi_peak = max(midi_peak, 0.65 if hw_info.onnx_cuda_available else 0.25)
+
+        uses_muscriptor = any(t in ("auto", "full_mix", "guitar", "bass", "other") for t in targets)
+        if uses_muscriptor:
+            eff_var = muscriptor_variant
+            if eff_var == "auto":
+                if models_dir is not None:
+                    best_st = get_best_available_muscriptor_model(models_dir, "auto")
+                    if best_st is not None:
+                        eff_var = best_st.spec.model_id.replace("muscriptor_", "")
+                if eff_var == "auto":
+                    eff_var = hw_info.recommended_muscriptor_variant
+            mus_vram_half = {"small": 1.15, "medium": 2.25, "large": 4.95}.get(eff_var, 2.25)
+            mus_vram = cuda_ctx_gb + (mus_vram_half if is_half else mus_vram_half * 1.78)
+            midi_peak = max(midi_peak, mus_vram)
+
+    total_peak = round(max(sep_peak, midi_peak), 1)
+    avail = hw_info.vram_gb or 8.0
+    ratio = total_peak / max(avail, 0.1)
+
+    if ratio <= 0.78:
+        risk = "ok"
+        status_note = "余量充足"
+    elif ratio <= 0.95:
+        risk = "tight"
+        status_note = "接近上限·建议均衡/省显存"
+    else:
+        risk = "exceed"
+        status_note = "可能爆显存·请切「省显存」"
+
+    detail = ""
+    if sep_peak > 0 and midi_peak > 0:
+        detail = f"（分轨 {sep_peak:.1f}G / 扒谱 {midi_peak:.1f}G）"
+    return VramEstimate(
+        sep_peak_gb=round(sep_peak, 2),
+        midi_peak_gb=round(midi_peak, 2),
+        total_peak_gb=total_peak,
+        available_gb=avail,
+        risk_level=risk,
+        label_text=f"预计峰值显存 ≈ {total_peak:.1f} GB / 可用 {avail:.1f} GB{detail} · {status_note}",
     )
 
 
@@ -204,41 +509,47 @@ def describe_pipeline_steps(config: SeparationConfig) -> List[str]:
     """根据用户配置返回当前作业中每首歌曲执行的语义步骤标签列表。"""
     mode = config.mode_id
     if mode == "vocal_inst":
-        return ["分离人声与伴奏"]
-    if mode == "six_stem_direct":
+        steps = ["分离人声与伴奏"]
+    elif mode == "six_stem_direct":
         steps = ["分离人声、贝斯、鼓组、吉他、钢琴、其他"]
         if config.merge_accompaniment:
             steps.append("合并乐器为纯伴奏总轨")
-        return steps
-    if mode == "six_stem_hybrid":
+    elif mode == "six_stem_hybrid":
         if config.hybrid_strategy == "cascade":
-            return [
+            steps = [
                 "第 1 步：分离人声与纯伴奏",
                 "第 2 步：拆分纯伴奏中的贝斯/鼓/吉他/钢琴/其他",
             ]
-        return [
-            "第 1 步：提取高纯度人声与伴奏",
-            "第 2 步：并行分离贝斯、鼓组、吉他、钢琴、其他",
-        ]
-    if mode == "lead_backing":
+        else:
+            steps = [
+                "第 1 步：提取高纯度人声与伴奏",
+                "第 2 步：并行分离贝斯、鼓组、吉他、钢琴、其他",
+            ]
+    elif mode == "lead_backing":
         if config.skip_vocal_extract:
-            return ["直接分离主唱干声与和声"]
-        return [
-            "第 1 步：提取人声总轨与伴奏",
-            "第 2 步：细拆主唱干声与和声/伴唱",
-        ]
-    if mode == "full_flagship":
+            steps = ["直接分离主唱干声与和声"]
+        else:
+            steps = [
+                "第 1 步：提取人声总轨与伴奏",
+                "第 2 步：细拆主唱干声与和声/伴唱",
+            ]
+    elif mode == "full_flagship":
         step3_label = (
             "第 3 步：拆出纯伴奏中的 5 轨乐器"
             if config.hybrid_strategy == "cascade"
             else "第 3 步：从原曲分离 5 轨乐器"
         )
-        return [
+        steps = [
             "第 1 步：分离人声总轨与伴奏",
             "第 2 步：细拆主唱干声与和声/伴唱",
             step3_label,
         ]
-    raise ValueError(f"不支持的工作流模式: {mode}")
+    else:
+        raise ValueError(f"不支持的工作流模式: {mode}")
+
+    if config.enable_midi:
+        steps.append("各轨专精转写 MIDI 乐谱")
+    return steps
 
 
 def _resolve_cli_entrypoint() -> List[str]:
@@ -260,6 +571,7 @@ def build_separator_command(
     overlap: int,
     use_autocast: bool,
     low_vram_mode: bool,
+    segment_size_override: int = 0,
     custom_output_names: Optional[Dict[str, str]] = None,
 ) -> List[str]:
     """构造传递给 audio-separator CLI 的标准化命令行参数列表。"""
@@ -280,8 +592,9 @@ def build_separator_command(
     if use_autocast:
         cmd.append("--use_autocast")
 
-    if low_vram_mode:
-        cmd.extend(["--mdxc_override_model_segment_size", "--mdxc_segment_size", "512"])
+    eff_seg = int(segment_size_override) if segment_size_override > 0 else (512 if low_vram_mode else 0)
+    if eff_seg > 0:
+        cmd.extend(["--mdxc_override_model_segment_size", "--mdxc_segment_size", str(eff_seg)])
 
     if custom_output_names:
         cmd.extend(["--custom_output_names", json.dumps(custom_output_names, ensure_ascii=False)])
@@ -290,7 +603,7 @@ def build_separator_command(
 
 
 class SeparationRunner:
-    """支持取消控制与多阶段编排的音频批量分离执行器。"""
+    """支持取消控制、分轨推理与各轨专精转 MIDI 的批量执行引擎。"""
 
     def __init__(self, base_dir: str | Path, models_dir: str | Path) -> None:
         self.base_dir = Path(base_dir)
@@ -328,6 +641,7 @@ class SeparationRunner:
         overlap: int,
         use_autocast: bool,
         low_vram_mode: bool,
+        segment_size_override: int,
         custom_output_names: Dict[str, str],
         log_cb: LogFn,
     ) -> Dict[str, Path]:
@@ -345,6 +659,7 @@ class SeparationRunner:
             overlap=overlap,
             use_autocast=use_autocast,
             low_vram_mode=low_vram_mode,
+            segment_size_override=segment_size_override,
             custom_output_names=custom_output_names,
         )
 
@@ -399,7 +714,6 @@ class SeparationRunner:
             if exact_path.is_file():
                 outputs[expected_stem_base] = exact_path
             else:
-                # 兼容极少数格式大小写差异或文件名追加后缀情况，并转义文件名中的方括号
                 matches = sorted(target_dir.glob(f"{glob.escape(expected_stem_base)}*.{ext}"))
                 if matches:
                     outputs[expected_stem_base] = matches[0]
@@ -505,6 +819,7 @@ class SeparationRunner:
             overlap=config.overlap,
             use_autocast=config.use_autocast,
             low_vram_mode=config.low_vram_mode,
+            segment_size_override=config.segment_size_override,
             custom_output_names=names,
             log_cb=log_cb,
         )
@@ -547,6 +862,7 @@ class SeparationRunner:
             overlap=config.overlap,
             use_autocast=config.use_autocast,
             low_vram_mode=config.low_vram_mode,
+            segment_size_override=config.segment_size_override,
             custom_output_names=names,
             log_cb=log_cb,
         )
@@ -580,6 +896,7 @@ class SeparationRunner:
             overlap=config.overlap,
             use_autocast=config.use_autocast,
             low_vram_mode=config.low_vram_mode,
+            segment_size_override=config.segment_size_override,
             custom_output_names=names,
             log_cb=log_cb,
         )
@@ -600,6 +917,74 @@ class SeparationRunner:
             generated.append(dst)
 
         return generated
+
+    def _run_midi_transcription_stage(
+        self,
+        *,
+        song_stem: str,
+        generated_stems: List[Path],
+        track_dir: Path,
+        config: SeparationConfig,
+        log_cb: LogFn,
+    ) -> List[Path]:
+        """根据分离出的音轨与用户选择的转写目标，调用各轨专精/通用模型导出 MIDI 乐谱。"""
+        self._check_cancelled()
+        targets = set(t.lower() for t in config.midi_targets)
+        midi_dir = track_dir / "midi"
+        midi_dir.mkdir(parents=True, exist_ok=True)
+
+        # 筛选需转写的音轨：若同时存在主唱干声与总人声，优先转主唱干声和和声，避免重复
+        role_candidates: List[Tuple[str, Path]] = []
+        roles_present = {classify_stem_role(p.name) for p in generated_stems}
+        has_split_vocals = ("lead_vocals" in roles_present) or ("backing_vocals" in roles_present)
+
+        for stem_path in generated_stems:
+            role = classify_stem_role(stem_path.name)
+            if role == "vocals" and has_split_vocals:
+                continue
+            # 检查是否匹配用户勾选的目标类别
+            match_key = "vocals" if role in ("vocals", "lead_vocals", "backing_vocals") else (
+                "other" if role == "full_mix" and "other" in targets and "piano" not in roles_present else role
+            )
+            if role == "full_mix" and config.mode_id == "vocal_inst" and "other" in targets:
+                match_key = "other"
+            if match_key in targets or role in targets:
+                role_candidates.append((role, stem_path))
+
+        if not role_candidates:
+            log_cb("    [MIDI] 当前分离模式未产生勾选目标对应音轨，跳过 MIDI 转写。")
+            return []
+
+        exported_midis: List[Tuple[str, Path]] = []
+        for role, stem_path in role_candidates:
+            self._check_cancelled()
+            out_mid = midi_dir / f"{stem_path.stem}.mid"
+            try:
+                written = transcribe_stem_to_midi(
+                    audio_path=stem_path,
+                    stem_role=role,
+                    out_midi_path=out_mid,
+                    models_dir=self.models_dir,
+                    base_dir=self.base_dir,
+                    precision=config.precision,
+                    muscriptor_variant=config.muscriptor_variant,
+                    game_language=config.game_language,
+                    log_cb=log_cb,
+                )
+                exported_midis.append((role, written))
+                log_cb(f"    [MIDI +] 已导出乐谱：{written.name}")
+            except FileNotFoundError as exc:
+                log_cb(f"    [MIDI 跳过] {stem_path.name}: {exc}")
+
+        out_files = [p for _, p in exported_midis]
+        if config.midi_merge_score and len(exported_midis) >= 2:
+            merged_path = midi_dir / f"{song_stem}_(Full_Score).mid"
+            merged = merge_midi_files(exported_midis, merged_path)
+            if merged is not None:
+                out_files.append(merged)
+                log_cb(f"    [MIDI +] 已合成多轨总谱：{merged.name}")
+
+        return out_files
 
     def run_batch(
         self,
@@ -636,11 +1021,12 @@ class SeparationRunner:
         results: List[TrackResult] = []
 
         mode_spec = WORKFLOW_MODES[config.mode_id]
+        seg_text = f"分段={config.segment_size_override}" if config.segment_size_override > 0 else ("分段=512" if config.low_vram_mode else "原生大窗")
         log_cb(f"开始执行工作流：{mode_spec.title} | 共 {total_tracks} 个音频文件")
         log_cb(
             f"输出格式：{config.output_format} | Overlap：{config.overlap} | "
-            f"混合精度：{'开' if config.use_autocast else '关'} | "
-            f"低显存分段：{'开' if config.low_vram_mode else '关'}"
+            f"精度：{config.precision} ({'混合精度开' if config.use_autocast else 'FP32'}) | {seg_text}"
+            + (" | 联动转 MIDI：开" if config.enable_midi else "")
         )
 
         for track_idx, input_path in enumerate(config.input_files, start=1):
@@ -705,6 +1091,7 @@ class SeparationRunner:
                         overlap=config.overlap,
                         use_autocast=config.use_autocast,
                         low_vram_mode=config.low_vram_mode,
+                        segment_size_override=config.segment_size_override,
                         custom_output_names=names,
                         log_cb=log_cb,
                     )
@@ -841,12 +1228,23 @@ class SeparationRunner:
                 else:
                     raise ValueError(f"未知的工作流模式: {config.mode_id}")
 
+                if config.enable_midi:
+                    emit_step(len(step_labels))
+                    midi_files = self._run_midi_transcription_stage(
+                        song_stem=song_stem,
+                        generated_stems=list(generated),
+                        track_dir=track_dir,
+                        config=config,
+                        log_cb=log_cb,
+                    )
+                    generated.extend(midi_files)
+
             finally:
                 if stage_dir.exists():
                     shutil.rmtree(stage_dir, ignore_errors=True)
 
             elapsed = time.monotonic() - t0
-            log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个音轨，用时 {elapsed:.1f}s")
+            log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
             track_res = TrackResult(
                 input_file=input_path,
                 track_output_dir=track_dir,
@@ -866,8 +1264,245 @@ class SeparationRunner:
                     step_index=total_steps,
                     total_steps=total_steps,
                     track_name=config.input_files[-1].name,
-                    stage_title="全部音频分离完成",
+                    stage_title="全部作业执行完成",
                 )
             )
 
+        return results
+
+    def run_direct_midi_batch(
+        self,
+        config: DirectMidiConfig,
+        log_cb: LogFn,
+        progress_cb: Optional[ProgressFn] = None,
+        track_done_cb: Optional[TrackDoneFn] = None,
+    ) -> List[TrackResult]:
+        """一键转 MIDI 引擎：
+        - target_profile=='auto' 且未跳过分轨（默认推荐）：先用 Leap Xe + SW-Fixed 做高纯六轨分离，
+          再将各轨分别路由至对应领域唯一最佳 SOTA（人声→GAME、钢琴→Transkun V2、鼓组→ADTOF、吉他/贝斯/其他→MuScriptor），
+          最后合成多轨对齐总谱 Full_Score_SOTA.mid；
+        - 单乐器模式或勾选跳过分轨：直接调用对应 SOTA / 兜底模型转写。
+        """
+        self._cancel_event.clear()
+        if not config.input_files:
+            raise ValueError("未提供任何待转写的音频文件。")
+
+        missing = get_missing_models_for_direct_midi(
+            config.target_profile,
+            self.models_dir,
+            skip_separation=config.skip_separation,
+            muscriptor_variant=config.muscriptor_variant,
+        )
+        if missing:
+            missing_names = "、".join(m.filename for m in missing)
+            raise RuntimeError(
+                f"当前转 MIDI 模式所需模型尚未就绪，请先下载或导入：{missing_names}"
+            )
+
+        configure_ffmpeg_env(self.base_dir)
+        config.output_dir.mkdir(parents=True, exist_ok=True)
+        total = len(config.input_files)
+        results: List[TrackResult] = []
+        auto_sota_mode = (config.target_profile == "auto") and (not config.skip_separation)
+
+        if auto_sota_mode:
+            auto_register_models(self.models_dir)
+            log_cb(
+                f"开始执行「全曲一键 SOTA 转 MIDI」（高纯六轨分离 → 各轨最佳专精路由）| "
+                f"精度：{config.precision} | 共 {total} 个音频文件"
+            )
+            log_cb(
+                "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · 吉他/贝斯/其他→MuScriptor"
+            )
+        else:
+            mode_note = "全曲跳过分轨·MuScriptor 兜底直出" if config.target_profile == "auto" else f"单轨专精直转({config.target_profile})"
+            log_cb(
+                f"开始执行转 MIDI 扒谱 | 模式：{mode_note} | "
+                f"精度：{config.precision} | 共 {total} 个音频文件"
+            )
+
+        for idx, input_path in enumerate(config.input_files, start=1):
+            self._check_cancelled()
+            t0 = time.monotonic()
+            song_stem = input_path.stem
+            track_dir = config.output_dir / song_stem
+            track_dir.mkdir(parents=True, exist_ok=True)
+            generated: List[Path] = []
+
+            log_cb("")
+            log_cb(f"=== [{idx}/{total}] 转写音频：{input_path.name} ===")
+
+            if auto_sota_mode:
+                total_steps = 3
+                stems_dir = (track_dir / "stems") if config.keep_separated_stems else (track_dir / "_tmp_sep")
+                stems_dir.mkdir(parents=True, exist_ok=True)
+                low_vram_flag = config.segment_size_override == 512
+
+                def _emit_auto_step(step_no: int, title: str) -> None:
+                    if progress_cb:
+                        done_u = (idx - 1) * total_steps + (step_no - 1)
+                        pct = int((done_u / max(total * total_steps, 1)) * 100)
+                        progress_cb(
+                            BatchProgress(
+                                overall_percent=min(pct, 99),
+                                track_index=idx,
+                                total_tracks=total,
+                                step_index=step_no,
+                                total_steps=total_steps,
+                                track_name=input_path.name,
+                                stage_title=title,
+                            )
+                        )
+
+                try:
+                    # 第 1 步：Leap Xe 提取纯净人声（并可选保留总伴奏）
+                    _emit_auto_step(1, "第 1 步：Leap Xe 提取高纯度人声")
+                    leap_out = self._run_model_step(
+                        model_id="leap_xe",
+                        input_file=input_path,
+                        target_dir=stems_dir,
+                        output_format="WAV",
+                        overlap=config.overlap,
+                        use_autocast=config.use_autocast,
+                        low_vram_mode=low_vram_flag,
+                        segment_size_override=config.segment_size_override,
+                        custom_output_names={
+                            "vocals": f"{song_stem}_(Vocals)",
+                            "other": f"{song_stem}_(Instrumental)",
+                        },
+                        log_cb=log_cb,
+                    )
+
+                    # 第 2 步：SW-Fixed 提取 5 轨纯乐器
+                    _emit_auto_step(2, "第 2 步：SW-Fixed 拆分钢琴/鼓/吉他/贝斯/其他")
+                    sw_out = self._run_model_step(
+                        model_id="sw_fixed",
+                        input_file=input_path,
+                        target_dir=stems_dir,
+                        output_format="WAV",
+                        overlap=config.overlap,
+                        use_autocast=config.use_autocast,
+                        low_vram_mode=low_vram_flag,
+                        segment_size_override=config.segment_size_override,
+                        custom_output_names={
+                            "vocals": f"{song_stem}_(Vocals_SW_Debug)",
+                            "bass": f"{song_stem}_(Bass)",
+                            "drums": f"{song_stem}_(Drums)",
+                            "guitar": f"{song_stem}_(Guitar)",
+                            "piano": f"{song_stem}_(Piano)",
+                            "other": f"{song_stem}_(Other)",
+                        },
+                        log_cb=log_cb,
+                    )
+
+                    # 第 3 步：按轨道路由各自唯一最佳 SOTA 转 MIDI
+                    _emit_auto_step(3, "第 3 步：各轨分别路由至专属 SOTA 模型转写 MIDI")
+                    stem_route_list: List[Tuple[str, Optional[Path], str]] = [
+                        ("vocals", leap_out.get(f"{song_stem}_(Vocals)"), "Vocals_GAME"),
+                        ("piano", sw_out.get(f"{song_stem}_(Piano)"), "Piano_Transkun"),
+                        ("drums", sw_out.get(f"{song_stem}_(Drums)"), "Drums_ADTOF"),
+                        ("guitar", sw_out.get(f"{song_stem}_(Guitar)"), "Guitar_MuScriptor"),
+                        ("bass", sw_out.get(f"{song_stem}_(Bass)"), "Bass_MuScriptor"),
+                        ("other", sw_out.get(f"{song_stem}_(Other)"), "Other_MuScriptor"),
+                    ]
+
+                    debug_sw = sw_out.get(f"{song_stem}_(Vocals_SW_Debug)")
+                    if debug_sw is not None and debug_sw.is_file():
+                        debug_sw.unlink(missing_ok=True)
+
+                    if config.keep_separated_stems:
+                        for _, sp, _ in stem_route_list:
+                            if sp is not None and sp.is_file():
+                                generated.append(sp)
+                        inst_p = leap_out.get(f"{song_stem}_(Instrumental)")
+                        if inst_p is not None and inst_p.is_file():
+                            generated.append(inst_p)
+
+                    exported_midis: List[Tuple[str, Path]] = []
+                    for role, stem_wav, tag_name in stem_route_list:
+                        self._check_cancelled()
+                        if stem_wav is None or not stem_wav.is_file():
+                            continue
+                        out_mid = track_dir / f"{song_stem}_({tag_name}).mid"
+                        try:
+                            written = transcribe_stem_to_midi(
+                                audio_path=stem_wav,
+                                stem_role=role,
+                                out_midi_path=out_mid,
+                                models_dir=self.models_dir,
+                                base_dir=self.base_dir,
+                                precision=config.precision,
+                                muscriptor_variant=config.muscriptor_variant,
+                                game_language=config.game_language,
+                                log_cb=log_cb,
+                            )
+                            exported_midis.append((role, written))
+                            generated.append(written)
+                            log_cb(f"    [MIDI +] {role} -> {written.name}")
+                        except MidiCancelledError as exc:
+                            raise SeparationCancelledError(str(exc)) from exc
+
+                    if len(exported_midis) >= 2:
+                        merged_path = track_dir / f"{song_stem}_(Full_Score_SOTA).mid"
+                        merged = merge_midi_files(exported_midis, merged_path)
+                        if merged is not None:
+                            generated.append(merged)
+                            log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")
+                finally:
+                    if not config.keep_separated_stems and stems_dir.exists():
+                        shutil.rmtree(stems_dir, ignore_errors=True)
+            else:
+                out_mid = track_dir / f"{song_stem}_({config.target_profile}).mid"
+                if progress_cb:
+                    progress_cb(
+                        BatchProgress(
+                            overall_percent=int(((idx - 1) / max(total, 1)) * 100),
+                            track_index=idx,
+                            total_tracks=total,
+                            step_index=1,
+                            total_steps=1,
+                            track_name=input_path.name,
+                            stage_title=f"转写 {config.target_profile} MIDI",
+                        )
+                    )
+                try:
+                    written = transcribe_stem_to_midi(
+                        audio_path=input_path,
+                        stem_role=config.target_profile,
+                        out_midi_path=out_mid,
+                        models_dir=self.models_dir,
+                        base_dir=self.base_dir,
+                        precision=config.precision,
+                        muscriptor_variant=config.muscriptor_variant,
+                        game_language=config.game_language,
+                        log_cb=log_cb,
+                    )
+                    generated.append(written)
+                except MidiCancelledError as exc:
+                    raise SeparationCancelledError(str(exc)) from exc
+
+            elapsed = time.monotonic() - t0
+            log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
+            res = TrackResult(
+                input_file=input_path,
+                track_output_dir=track_dir,
+                generated_files=tuple(generated),
+                elapsed_seconds=elapsed,
+            )
+            results.append(res)
+            if track_done_cb:
+                track_done_cb(res)
+
+        if progress_cb:
+            progress_cb(
+                BatchProgress(
+                    overall_percent=100,
+                    track_index=total,
+                    total_tracks=total,
+                    step_index=1,
+                    total_steps=1,
+                    track_name=config.input_files[-1].name,
+                    stage_title="全部 MIDI 乐谱转写完成",
+                )
+            )
         return results

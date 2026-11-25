@@ -1,4 +1,4 @@
-"""模型与下载馆页面：古典乐谱馆样式、123 网盘虚线信封直拖与双线断点续传。"""
+"""模型与下载馆页面：音频分离/转 MIDI 分栏、同模型多尺寸卡内切换与网盘断点导入。"""
 
 from __future__ import annotations
 
@@ -36,13 +36,18 @@ from core.downloader import (
     ROUTE_CN_MIRROR,
     ROUTE_GLOBAL,
     download_model,
+    get_part_file_path,
     import_local_model_file,
 )
 from core.model_catalog import (
-    MODEL_ORDER,
+    MIDI_CARD_GROUPS,
     MODEL_SPECS,
     NETDISK_URL,
+    SEPARATION_CARD_GROUPS,
+    SEPARATION_MODEL_ORDER,
+    ModelCardGroup,
     ModelSpec,
+    ModelStatus,
     get_all_model_statuses,
 )
 from ui.theme import PALETTE, resolve_serif_font
@@ -55,8 +60,12 @@ from ui.widgets import (
     _accept_url_drag_event,
     _extract_dropped_local_paths,
     _lerp_color,
+    build_folio_header,
     repolish,
 )
+
+
+RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("adtof_drums", "game_small", "muscriptor_small", "beat_this")
 
 
 def _format_eta(seconds: Optional[float]) -> str:
@@ -194,17 +203,23 @@ class NetdiskDropBanner(QFrame):
 
 
 class ModelCardWidget(QFrame):
-    """单个开源音频分离模型卡片：仿 Web `.model-card` 左侧 4px 深墨竖条、纸面底板与平滑悬停过渡。"""
+    """单个开源模型族卡片：支持多尺寸规格卡内切换、轨道最佳定位标明与断点下载。"""
 
     download_clicked = Signal(str)
     cancel_clicked = Signal(str)
     import_clicked = Signal(str)
 
-    def __init__(self, spec: ModelSpec, parent: Optional[QWidget] = None) -> None:
+    def __init__(self, group: ModelCardGroup, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
-        self.spec = spec
+        self.group = group
+        self._active_model_id: str = group.default_variant_id or group.variant_ids[0]
+        self.spec: ModelSpec = MODEL_SPECS[self._active_model_id]
         self._is_downloading = False
         self._hover_t = 0.0
+        self._last_statuses: Dict[str, ModelStatus] = {}
+        self._last_part_bytes: Dict[str, int] = {}
+        self._last_downloading_id: Optional[str] = None
+        self._last_any_downloading: bool = False
 
         self._hover_anim = QVariantAnimation(self)
         self._hover_anim.setDuration(180)
@@ -212,64 +227,97 @@ class ModelCardWidget(QFrame):
         self._hover_anim.valueChanged.connect(self._on_hover_step)
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(18, 12, 16, 12)
-        self._layout.setSpacing(6)
+        self._layout.setContentsMargins(16, 10, 14, 10)
+        self._layout.setSpacing(5)
 
-        # 第一行：标题 + 开源最强铭牌 + 就绪状态印章
+        # 第一行：模型家族标题 + 音轨最佳 SOTA 铭牌 + 轻量协议标签（悬停看详尽边界说明）+ 就绪章
         top = QHBoxLayout()
         top.setSpacing(8)
 
-        title = QLabel(spec.display_name)
-        title.setFont(resolve_serif_font(10.8, title=True, bold=True))
-        title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
-        top.addWidget(title)
+        self.title_label = QLabel(group.title)
+        self.title_label.setFont(resolve_serif_font(10.5, title=True, bold=True))
+        self.title_label.setStyleSheet(f"color: {PALETTE['ink_deep']};")
+        self.title_label.setWordWrap(True)
+        top.addWidget(self.title_label)
 
-        metric = QLabel(spec.metrics_badge)
-        metric.setObjectName("BadgeInfo")
-        metric.setFont(resolve_serif_font(8.8, bold=True))
-        top.addWidget(metric)
+        badges_wrap = QWidget()
+        badges_flow = FlowLayout(badges_wrap, margin=0, h_spacing=6, v_spacing=4)
 
-        top.addStretch()
+        self.metric_pill = QLabel("")
+        self.metric_pill.setObjectName("BadgeInfo")
+        self.metric_pill.setFont(resolve_serif_font(8.5, bold=True))
+        badges_flow.addWidget(self.metric_pill)
+
+        self.license_pill = QLabel("")
+        badges_flow.addWidget(self.license_pill)
+
+        self.installed_variants_pill = QLabel("")
+        self.installed_variants_pill.setObjectName("BadgeReady")
+        self.installed_variants_pill.setFont(resolve_serif_font(8.3))
+        self.installed_variants_pill.setVisible(False)
+        badges_flow.addWidget(self.installed_variants_pill)
+
+        top.addWidget(badges_wrap, stretch=1)
 
         self.status_pill = QLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
-        self.status_pill.setFont(resolve_serif_font(8.8))
+        self.status_pill.setFont(resolve_serif_font(8.7))
         top.addWidget(self.status_pill)
         self._layout.addLayout(top)
 
-        # 第二行：权重文件与上游来源描述
-        meta = QLabel(
-            f"权重文件：{spec.filename} ({spec.size_mb_text})  ·  "
-            f"配置：{spec.yaml_filename}  ·  来源：{spec.upstream_repo}"
-        )
-        meta.setObjectName("MutedHint")
-        meta.setFont(resolve_serif_font(9.2))
-        meta.setWordWrap(True)
-        self._layout.addWidget(meta)
+        # 可选多尺寸切换尺（同一模型的 Small / Medium / Large 合并为单卡片内切换）
+        self.variant_selector: Optional[SlidingSegmentedControl] = None
+        if len(group.variant_ids) > 1:
+            var_row = QHBoxLayout()
+            var_row.setSpacing(8)
+            var_lbl = QLabel("规格尺寸：")
+            var_lbl.setObjectName("ParamLabel")
+            var_lbl.setFont(resolve_serif_font(9.0, title=True, bold=True))
+            var_row.addWidget(var_lbl)
 
-        role = QLabel(spec.role_summary)
-        role.setFont(resolve_serif_font(9.4))
-        role.setStyleSheet(f"color: {PALETTE['ink_body']};")
-        role.setWordWrap(True)
-        self._layout.addWidget(role)
+            items = list(group.variant_labels) if group.variant_labels else [
+                (vid, MODEL_SPECS[vid].short_name) for vid in group.variant_ids
+            ]
+            self.variant_selector = SlidingSegmentedControl(
+                items,
+                initial_value=self._active_model_id,
+                compact=True,
+            )
+            self.variant_selector.selection_changed.connect(self._on_variant_changed)
+            var_row.addWidget(self.variant_selector, stretch=1)
+            self._layout.addLayout(var_row)
 
-        # 第三行：下载进度区
+        # 第二行：权重文件、体积、定位与来源
+        self.meta_label = QLabel("")
+        self.meta_label.setObjectName("MutedHint")
+        self.meta_label.setFont(resolve_serif_font(8.9))
+        self.meta_label.setWordWrap(True)
+        self._layout.addWidget(self.meta_label)
+
+        # 第三行：核心职责与使用定位
+        self.role_label = QLabel("")
+        self.role_label.setFont(resolve_serif_font(9.1))
+        self.role_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
+        self.role_label.setWordWrap(True)
+        self._layout.addWidget(self.role_label)
+
+        # 第四行：下载进度区
         self.progress_wrap = QWidget()
         p_layout = QVBoxLayout(self.progress_wrap)
-        p_layout.setContentsMargins(0, 4, 0, 2)
-        p_layout.setSpacing(4)
+        p_layout.setContentsMargins(0, 2, 0, 2)
+        p_layout.setSpacing(3)
 
         self.progress_bar = SmoothProgressBar()
         self.progress_text = QLabel("")
         self.progress_text.setObjectName("MutedHint")
-        self.progress_text.setFont(resolve_serif_font(9.0))
+        self.progress_text.setFont(resolve_serif_font(8.8))
 
         p_layout.addWidget(self.progress_bar)
         p_layout.addWidget(self.progress_text)
         self.progress_wrap.setVisible(False)
         self._layout.addWidget(self.progress_wrap)
 
-        # 第四行：操作按钮
+        # 第五行：操作按钮
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         btn_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -280,16 +328,76 @@ class ModelCardWidget(QFrame):
 
         self.import_btn = QPushButton("从本地 / 网盘导入")
         self.import_btn.setObjectName("SecondaryButton")
-        self.import_btn.clicked.connect(lambda: self.import_clicked.emit(self.spec.model_id))
+        self.import_btn.clicked.connect(lambda: self.import_clicked.emit(self._active_model_id))
         btn_row.addWidget(self.import_btn)
 
         btn_row.addStretch()
         self._layout.addLayout(btn_row)
 
+        self._sync_spec_texts()
+
+    def active_model_id(self) -> str:
+        """返回卡片当前选中的规格模型 ID。"""
+        return self._active_model_id
+
+    def select_variant(self, model_id: str) -> None:
+        """以编程方式切换卡片当前激活的尺寸变体。"""
+        if model_id not in self.group.variant_ids:
+            return
+        self._active_model_id = model_id
+        self.spec = MODEL_SPECS[model_id]
+        if self.variant_selector is not None:
+            self.variant_selector.set_current_value(model_id, emit=False, animate=False)
+        self._sync_spec_texts()
+        if self._last_statuses:
+            self.refresh_from_statuses(
+                statuses=self._last_statuses,
+                part_bytes_map=self._last_part_bytes,
+                active_model_id=self._last_downloading_id,
+                any_downloading=self._last_any_downloading,
+            )
+
+    def _on_variant_changed(self, variant_id: object) -> None:
+        self._active_model_id = str(variant_id)
+        self.spec = MODEL_SPECS[self._active_model_id]
+        self._sync_spec_texts()
+        if self._last_statuses:
+            self.refresh_from_statuses(
+                statuses=self._last_statuses,
+                part_bytes_map=self._last_part_bytes,
+                active_model_id=self._last_downloading_id,
+                any_downloading=self._last_any_downloading,
+            )
+
+    def _sync_spec_texts(self) -> None:
+        spec = self.spec
+        self.metric_pill.setText(spec.metrics_badge)
+
+        if spec.is_non_commercial:
+            self.license_pill.setText(f"{spec.license_id} · 禁售权重")
+            self.license_pill.setObjectName("BadgeNonCommercial")
+        else:
+            self.license_pill.setText(f"协议：{spec.license_id}")
+            self.license_pill.setObjectName("BadgeMuted")
+        self.license_pill.setFont(resolve_serif_font(8.4, bold=spec.is_non_commercial))
+        self.license_pill.setToolTip(spec.license_notice or f"开源协议：{spec.license_id}")
+        repolish(self.license_pill)
+
+        cfg_note = f"配置：{spec.yaml_filename}  ·  " if spec.requires_yaml else ""
+        self.meta_label.setText(
+            f"权重：{spec.filename} ({spec.size_mb_text})  ·  {cfg_note}"
+            f"定位：{spec.track_role or spec.metrics_badge}  ·  来源：{spec.upstream_repo}"
+        )
+
+        desc_text = spec.role_summary
+        if spec.usage_hint:
+            desc_text = f"{spec.role_summary} {spec.usage_hint}"
+        self.role_label.setText(desc_text)
+
     def _on_hover_step(self, val: float) -> None:
         self._hover_t = float(val)
         shift = round(2.0 * self._hover_t)
-        self._layout.setContentsMargins(18 + shift, 12, 16, 12)
+        self._layout.setContentsMargins(16 + shift, 10, 14, 10)
         self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -316,17 +424,61 @@ class ModelCardWidget(QFrame):
         painter.setBrush(QColor(PALETTE["paper_folio"]))
         painter.drawRoundedRect(rect, 2.0, 2.0)
 
-        # 左侧 4px 深墨装订竖条（悬停平滑转浓墨 #171512）
-        left_col = _lerp_color(QColor(PALETTE["barline_heavy"]), QColor(PALETTE["ink_deep"]), self._hover_t)
+        base_bar = QColor(PALETTE["brass_note"]) if self.spec.is_non_commercial else QColor(PALETTE["barline_heavy"])
+        left_col = _lerp_color(base_bar, QColor(PALETTE["ink_deep"]), self._hover_t)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(left_col)
         painter.drawRect(QRectF(0.5, 0.5, 4.0, max(0.0, self.height() - 1.0)))
 
     def _on_action_clicked(self) -> None:
         if self._is_downloading:
-            self.cancel_clicked.emit(self.spec.model_id)
+            self.cancel_clicked.emit(self._active_model_id)
         else:
-            self.download_clicked.emit(self.spec.model_id)
+            self.download_clicked.emit(self._active_model_id)
+
+    def refresh_from_statuses(
+        self,
+        *,
+        statuses: Dict[str, ModelStatus],
+        part_bytes_map: Dict[str, int],
+        active_model_id: Optional[str],
+        any_downloading: bool,
+    ) -> None:
+        """根据当前选中变体刷新状态印章、多尺寸已装摘要与下载按钮。"""
+        self._last_statuses = statuses
+        self._last_part_bytes = part_bytes_map
+        self._last_downloading_id = active_model_id
+        self._last_any_downloading = any_downloading
+
+        # 若下载中的正好是同族其它尺寸，自动跟随展示该尺寸进度
+        if active_model_id in self.group.variant_ids and active_model_id != self._active_model_id:
+            self._active_model_id = active_model_id
+            self.spec = MODEL_SPECS[active_model_id]
+            if self.variant_selector is not None:
+                self.variant_selector.set_current_value(active_model_id, emit=False, animate=False)
+            self._sync_spec_texts()
+
+        if len(self.group.variant_ids) > 1:
+            ready_names = [
+                MODEL_SPECS[vid].short_name.split()[-1]
+                for vid in self.group.variant_ids
+                if statuses[vid].is_ready
+            ]
+            if ready_names:
+                self.installed_variants_pill.setText(f"本机已含：{'/'.join(ready_names)}")
+                self.installed_variants_pill.setVisible(True)
+            else:
+                self.installed_variants_pill.setVisible(False)
+
+        st = statuses[self._active_model_id]
+        part_bytes = part_bytes_map.get(self._active_model_id, 0)
+        self.refresh_status(
+            is_ready=st.is_ready,
+            reason=st.reason,
+            part_bytes=part_bytes,
+            active_model_id=active_model_id,
+            any_downloading=any_downloading,
+        )
 
     def refresh_status(
         self,
@@ -338,7 +490,8 @@ class ModelCardWidget(QFrame):
         any_downloading: bool,
     ) -> None:
         """同步本地权重状态、断点缓存提示与下载按钮可用性。"""
-        self._is_downloading = active_model_id == self.spec.model_id
+        self._is_downloading = active_model_id == self._active_model_id
+        is_builtin = self.spec.model_format == "builtin_pt"
 
         if self._is_downloading:
             self.status_pill.setText("下载中")
@@ -348,34 +501,44 @@ class ModelCardWidget(QFrame):
             self.action_btn.set_running_visual(True, "暂停 / 取消下载")
             self.import_btn.setEnabled(False)
         elif is_ready:
-            self.status_pill.setText("✓ 已就绪")
+            self.status_pill.setText("✓ 内置就绪" if is_builtin else "✓ 已就绪")
             self.status_pill.setObjectName("BadgeReady")
             self.progress_wrap.setVisible(False)
             self.progress_bar.setAnimatedPercent(100, immediate=True)
             self.action_btn.set_running_visual(False)
-            self.action_btn.setText("✓ 已就绪")
+            self.action_btn.setText("✓ 随包内置就绪" if is_builtin else "✓ 已就绪")
             self.action_btn.setEnabled(False)
             self.import_btn.setEnabled(not any_downloading)
         else:
             self.progress_wrap.setVisible(False)
             self.action_btn.set_running_visual(False)
-            if part_bytes > 0:
+            if is_builtin:
+                self.status_pill.setText("未检测到内置权重")
+                self.status_pill.setObjectName("BadgeMissing")
+                self.action_btn.setText("需安装 transkun 包")
+                self.action_btn.setEnabled(False)
+            elif part_bytes > 0:
                 mb = part_bytes / (1024 * 1024)
                 self.status_pill.setText(f"已缓存 {mb:.1f} MB")
                 self.status_pill.setObjectName("BadgeInfo")
                 self.action_btn.setText(f"继续断点下载 ({self.spec.size_mb_text})")
+                self.action_btn.setEnabled(not any_downloading)
             else:
                 self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未获取")
                 self.status_pill.setObjectName("BadgeMissing")
                 self.action_btn.setText(f"下载模型 ({self.spec.size_mb_text})")
+                self.action_btn.setEnabled(not any_downloading)
 
-            self.action_btn.setEnabled(not any_downloading)
             self.import_btn.setEnabled(not any_downloading)
 
         repolish(self.status_pill)
 
     def apply_progress(self, prog: DownloadProgress) -> None:
         """更新卡片内实时下载进度与速率提示。"""
+        if prog.model_id not in self.group.variant_ids:
+            return
+        if prog.model_id != self._active_model_id:
+            self.select_variant(prog.model_id)
         self.progress_wrap.setVisible(True)
         total = max(prog.total_bytes, 1)
         pct = min((prog.downloaded_bytes / total) * 100.0, 100.0)
@@ -391,7 +554,7 @@ class ModelCardWidget(QFrame):
 
 
 class ModelManagerPage(QWidget):
-    """模型与下载馆主页面（古典乐谱纸版）。"""
+    """模型与下载馆主页面（古典乐谱纸版 · 精简顶部区 + 变体合并藏书卡）。"""
 
     models_changed = Signal()
     mode_unlocked_requested = Signal(str)
@@ -402,12 +565,14 @@ class ModelManagerPage(QWidget):
         super().__init__(parent)
         self.models_dir = models_dir
         self._route_mode = ROUTE_AUTO
+        self._category_filter = "all"
         self._active_model_id: Optional[str] = None
         self._is_busy = False
         self._pending_unlock_mode: Optional[str] = None
         self._thread: Optional[QThread] = None
         self._worker: Optional[_DownloadWorker] = None
         self._cancel_event = threading.Event()
+        self._group_cards: Dict[str, ModelCardWidget] = {}
         self._cards: Dict[str, ModelCardWidget] = {}
 
         self._build_ui()
@@ -415,27 +580,27 @@ class ModelManagerPage(QWidget):
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(20, 14, 20, 14)
-        outer.setSpacing(12)
+        outer.setContentsMargins(18, 10, 18, 10)
+        outer.setSpacing(8)
 
-        # 顶部下载线路栏
+        # 紧凑顶部下载控制与分类条
         route_card = QFrame()
         route_card.setObjectName("SectionCard")
         rc_outer = QVBoxLayout(route_card)
-        rc_outer.setContentsMargins(14, 10, 14, 10)
-        rc_outer.setSpacing(8)
+        rc_outer.setContentsMargins(12, 7, 12, 7)
+        rc_outer.setSpacing(6)
 
         rc_flow_wrap = QWidget()
-        rc_flow = FlowLayout(rc_flow_wrap, margin=0, h_spacing=10, v_spacing=8)
+        rc_flow = FlowLayout(rc_flow_wrap, margin=0, h_spacing=8, v_spacing=5)
 
-        route_title = QLabel("下载线路：")
+        route_title = QLabel("线路：")
         route_title.setObjectName("ParamLabel")
-        route_title.setFont(resolve_serif_font(10.5, title=True, bold=True))
+        route_title.setFont(resolve_serif_font(9.6, title=True, bold=True))
         rc_flow.addWidget(route_title)
 
         self.route_selector = SlidingSegmentedControl(
             [
-                (ROUTE_AUTO, "智能双线（自动）"),
+                (ROUTE_AUTO, "智能双线"),
                 (ROUTE_CN_MIRROR, "国内镜像"),
                 (ROUTE_GLOBAL, "海外官方"),
             ],
@@ -445,9 +610,26 @@ class ModelManagerPage(QWidget):
         self.route_selector.selection_changed.connect(self._set_route_mode)
         rc_flow.addWidget(self.route_selector)
 
-        self.btn_download_missing = EngravedInkButton("一键下载缺失模型", hero=False)
+        self.category_selector = SlidingSegmentedControl(
+            [
+                ("all", "全部模型"),
+                ("separation", "Ⅰ. 音频分离"),
+                ("midi", "Ⅱ. 转 MIDI 乐谱"),
+            ],
+            initial_value="all",
+            compact=True,
+        )
+        self.category_selector.selection_changed.connect(self._set_category_filter)
+        rc_flow.addWidget(self.category_selector)
+
+        self.btn_download_missing = EngravedInkButton("一键下载缺失分离模型", hero=False)
         self.btn_download_missing.clicked.connect(self.download_all_missing)
         rc_flow.addWidget(self.btn_download_missing)
+
+        self.btn_download_midi_pack = QPushButton("补齐推荐转 MIDI 套件")
+        self.btn_download_midi_pack.setObjectName("SecondaryButton")
+        self.btn_download_midi_pack.clicked.connect(self.download_recommended_midi_pack)
+        rc_flow.addWidget(self.btn_download_midi_pack)
 
         btn_open_dir = QPushButton("打开 models 目录")
         btn_open_dir.setObjectName("SecondaryButton")
@@ -457,28 +639,20 @@ class ModelManagerPage(QWidget):
         rc_outer.addWidget(rc_flow_wrap)
         outer.addWidget(route_card)
 
-        # 123 网盘分流与本地权重直拖导入信封区
+        # 紧凑型 123 网盘分流与本地权重直拖导入条（版权与免责详细说明已收归 README.md）
         netdisk_card = NetdiskDropBanner()
         netdisk_card.files_dropped.connect(self._import_dropped_files)
         nd_layout = QHBoxLayout(netdisk_card)
-        nd_layout.setContentsMargins(16, 12, 16, 12)
-        nd_layout.setSpacing(12)
+        nd_layout.setContentsMargins(14, 7, 14, 7)
+        nd_layout.setSpacing(10)
 
-        nd_text_col = QVBoxLayout()
-        nd_text_col.setSpacing(3)
-        nd_title = QLabel("✉ 国内备用 · 123 网盘分流与本地权重直拖导入")
-        nd_title.setFont(resolve_serif_font(10.2, title=True, bold=True))
-        nd_title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
-        nd_desc = QLabel(
-            f"网盘地址：{NETDISK_URL}  ·  "
-            "从网盘下载 .ckpt 后直接拖至此虚线信封区，自动校验归位。"
+        nd_text = QLabel(
+            f"✉ <b>123 网盘导入：</b>{NETDISK_URL} · 直接拖入 .ckpt / .onnx / .safetensors / GAME .zip 自动校验归位"
         )
-        nd_desc.setObjectName("MutedHint")
-        nd_desc.setFont(resolve_serif_font(9.2))
-        nd_desc.setWordWrap(True)
-        nd_text_col.addWidget(nd_title)
-        nd_text_col.addWidget(nd_desc)
-        nd_layout.addLayout(nd_text_col, stretch=1)
+        nd_text.setObjectName("MutedHint")
+        nd_text.setFont(resolve_serif_font(8.9))
+        nd_text.setWordWrap(True)
+        nd_layout.addWidget(nd_text, stretch=1)
 
         btn_copy_nd = QPushButton("复制链接")
         btn_copy_nd.setObjectName("SecondaryButton")
@@ -490,38 +664,71 @@ class ModelManagerPage(QWidget):
         btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
         nd_layout.addWidget(btn_open_nd)
 
-        btn_pick_ckpt = QPushButton("导入 .ckpt")
+        btn_pick_ckpt = QPushButton("选择文件导入")
         btn_pick_ckpt.setObjectName("SecondaryButton")
         btn_pick_ckpt.clicked.connect(lambda: self._browse_and_import(target_model_id=None))
         nd_layout.addWidget(btn_pick_ckpt)
 
         outer.addWidget(netdisk_card)
 
-        # 3 张模型藏书卡滚动区
-        scroll = VerticalScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        scroll.viewport().setAutoFillBackground(False)
+        # 分栏藏书卡滚动区（分离 3 张 + 转 MIDI 5 张，多尺寸卡内切换）
+        self.cards_scroll = VerticalScrollArea()
+        self.cards_scroll.setWidgetResizable(True)
+        self.cards_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.cards_scroll.viewport().setAutoFillBackground(False)
         scroll_inner = QWidget()
         scroll_inner.setObjectName("ScrollContent")
         cards_layout = QVBoxLayout(scroll_inner)
         cards_layout.setContentsMargins(0, 0, 8, 4)
         cards_layout.setSpacing(10)
 
-        for mid in MODEL_ORDER:
-            card = ModelCardWidget(MODEL_SPECS[mid])
+        def _register_group_card(group: ModelCardGroup, parent_layout: QVBoxLayout) -> None:
+            card = ModelCardWidget(group)
             card.download_clicked.connect(self._on_download_single)
             card.cancel_clicked.connect(lambda _mid: self.cancel_download())
             card.import_clicked.connect(lambda m_id: self._browse_and_import(target_model_id=m_id))
-            self._cards[mid] = card
-            cards_layout.addWidget(card)
+            self._group_cards[group.group_id] = card
+            for vid in group.variant_ids:
+                self._cards[vid] = card
+            parent_layout.addWidget(card)
+
+        # ---- 分栏一：音频分离模型 ----
+        self.sep_section = QWidget()
+        sep_col = QVBoxLayout(self.sep_section)
+        sep_col.setContentsMargins(0, 0, 0, 0)
+        sep_col.setSpacing(7)
+        sep_col.addLayout(build_folio_header("Ⅰ. 音频分离模型（RoFormer SOTA）", "人声伴奏 · 6 轨全乐器 · 主唱和声"))
+        for grp in SEPARATION_CARD_GROUPS:
+            _register_group_card(grp, sep_col)
+        cards_layout.addWidget(self.sep_section)
+
+        # ---- 分栏二：转 MIDI 乐谱模型 ----
+        self.midi_section = QWidget()
+        midi_col = QVBoxLayout(self.midi_section)
+        midi_col.setContentsMargins(0, 0, 0, 0)
+        midi_col.setSpacing(7)
+        midi_col.addLayout(
+            build_folio_header(
+                "Ⅱ. 转 MIDI 乐谱模型（3 专精 + 1 通用 SOTA）",
+                "钢琴/鼓/人声专精 · 吉他贝斯多轨 · 协议见 README",
+            )
+        )
+        for grp in MIDI_CARD_GROUPS:
+            _register_group_card(grp, midi_col)
+        cards_layout.addWidget(self.midi_section)
 
         cards_layout.addStretch()
-        scroll.setWidget(scroll_inner)
-        outer.addWidget(scroll, stretch=1)
+        self.cards_scroll.setWidget(scroll_inner)
+        outer.addWidget(self.cards_scroll, stretch=1)
 
     def _set_route_mode(self, route_mode: object) -> None:
         self._route_mode = str(route_mode)
+
+    def _set_category_filter(self, category: object) -> None:
+        self._category_filter = str(category)
+        self.sep_section.setVisible(self._category_filter in ("all", "separation"))
+        self.midi_section.setVisible(self._category_filter in ("all", "midi"))
+        self.cards_scroll.sync_content_width()
 
     def _open_models_dir(self) -> None:
         self.models_dir.mkdir(parents=True, exist_ok=True)
@@ -539,20 +746,25 @@ class ModelManagerPage(QWidget):
 
     def refresh_all_statuses(self) -> None:
         """重新扫描本地 models 目录并刷新全部卡片和批量下载按钮状态。"""
-        statuses = get_all_model_statuses(self.models_dir)
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
         busy = self.is_downloading()
-        missing_specs: List[ModelSpec] = []
+        part_bytes_map: Dict[str, int] = {}
+        missing_sep: List[ModelSpec] = []
+        missing_midi_pack: List[ModelSpec] = []
 
-        for mid in MODEL_ORDER:
-            st = statuses[mid]
-            part_path = self.models_dir / f"{st.spec.filename}.part"
-            part_bytes = part_path.stat().st_size if part_path.is_file() else 0
+        for mid, st in statuses.items():
+            part_path = get_part_file_path(mid, self.models_dir)
+            part_bytes_map[mid] = part_path.stat().st_size if part_path.is_file() else 0
             if not st.is_ready:
-                missing_specs.append(st.spec)
-            self._cards[mid].refresh_status(
-                is_ready=st.is_ready,
-                reason=st.reason,
-                part_bytes=part_bytes,
+                if mid in SEPARATION_MODEL_ORDER:
+                    missing_sep.append(st.spec)
+                if mid in RECOMMENDED_MIDI_PACK:
+                    missing_midi_pack.append(st.spec)
+
+        for card in self._group_cards.values():
+            card.refresh_from_statuses(
+                statuses=statuses,
+                part_bytes_map=part_bytes_map,
                 active_model_id=self._active_model_id,
                 any_downloading=busy,
             )
@@ -560,25 +772,43 @@ class ModelManagerPage(QWidget):
         if busy:
             self.btn_download_missing.setEnabled(False)
             self.btn_download_missing.set_running_visual(True, "正在获取缺失模型…")
-        elif not missing_specs:
-            self.btn_download_missing.set_running_visual(False)
-            self.btn_download_missing.setText("✓ 全部模型已备齐")
-            self.btn_download_missing.setEnabled(False)
+            self.btn_download_midi_pack.setEnabled(False)
         else:
-            total_mb = sum(m.size_bytes for m in missing_specs) / (1024 * 1024)
             self.btn_download_missing.set_running_visual(False)
-            self.btn_download_missing.setText(
-                f"一键下载缺失模型（{len(missing_specs)} 项 · {total_mb:.1f} MB）"
-            )
-            self.btn_download_missing.setEnabled(True)
+            if not missing_sep:
+                self.btn_download_missing.setText("✓ 分离模型已备齐 (3/3)")
+                self.btn_download_missing.setEnabled(False)
+            else:
+                total_mb = sum(m.size_bytes for m in missing_sep) / (1024 * 1024)
+                self.btn_download_missing.setText(
+                    f"补齐分离模型（{len(missing_sep)} 项 · {total_mb:.1f} MB）"
+                )
+                self.btn_download_missing.setEnabled(True)
+
+            if not missing_midi_pack:
+                self.btn_download_midi_pack.setText("✓ 推荐转谱套件已备齐")
+                self.btn_download_midi_pack.setEnabled(False)
+            else:
+                midi_mb = sum(m.size_bytes for m in missing_midi_pack) / (1024 * 1024)
+                self.btn_download_midi_pack.setText(
+                    f"补齐推荐转 MIDI 套件（{len(missing_midi_pack)} 项 · {midi_mb:.0f} MB）"
+                )
+                self.btn_download_midi_pack.setEnabled(True)
 
     def _on_download_single(self, model_id: str) -> None:
         self.start_download_queue([model_id], unlock_mode_id=None)
 
     def download_all_missing(self) -> None:
-        """下载当前所有未就绪的模型。"""
-        statuses = get_all_model_statuses(self.models_dir)
-        missing_ids = [mid for mid in MODEL_ORDER if not statuses[mid].is_ready]
+        """下载当前所有未就绪的 3 个核心分离模型。"""
+        statuses = get_all_model_statuses(self.models_dir, include_midi=False)
+        missing_ids = [mid for mid in SEPARATION_MODEL_ORDER if not statuses[mid].is_ready]
+        if missing_ids:
+            self.start_download_queue(missing_ids, unlock_mode_id=None)
+
+    def download_recommended_midi_pack(self) -> None:
+        """下载推荐轻量转 MIDI 套装（ADTOF + GAME Small + MuScriptor Small + Beat This）。"""
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
+        missing_ids = [mid for mid in RECOMMENDED_MIDI_PACK if not statuses[mid].is_ready]
         if missing_ids:
             self.start_download_queue(missing_ids, unlock_mode_id=None)
 
@@ -592,8 +822,8 @@ class ModelManagerPage(QWidget):
             QMessageBox.information(self, "下载进行中", "当前已有模型下载任务正在运行，请等待完成或先暂停。")
             return
 
-        statuses = get_all_model_statuses(self.models_dir)
-        pending = [mid for mid in model_ids if not statuses[mid].is_ready]
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
+        pending = [mid for mid in model_ids if not statuses[mid].is_ready and MODEL_SPECS[mid].model_format != "builtin_pt"]
         if not pending:
             self.refresh_all_statuses()
             if unlock_mode_id:
@@ -686,15 +916,15 @@ class ModelManagerPage(QWidget):
 
     def _browse_and_import(self, target_model_id: Optional[str]) -> None:
         title = (
-            f"选择 {MODEL_SPECS[target_model_id].filename} 文件"
+            f"选择 {MODEL_SPECS[target_model_id].short_name} ({MODEL_SPECS[target_model_id].filename})"
             if target_model_id
-            else "选择从网盘下载的 .ckpt 模型文件"
+            else "选择从网盘下载的模型文件（.ckpt / .onnx / .safetensors / .zip）"
         )
         files, _ = QFileDialog.getOpenFileNames(
             self,
             title,
             str(self.models_dir),
-            "模型权重文件 (*.ckpt);;所有文件 (*.*)",
+            "模型权重与套件 (*.ckpt *.onnx *.safetensors *.pt *.zip);;所有文件 (*.*)",
         )
         if not files:
             return
@@ -713,13 +943,13 @@ class ModelManagerPage(QWidget):
 
         for path in paths:
             try:
-                spec, _ = import_local_model_file(
+                spec, dest = import_local_model_file(
                     path,
                     self.models_dir,
                     target_model_id=target_model_id if len(paths) == 1 else None,
                 )
-                imported_names.append(spec.filename)
-                self.log_message.emit(f"[模型导入] 已校验并导入：{spec.filename}")
+                imported_names.append(f"{spec.short_name} ({dest.name})")
+                self.log_message.emit(f"[模型导入] 已校验并导入：{spec.short_name} -> {dest}")
             except Exception as exc:
                 errors.append(f"{path.name}: {exc}")
 

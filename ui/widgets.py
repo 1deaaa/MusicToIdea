@@ -41,6 +41,7 @@ from PySide6.QtGui import (
     QPen,
     QPixmap,
     QRadialGradient,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -403,8 +404,13 @@ class VerticalScrollArea(QScrollArea):
         content = self.widget()
         if content is not None:
             vp_w = self.viewport().width()
-            if vp_w > 0 and content.width() != vp_w:
-                content.setFixedWidth(vp_w)
+            if vp_w > 0:
+                if content.width() != vp_w:
+                    content.setFixedWidth(vp_w)
+                if content.layout() is not None:
+                    content.layout().invalidate()
+                    content.layout().activate()
+                content.updateGeometry()
 
 
 class TrebleClefWidget(QWidget):
@@ -1096,10 +1102,12 @@ class SlidingSegmentedControl(QWidget):
         initial_value: Optional[object] = None,
         accent_style: bool = False,
         compact: bool = False,
+        disabled_values: Optional[Sequence[object]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self._items: List[Tuple[object, str]] = list(items)
+        self._disabled_values = set(disabled_values or ())
         self._accent_style = accent_style
         self._compact = compact
         self._hover_idx = -1
@@ -1160,6 +1168,11 @@ class SlidingSegmentedControl(QWidget):
     def current_value(self) -> object:
         """返回当前选中项的值。"""
         return self._items[self._current_idx][0]
+
+    def set_disabled_values(self, values: Sequence[object]) -> None:
+        """动态更新不可选的分段值集合。"""
+        self._disabled_values = set(values)
+        self.update()
 
     def set_current_value(self, value: object, *, emit: bool = False, animate: bool = True) -> None:
         """以编程方式切换当前激活项并驱动墨印滑块高刷平滑过渡。"""
@@ -1252,6 +1265,8 @@ class SlidingSegmentedControl(QWidget):
             for idx, rect in enumerate(self._segment_rects()):
                 if rect.contains(pos):
                     val = self._items[idx][0]
+                    if val in self._disabled_values:
+                        break
                     if idx != self._current_idx:
                         self.set_current_value(val, emit=True, animate=True)
                     break
@@ -1276,9 +1291,10 @@ class SlidingSegmentedControl(QWidget):
             self._initialized_geom = True
 
         if 0 <= self._hover_idx < len(rects) and self._hover_idx != self._current_idx:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(PALETTE["paper_hover"]))
-            painter.drawRoundedRect(rects[self._hover_idx].adjusted(1, 1, -1, -1), 1.5, 1.5)
+            if self._items[self._hover_idx][0] not in self._disabled_values:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(PALETTE["paper_hover"]))
+                painter.drawRoundedRect(rects[self._hover_idx].adjusted(1, 1, -1, -1), 1.5, 1.5)
 
         margin_v = 2.5 if self._compact else 3.0
         if self._pill_w > 2.0:
@@ -1288,11 +1304,14 @@ class SlidingSegmentedControl(QWidget):
             painter.drawRoundedRect(pill_rect, 1.8, 1.8)
 
         font = QFont(self.font())
-        for idx, ((_val, label), rect) in enumerate(zip(self._items, rects)):
+        for idx, ((val, label), rect) in enumerate(zip(self._items, rects)):
             is_sel = idx == self._current_idx
+            is_item_disabled = (not self.isEnabled()) or (val in self._disabled_values)
             font.setWeight(QFont.Weight.Bold if is_sel or not self._compact else QFont.Weight.DemiBold)
             painter.setFont(font)
-            if not self.isEnabled():
+            if is_item_disabled and not is_sel:
+                painter.setPen(QColor("#B0A590"))
+            elif not self.isEnabled():
                 painter.setPen(QColor("#A09582"))
             elif is_sel:
                 painter.setPen(QColor(PALETTE["seal_ink_fg"]))
@@ -1331,12 +1350,21 @@ class AnimatedStackedWidget(QStackedWidget):
             self.setCurrentIndex(target_index)
             return
 
-        old_pix = old_widget.grab()
+        def _render_parchment_snapshot(w: QWidget) -> QPixmap:
+            dpr = float(self.devicePixelRatioF() or 1.0)
+            sz = self.size()
+            pix = QPixmap(max(1, round(sz.width() * dpr)), max(1, round(sz.height() * dpr)))
+            pix.setDevicePixelRatio(dpr)
+            pix.fill(QColor(PALETTE["paper_sheet"]))
+            w.render(pix, QPoint(), QRegion(), QWidget.RenderFlag.DrawChildren)
+            return pix
+
+        old_pix = _render_parchment_snapshot(old_widget)
         self.setCurrentIndex(target_index)
         new_widget.setGeometry(self.rect())
         if new_widget.layout() is not None:
             new_widget.layout().activate()
-        new_pix = new_widget.grab()
+        new_pix = _render_parchment_snapshot(new_widget)
 
         direction = 1 if target_index > old_idx else -1
 
@@ -1518,10 +1546,17 @@ class CollapsiblePanel(QWidget):
         self._expanded = expanded
 
         layout = self.layout()
-        target_h = float(max(layout.sizeHint().height(), 1) if layout is not None else 42)
+        if layout is not None:
+            layout.activate()
+            ref_w = self.width() if self.width() > 60 else (self.parentWidget().width() - 24 if self.parentWidget() else 420)
+            hfw = layout.heightForWidth(max(ref_w, 260)) if layout.hasHeightForWidth() else 0
+            target_h = float(max(hfw, layout.sizeHint().height(), 1))
+        else:
+            target_h = 42.0
 
         if not animate or not self.isVisible() and not expanded:
             self._animating = False
+            self.clearMask()
             if expanded:
                 self.setVisible(True)
                 self.setMaximumHeight(16777215)
@@ -1548,10 +1583,13 @@ class CollapsiblePanel(QWidget):
         self._elapsed += dt_ms
         t = min(1.0, self._elapsed / self._dur)
         k = _ease_out_cubic(t)
-        h_val = round(self._start_h + (self._end_h - self._start_h) * k)
-        self.setMaximumHeight(max(0, h_val))
+        h_val = max(0, round(self._start_h + (self._end_h - self._start_h) * k))
+        self.setMaximumHeight(h_val)
+        if h_val > 0 and self.width() > 0:
+            self.setMask(QRegion(0, 0, self.width(), h_val))
         if t >= 1.0:
             self._animating = False
+            self.clearMask()
             if self._expanded:
                 self.setMaximumHeight(16777215)
             else:
@@ -2104,12 +2142,18 @@ class AudioDropListWidget(QListWidget):
                 "♩ 将音频文件或文件夹拖放至五线谱",
             )
 
-            painter.setFont(resolve_serif_font(9.2))
+            painter.setFont(resolve_serif_font(8.8))
             painter.setPen(QColor(PALETTE["ink_sub"]))
+            sub_rect = box.adjusted(10, 38, -10, -8)
+            sub_txt = painter.fontMetrics().elidedText(
+                "支持 WAV / FLAC / MP3 / M4A / OGG / OPUS · 完成即自动移出",
+                Qt.TextElideMode.ElideRight,
+                max(int(sub_rect.width()), 40),
+            )
             painter.drawText(
-                box.adjusted(10, 38, -10, -8),
+                sub_rect,
                 Qt.AlignmentFlag.AlignCenter,
-                "支持 WAV / FLAC / MP3 / M4A / OGG / AAC / OPUS · 完成即自动移除",
+                sub_txt,
             )
 
         if self._drag_t > 0.02:
@@ -2159,21 +2203,23 @@ class MissingModelsDialog(QDialog):
     def __init__(
         self,
         *,
-        mode_spec: WorkflowModeSpec,
+        mode_spec: Optional[WorkflowModeSpec],
         missing_models: List[ModelSpec],
         can_use_pure_vocal_fallback: bool = False,
+        custom_title: Optional[str] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("需要准备分离模型")
+        self.setWindowTitle("需要准备推理模型")
         self.setModal(True)
-        self.setMinimumWidth(490)
+        self.setMinimumWidth(510)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 20)
         layout.setSpacing(12)
 
-        title = QLabel(f"启用「{mode_spec.title}」前需要先准备模型")
+        mode_title = custom_title or (mode_spec.title if mode_spec is not None else "当前作业")
+        title = QLabel(f"启用「{mode_title}」前需要先准备模型")
         title.setFont(resolve_serif_font(12.5, title=True, bold=True))
         title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         layout.addWidget(title)
@@ -2198,9 +2244,15 @@ class MissingModelsDialog(QDialog):
             name_lbl = QLabel(f"• {spec.display_name}（{spec.filename}）")
             name_lbl.setFont(resolve_serif_font(9.8, bold=True))
             name_lbl.setStyleSheet(f"color: {PALETTE['ink_deep']};")
+            if spec.is_non_commercial:
+                lic_lbl = QLabel(f"⚠ {spec.license_id} · 非商用")
+                lic_lbl.setObjectName("BadgeNonCommercial")
+                row.addWidget(name_lbl)
+                row.addWidget(lic_lbl)
+            else:
+                row.addWidget(name_lbl)
             size_lbl = QLabel(spec.size_mb_text)
             size_lbl.setObjectName("BadgeMissing")
-            row.addWidget(name_lbl)
             row.addStretch()
             row.addWidget(size_lbl)
             card_layout.addLayout(row)
@@ -2208,7 +2260,7 @@ class MissingModelsDialog(QDialog):
 
         tip = QLabel(
             "自动下载支持国内镜像、海外官方与智能双线断点续传；"
-            "如果使用 123 网盘下载，可前往模型与下载馆直接拖入 .ckpt 文件。"
+            "如果使用 123 网盘下载，可前往模型与下载馆直接拖入 .ckpt / .onnx / .safetensors / .zip 文件。"
         )
         tip.setWordWrap(True)
         tip.setObjectName("MutedHint")

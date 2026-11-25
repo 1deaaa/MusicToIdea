@@ -102,43 +102,6 @@ class _PitchEnergyTracker:
         db = 20.0 * np.log10(curve / w_sum + 1e-7)
         return self.times[i0:i1], db.astype(np.float32)
 
-    def _select_uncollided_harmonics(
-        self,
-        pitch: int,
-        start_s: float,
-        ceiling_s: float,
-        other_notes: Optional[List[CanonicalNote]],
-    ) -> Tuple[Tuple[Tuple[int, float], ...], Optional[float]]:
-        """检测 [start_s + 40ms, ceiling_s] 内新进场的更低音是否向本音高基频/二次谐波注入强泛音。
-
-        返回 (推荐追踪谐波组, 首个完全被低八度强泛音遮蔽的碰撞时刻或 None)。
-        """
-        default_h: Tuple[Tuple[int, float], ...] = ((1, 1.0), (2, 0.55))
-        if not other_notes:
-            return default_h, None
-
-        # 半音差 -> 低音的哪次泛音落在当前音高的 f0 或 2*f0 上
-        # +12(八度): 低音2次泛音=f0, 低音4次泛音=2*f0；+19(十二度): 低音3次泛音=f0；+24(双八度): 低音4次泛音=f0
-        f0_collided_at: Optional[float] = None
-        h2_collided = False
-        for q in other_notes:
-            if q.start <= start_s + 0.04 or q.start >= ceiling_s:
-                continue
-            diff = pitch - q.pitch
-            if diff in (12, 19, 24):
-                if f0_collided_at is None or q.start < f0_collided_at:
-                    f0_collided_at = q.start
-            if (diff + 12) in (12, 19, 24):
-                h2_collided = True
-
-        if f0_collided_at is not None:
-            # 基频被新低音泛音污染时，优先改用第 3 谐波验证（极少与八度低音碰撞）
-            return ((3, 1.0),), f0_collided_at
-        if h2_collided:
-            # 仅二次谐波碰撞时，单独依赖纯净基频 f0
-            return ((1, 1.0),), None
-        return default_h, None
-
     def is_ringing_across_gap(
         self,
         pitch: int,
@@ -171,30 +134,20 @@ class _PitchEnergyTracker:
         entry_drop_db: float = 9.0,
         decay_drop_db: float = 13.0,
         damper_cliff_db: float = 6.0,
-        other_notes: Optional[List[CanonicalNote]] = None,
         fallback_on_low_snr: str = "keep_raw",
     ) -> float:
-        """从 raw_end_s 向前追踪真实音频衰减边界（带多声部泛音碰撞规避、低信噪比保护与制音断崖检测）。"""
+        """从 raw_end_s 向前追踪真实音频衰减边界（含低信噪比保护与制音断崖检测）。"""
         if not self.valid or ceiling_s <= raw_end_s + 0.025:
             return raw_end_s
 
-        harmonics, f0_collide_t = self._select_uncollided_harmonics(pitch, start_s, ceiling_s, other_notes)
-        tt, db = self.pitch_curve_db(pitch, start_s, ceiling_s + 0.05, harmonics=harmonics)
+        tt, db = self.pitch_curve_db(pitch, start_s, ceiling_s + 0.05)
         if tt.size < 4:
             return ceiling_s if fallback_on_low_snr == "keep_ceiling" else raw_end_s
 
         atk_frames = min(db.size, max(2, int(round(0.06 / self.hop_s))))
         atk_db = float(np.max(db[:atk_frames]))
-
-        # 若所选谐波通道本身接近静音底噪（< -62 dB），无法做出可靠声学判决：
-        # - 用于“修短音”时保守不拉长（或停在泛音碰撞点前）；
-        # - 用于“踏板延展护栏”时保守放行踏板原值（避免无证据地误切正常踏板长音）。
         if atk_db < -62.0:
-            if fallback_on_low_snr == "keep_ceiling":
-                return ceiling_s
-            if f0_collide_t is not None:
-                return max(raw_end_s, min(ceiling_s, f0_collide_t))
-            return raw_end_s
+            return ceiling_s if fallback_on_low_snr == "keep_ceiling" else raw_end_s
 
         i_end = max(0, min(db.size - 1, int(np.searchsorted(tt, raw_end_s))))
         step35 = max(2, int(round(0.035 / self.hop_s)))
@@ -203,13 +156,11 @@ class _PitchEnergyTracker:
         if float(db[i_chk]) < (atk_db - entry_drop_db):
             return raw_end_s
 
-        # 若遭遇新低八度强泛音污染，收紧衰减容差，防止借低音能量无限误拉长
-        eff_decay = decay_drop_db - 2.0 if f0_collide_t is not None else decay_drop_db
         i_ceil = max(i_end, min(db.size - 1, int(np.searchsorted(tt, ceiling_s))))
         best_t = raw_end_s
         for idx in range(max(i_end, 1), i_ceil + 1):
             cur_db = float(db[idx])
-            if cur_db < (atk_db - eff_decay):
+            if cur_db < (atk_db - decay_drop_db):
                 best_t = float(tt[idx])
                 break
             if (
@@ -222,6 +173,91 @@ class _PitchEnergyTracker:
             best_t = float(tt[idx])
 
         return max(raw_end_s, min(ceiling_s, best_t))
+
+    def find_sustained_dead_tail(
+        self,
+        pitch: int,
+        start_s: float,
+        scan_from_s: float,
+        ceiling_s: float,
+        *,
+        confirm_drop_db: float = 24.0,
+        cut_drop_db: float = 20.0,
+        hold_sec: float = 0.12,
+    ) -> float:
+        """防抖持续死尾确认与平滑回溯收口。
+
+        仅当音高能量在 scan_from_s 之后连续 hold_sec 低于 atk - confirm_drop_db 时，
+        才认定已进入无声死尾（彻底免疫 RoFormer 提取轨的短暂能量呼吸抖动），
+        随后回溯至刚越过 atk - cut_drop_db 处干净收口。
+        """
+        if not self.valid or ceiling_s <= scan_from_s + 0.15:
+            return ceiling_s
+        tt, db = self.pitch_curve_db(pitch, start_s, ceiling_s + 0.03)
+        if db.size < 6:
+            return ceiling_s
+        atk_frames = min(db.size, max(2, int(round(0.06 / self.hop_s))))
+        atk_db = float(np.max(db[:atk_frames]))
+        if atk_db < -62.0:
+            return ceiling_s
+
+        confirm_th = atk_db - confirm_drop_db
+        cut_th = atk_db - cut_drop_db
+        need = max(3, int(round(hold_sec / self.hop_s)))
+        i_start = max(atk_frames, int(np.searchsorted(tt, scan_from_s)))
+        i_end = min(db.size, int(np.searchsorted(tt, ceiling_s)) + 1)
+
+        run = 0
+        for idx in range(i_start, i_end):
+            if float(db[idx]) < confirm_th:
+                run += 1
+                if run >= need:
+                    cut_idx = max(i_start, idx - need + 1)
+                    while cut_idx > i_start and float(db[cut_idx - 1]) < cut_th:
+                        cut_idx -= 1
+                    return max(scan_from_s, min(ceiling_s, float(tt[cut_idx])))
+            else:
+                run = 0
+        return ceiling_s
+
+
+def _find_dissonance_ceiling(
+    note: CanonicalNote,
+    raw_end: float,
+    cand_end: float,
+    sorted_notes: List[CanonicalNote],
+    *,
+    bass_max_semitone: int = 3,
+    min_body_dur: float = 0.20,
+) -> float:
+    """基于心理声学临界频带（Low-Interval Limit）计算踏板/延音尾段的不协和换位收口上限。
+
+    严格遵守两条零回退保护：
+    - 绝不缩短手指原生按住的 raw_end（仅修剪延音多拖进下一和声的尾音）；
+    - 收口后必须保留至少 min_body_dur (200ms) 完整音头，防止早期经过音破坏和弦完整性。
+    """
+    if cand_end <= raw_end + 0.05:
+        return cand_end
+    for nxt in sorted_notes:
+        if nxt.start >= cand_end - 0.03:
+            break
+        if nxt.start <= note.start + 0.08:
+            continue
+        # 仅在旧音符手指已经松开（或即将松开）时才截断其延音尾，保护有意手按的叠音/挂留
+        if nxt.start < raw_end - 0.04:
+            continue
+        p_diff = abs(nxt.pitch - note.pitch)
+        # 低音区 (<C3) 小于四度 (1..3 半音) 落入同一 Bark 临界频带，换根后 25ms 内收口防低频发糊
+        if note.pitch < 48 and nxt.pitch < 48 and 1 <= p_diff <= bass_max_semitone:
+            target = max(raw_end, nxt.start + 0.025)
+            if (target - note.start) >= min_body_dur:
+                return min(cand_end, target)
+        # 任意音区出现新进场的小二度半音碰撞，在经过音起音后 35ms 内收口
+        if p_diff == 1:
+            target = max(raw_end, nxt.start + 0.035)
+            if (target - note.start) >= min_body_dur:
+                return min(cand_end, target)
+    return cand_end
 
 
 def _extract_pedal_intervals(
@@ -314,6 +350,7 @@ def apply_piano_pedal_policy(
     pedal_threshold: int = 64,
     re_onset_gap_sec: float = 0.006,
     max_pedal_extend_sec: float = 4.5,
+    _tracker: Optional[_PitchEnergyTracker] = None,
 ) -> CanonicalTrack:
     """对钢琴轨应用延音踏板策略：默认将 CC64 科学烘焙进音符时值（PedOff），或保留原始 CC64。"""
     policy = (mode or PIANO_PEDAL_BAKE).lower()
@@ -343,61 +380,45 @@ def apply_piano_pedal_policy(
 
     rms_env: Optional[np.ndarray] = None
     hop_s = 0.02
-    pitch_tracker: Optional[_PitchEnergyTracker] = None
+    pitch_tracker: Optional[_PitchEnergyTracker] = _tracker
     if waveform is not None and sr > 0 and waveform.size > 0 and pedal_intervals:
         rms_env, hop_s = _compute_rms_envelope(waveform, sr, hop_sec=0.02)
-        pitch_tracker = _PitchEnergyTracker(waveform, sr)
+        if pitch_tracker is None:
+            pitch_tracker = _PitchEnergyTracker(waveform, sr)
 
-    # 按起音排序，便于检索后续新进场的低音/小二度冲突音符与泛音碰撞
+    # 按起音排序，便于检索后续新进场的低音/小二度冲突音符
     sorted_raw = sorted(track.notes, key=lambda x: (x.start, x.pitch, x.end))
 
     def _refine_pedal_tail(note: CanonicalNote, raw_end: float, cand_end: float) -> float:
-        """对踏板拉出的延音尾段做对称防糊保护：死尾声学截断 + 不协和换位收口（零短音回退）。"""
+        """对踏板拉出的延音尾段做对称防糊保护：防抖持续死尾回溯 + 临界频带不协和收口（零回退）。"""
         out_end = cand_end
         if rms_env is not None and out_end > raw_end:
             out_end = _clamp_end_by_audio_silence(note.start, raw_end, out_end, rms_env, hop_s)
 
-        # 1. 对称死尾声学衰减护栏：仅从击键后 280ms 起的“尾音段”介入检测，
-        #    避免钢琴锤击瞬态回落误伤正常音头与和弦主体，专门裁剪踏板误拖出的空尾巴
-        min_body_end = max(raw_end, note.start + 0.28)
-        if pitch_tracker is not None and pitch_tracker.valid and out_end > min_body_end + 0.20:
-            acoustic_cap = pitch_tracker.track_acoustic_end(
+        # 1. 防抖持续死尾截断：仅从击键后 450ms 起介入，需连续 120ms 低于 -24 dB 才确认进入死尾，
+        #    并回溯至刚越过 -20 dB 处平滑收口（免疫提取轨呼吸抖动，不误砍柔美长延音）
+        min_body_end = max(raw_end, note.start + 0.45)
+        if pitch_tracker is not None and pitch_tracker.valid and out_end > min_body_end + 0.15:
+            acoustic_cap = pitch_tracker.find_sustained_dead_tail(
                 note.pitch,
                 note.start,
                 min_body_end,
                 out_end,
-                entry_drop_db=18.0,
-                decay_drop_db=19.0,
-                damper_cliff_db=8.5,
-                other_notes=None,
-                fallback_on_low_snr="keep_ceiling",
+                confirm_drop_db=24.0,
+                cut_drop_db=20.0,
+                hold_sec=0.12,
             )
             out_end = max(min_body_end, min(out_end, acoustic_cap))
 
-        # 2. 不协和踏板尾收口（绝不缩短手指原生按住的 raw_end，且保证收口后至少保留 200ms 完整音头）：
-        #    - 低音区 (<48) 出现邻近大/小二度新根音 (如 F#2 -> G#2)，在换根后 25ms 内平滑收口防低频发糊；
-        #    - 任意音区出现新进场的小二度半音碰撞 (如 C#5 -> C5)，在经过音起音后 35ms 内收口。
-        if out_end > raw_end + 0.05:
-            for nxt in sorted_raw:
-                if nxt.start >= out_end - 0.03:
-                    break
-                if nxt.start <= note.start + 0.08:
-                    continue
-                # 仅在旧音符手指已经松开（或即将松开）时才截断其踏板延音尾，保护有意手按的叠音/挂留
-                if nxt.start < raw_end - 0.04:
-                    continue
-                p_diff = abs(nxt.pitch - note.pitch)
-                if note.pitch < 48 and nxt.pitch < 48 and p_diff in (1, 2):
-                    target = max(raw_end, nxt.start + 0.025)
-                    if (target - note.start) >= 0.20:
-                        out_end = min(out_end, target)
-                        break
-                if p_diff == 1:
-                    target = max(raw_end, nxt.start + 0.035)
-                    if (target - note.start) >= 0.20:
-                        out_end = min(out_end, target)
-                        break
-
+        # 2. 心理声学临界频带不协和尾音收口（低音 <C3 间距 1..3 半音 + 全音区小二度）
+        out_end = _find_dissonance_ceiling(
+            note,
+            raw_end,
+            out_end,
+            sorted_raw,
+            bass_max_semitone=3,
+            min_body_dur=0.20,
+        )
         return max(raw_end, out_end)
 
     # 复制并按踏板区间延展音符结束时刻（含音频验证的“音后踏板/切分踏板回捕”与对称防糊截断）
@@ -460,21 +481,24 @@ def repair_premature_offsets_from_audio(
     *,
     chord_window_sec: float = 0.025,
     re_onset_gap_sec: float = 0.006,
-    max_arpeggio_duration_sec: float = 0.55,
+    max_arpeggio_duration_sec: float = 0.70,
+    chord_repair_max_dur: float = 0.36,
+    arpeggio_repair_max_dur: float = 0.32,
+    _tracker: Optional[_PitchEnergyTracker] = None,
 ) -> CanonicalTrack:
-    """基于音频声学衰减与和弦一致性的异常短音通用修复（适用于柱式和弦与分解和弦）。
+    """基于音频声学衰减与和弦一致性的异常欠延通用修复（同步遵守临界频带不协和收口上限）。
 
-    不改动任何模型权重，仅利用真实音频频谱对两类典型的转谱过早截断（"只有个开头"）做无损修补：
+    不改动任何模型权重，仅利用真实音频频谱对两类典型的转谱过早截断做无损修补：
     - 柱式和弦内异常短音：同起音和弦中绝大多数声部持续发声，仅个别内声部/低音早断且音频仍在共鸣，
-      沿其自身声学衰减追踪至制音断崖或同和弦参考结束时刻；
-    - 分解和弦/独立极短截断音（<180ms 且非同音连击截断）：若音频在预测离键后仍在全音量共鸣，
-      沿声学衰减追踪至真实制音断崖（保守上限 max_arpeggio_duration_sec）；
+      沿其自身声学衰减追踪至制音断崖、同和弦参考结束时刻或不协和换位边界；
+    - 分解和弦/独立过早截断音（<320ms 且非同音连击截断）：若音频在预测离键后仍在全音量共鸣，
+      沿声学衰减追踪至真实制音断崖（受保守上限与不协和换位护栏双重约束，零新增糊浊）；
     - 真正的跳音（Staccato）在离键处会迅速出现 -9~-20 dB 能量跌落，自动保持原短时值不被误拉长。
     """
     if track.is_drum or not track.notes or waveform is None or sr <= 0 or waveform.size == 0:
         return track
 
-    tracker = _PitchEnergyTracker(waveform, sr)
+    tracker = _tracker if _tracker is not None else _PitchEnergyTracker(waveform, sr)
     if not tracker.valid:
         return track
 
@@ -528,22 +552,26 @@ def repair_premature_offsets_from_audio(
             if same_lim - n.end <= 0.04:
                 continue
 
-            if len(cl) >= 2 and ref_dur >= 0.18 and d < 0.24 and d < (0.60 * ref_dur):
+            ceiling_s: Optional[float] = None
+            if len(cl) >= 2 and ref_dur >= 0.18 and d < chord_repair_max_dur and d < (0.65 * ref_dur):
                 ceiling_s = min(ref_end, same_lim)
-                local_others = [q for q in notes if n.start < q.start < ceiling_s]
-                repaired_end = tracker.track_acoustic_end(
-                    n.pitch, n.start, n.end, ceiling_s, other_notes=local_others
-                )
-                if repaired_end > n.end + 0.025:
-                    n.end = repaired_end
-            elif d < 0.17:
+            elif d < arpeggio_repair_max_dur:
                 ceiling_s = min(n.start + max_arpeggio_duration_sec, same_lim)
-                local_others = [q for q in notes if n.start < q.start < ceiling_s]
-                repaired_end = tracker.track_acoustic_end(
-                    n.pitch, n.start, n.end, ceiling_s, other_notes=local_others
+
+            if ceiling_s is not None and ceiling_s > n.end + 0.025:
+                # 延展上限同步遵守临界频带与小二度不协和收口，避免补齐欠延音时拉出新串扰
+                ceiling_s = _find_dissonance_ceiling(
+                    n,
+                    n.end,
+                    ceiling_s,
+                    notes,
+                    bass_max_semitone=3,
+                    min_body_dur=0.20,
                 )
-                if repaired_end > n.end + 0.025:
-                    n.end = repaired_end
+                if ceiling_s > n.end + 0.025:
+                    repaired_end = tracker.track_acoustic_end(n.pitch, n.start, n.end, ceiling_s)
+                    if repaired_end > n.end + 0.025:
+                        n.end = repaired_end
 
     out = CanonicalTrack(
         name=track.name,
@@ -556,6 +584,158 @@ def repair_premature_offsets_from_audio(
         role=track.role,
     )
     return sanitize_track_notes(out, same_pitch_gap_sec=re_onset_gap_sec)
+
+
+def calibrate_piano_velocities_from_audio(
+    track: CanonicalTrack,
+    waveform: Optional[np.ndarray],
+    sr: int,
+    *,
+    blend_alpha: float = 0.70,
+    macro_weight: float = 0.58,
+    chord_rel_keep: float = 0.20,
+    poly_gamma: float = 0.55,
+    span_scale: float = 1.40,
+    min_vel_bounds: Tuple[int, int] = (28, 46),
+    max_vel: int = 115,
+    _tracker: Optional[_PitchEnergyTracker] = None,
+) -> CanonicalTrack:
+    """双尺度声学-神经协同钢琴力度校准（带复音并发能量补偿与曲目真实 dB 动态自适应底线）。
+
+    原理与实证依据：
+    - 神经转谱模型（如 Transkun V2）因前端特征归一化具备局部增益不变性，能准确捕捉同和弦内部
+      各声部的相对触键层次，但在跨乐段宏观动态（pp vs ff）以及 RoFormer 提取钢琴轨（3-8 kHz
+      高频锤击亮度受损）上易出现动态压平或力度漂移；
+    - 复音并发能量补偿（依据声学非相干叠加定律）：从时域局部起音 RMS 中扣除同期活跃发声音数
+      K_eff 带来的叠加红利（poly_gamma * 10*log10(K_eff)），防止前奏稀疏单音相对密集和弦被压虚；
+    - 自适应物理底线：按原音频活跃演奏帧真实物理跨度（Orig_Span dB）经标准 MIDI RP-012 平方
+      响应公式（40*log10(max_vel/min_vel)）自适应决定底线，避免对紧凑流行曲过度拉伸弱音。
+    """
+    if (
+        track.is_drum
+        or not track.notes
+        or waveform is None
+        or sr <= 0
+        or waveform.size == 0
+        or blend_alpha <= 0.0
+    ):
+        return track
+
+    wave = waveform.mean(axis=0) if waveform.ndim > 1 else waveform
+    wave = np.asarray(wave, dtype=np.float32)
+    if float(np.max(np.abs(wave))) < 1e-6:
+        return track
+
+    tracker = _tracker if _tracker is not None else _PitchEnergyTracker(wave, sr)
+    if not tracker.valid:
+        return track
+
+    # 1. 测量原音频活跃演奏帧的真实物理动态跨度 (dB)，自适应推导合理 min_vel 底线
+    hop_rms = max(1, int(round(sr * 0.10)))
+    win_rms = max(hop_rms * 2, int(round(sr * 0.20)))
+    if len(wave) >= win_rms:
+        sq = wave.astype(np.float32) ** 2
+        csum = np.concatenate(([0.0], np.cumsum(sq, dtype=np.float64)))
+        starts_r = np.arange(0, len(wave) - win_rms + 1, hop_rms)
+        rms_fr = np.sqrt(np.maximum(0.0, (csum[starts_r + win_rms] - csum[starts_r]) / float(win_rms)))
+        db_fr = 20.0 * np.log10(rms_fr + 1e-6)
+        pk_db = float(np.percentile(db_fr, 98)) if db_fr.size else -10.0
+        act_db = db_fr[db_fr > (pk_db - 32.0)]
+        orig_span_db = float(np.percentile(act_db, 95) - np.percentile(act_db, 10)) if act_db.size >= 8 else 14.0
+    else:
+        orig_span_db = 14.0
+
+    eff_span_db = float(np.clip(orig_span_db * span_scale, 10.5, 22.0))
+    adapt_min_vel = int(round(max_vel * (10.0 ** (-eff_span_db / 40.0))))
+    adapt_min_vel = int(np.clip(adapt_min_vel, min_vel_bounds[0], min_vel_bounds[1]))
+
+    # 2. 逐音计算单音高前 3 次谐波起音 dB + 扣除复音叠加红利的等效单音宏观起音 dB
+    notes = sorted(track.notes, key=lambda x: (x.start, x.pitch, x.end))
+    n_cnt = len(notes)
+    pitch_db = np.empty(n_cnt, dtype=np.float64)
+    macro_db = np.empty(n_cnt, dtype=np.float64)
+    v_nn = np.array([float(n.velocity) for n in notes], dtype=np.float64)
+
+    for idx, n in enumerate(notes):
+        _, db_c = tracker.pitch_curve_db(
+            n.pitch,
+            n.start,
+            min(n.end, n.start + 0.075),
+            harmonics=((1, 1.0), (2, 0.55), (3, 0.30)),
+        )
+        p_pk = float(np.max(db_c)) if db_c.size else -60.0
+        tilt = float(np.clip((float(n.pitch) - 60.0) / 12.0 * 0.55, -1.8, 3.0))
+        pitch_db[idx] = p_pk + tilt
+
+        # 统计当前起音时刻的等效并发发声音数 K_eff（新起音权重=1.0，持续余韵按自然衰减加权）
+        k_eff = 0.0
+        t_cur = n.start
+        j = idx
+        while j >= 0 and (t_cur - notes[j].start) <= 3.5:
+            q = notes[j]
+            if q.end > t_cur + 0.015:
+                age = max(0.0, t_cur - q.start)
+                k_eff += 1.0 if age <= 0.04 else float(np.exp(-age / 0.75))
+            j -= 1
+        j = idx + 1
+        while j < n_cnt and (notes[j].start - t_cur) <= 0.045:
+            k_eff += 1.0
+            j += 1
+        k_eff = max(1.0, k_eff)
+
+        i0 = max(0, int(round(n.start * sr)))
+        i1 = min(len(wave), int(round((n.start + 0.065) * sr)))
+        seg = wave[i0:i1]
+        rms_loc = float(np.sqrt(np.mean(seg * seg) + 1e-12)) if seg.size else 1e-6
+        raw_macro = 20.0 * np.log10(rms_loc + 1e-7)
+        macro_db[idx] = raw_macro - poly_gamma * 10.0 * np.log10(k_eff)
+
+    v_macro = _map_db_to_velocity(
+        macro_db, min_vel=adapt_min_vel, max_vel=max_vel, min_span_db=max(14.0, orig_span_db)
+    ).astype(np.float64)
+    v_pitch = _map_db_to_velocity(
+        pitch_db, min_vel=adapt_min_vel, max_vel=max_vel, min_span_db=max(16.0, orig_span_db + 2.0)
+    ).astype(np.float64)
+    v_ac = macro_weight * v_macro + (1.0 - macro_weight) * v_pitch
+
+    alpha = float(np.clip(blend_alpha, 0.0, 1.0))
+    keep = float(np.clip(chord_rel_keep, 0.0, 1.0))
+    if keep > 0.0:
+        clusters: List[List[int]] = []
+        for idx, n in enumerate(notes):
+            if not clusters or (n.start - notes[clusters[-1][0]].start) > 0.025:
+                clusters.append([idx])
+            else:
+                clusters[-1].append(idx)
+        v_out = np.empty(n_cnt, dtype=np.float64)
+        w_nn_rel = (1.0 - alpha) + alpha * keep
+        for cl in clusters:
+            nn_vals = v_nn[cl]
+            ac_vals = v_ac[cl]
+            nn_mean = float(np.mean(nn_vals))
+            ac_mean = float(np.mean(ac_vals))
+            fused_mean = (1.0 - alpha) * nn_mean + alpha * ac_mean
+            rel = w_nn_rel * (nn_vals - nn_mean) + (1.0 - w_nn_rel) * (ac_vals - ac_mean)
+            v_out[cl] = fused_mean + rel
+    else:
+        v_out = (1.0 - alpha) * v_nn + alpha * v_ac
+
+    hard_floor = max(22, adapt_min_vel - 6)
+    v_final = np.clip(np.round(v_out), hard_floor, 122).astype(int)
+    new_notes = [
+        CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
+        for n, v in zip(notes, v_final)
+    ]
+    return CanonicalTrack(
+        name=track.name,
+        program=track.program,
+        is_drum=False,
+        notes=new_notes,
+        control_changes=list(track.control_changes),
+        has_native_velocity=track.has_native_velocity,
+        source_engine=track.source_engine,
+        role=track.role,
+    )
 
 
 def _map_db_to_velocity(

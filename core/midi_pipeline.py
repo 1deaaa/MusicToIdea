@@ -33,6 +33,7 @@ from core.midi import (
     _has_local_beat_this_ckpt,
     _local_beat_this_guard,
     apply_piano_pedal_policy,
+    calibrate_piano_velocities_from_audio,
     estimate_harmonic_velocities,
     estimate_master_tempo,
     export_canonical_tracks_to_midi,
@@ -240,6 +241,84 @@ def estimate_audio_master_tempo(
 # ==================== 1. Transkun V2 (钢琴专精) ====================
 
 
+def _transcribe_transkun_events(
+    model,
+    x: torch.Tensor,
+    *,
+    velocity_criterion: str = "match",
+):
+    """调用 Transkun 帧级解码并选用最优贝叶斯力度读出准则（默认 'match' 最小风险估计）。
+
+    TransKun.transcribe() 内部硬编码了 velocityCriteron='hamming'（离散众数），
+    此处复用其官方分段拼接逻辑并切换为原生支持的 'match' 准则以获得更饱满连贯的动态；
+    若上游版本接口变更则自动安全回退至 model.transcribe()。
+    """
+    try:
+        from collections import defaultdict
+        import math
+        import torch.nn.functional as F
+        from transkun.Data import resolveOverlapping
+        from transkun.Util import makeFrame
+
+        step_sec = float(model.segmentHopSizeInSecond)
+        seg_sec = float(model.segmentSizeInSecond)
+        x_in = x.transpose(-1, -2)
+        pad_time = seg_sec - step_sec
+        x_in = F.pad(x_in, (math.ceil(pad_time * model.fs), math.ceil(pad_time * model.fs)))
+        n_sample = x_in.shape[-1]
+
+        events_by_type = defaultdict(list)
+        start_frame = math.floor(pad_time * model.fs / model.hopSize)
+        start_pos = [start_frame] * len(model.targetMIDIPitch)
+        step_size = math.ceil(step_sec * model.fs / model.hopSize) * model.hopSize
+        seg_size = math.ceil(seg_sec * model.fs)
+
+        for i in range(0, n_sample, step_size):
+            j = min(i + seg_size, n_sample)
+            begin_t = float(i) / model.fs - pad_time
+            cur_slice = x_in[:, i:j]
+            if cur_slice.shape[-1] < seg_size:
+                cur_slice = F.pad(cur_slice, (0, seg_size - cur_slice.shape[-1]))
+            cur_frames = makeFrame(cur_slice, model.hopSize, model.windowSize)
+            last_f = round(seg_size / model.hopSize)
+            cur_events, last_p = model.transcribeFrames(
+                cur_frames.unsqueeze(0),
+                forcedStartPos=start_pos,
+                velocityCriteron=velocity_criterion,
+                onsetBound=None,
+                lastFrameIdx=last_f,
+            )
+            cur_events = cur_events[0]
+            start_pos = [max(k - int(step_size / model.hopSize), 0) for k in last_p]
+            for e in cur_events:
+                e.start = max(0.0, float(e.start) + begin_t)
+                e.end = max(e.start, float(e.end) + begin_t)
+                if events_by_type[e.pitch]:
+                    last_e = events_by_type[e.pitch][-1]
+                    if e.start < last_e.end:
+                        if e.hasOnset:
+                            events_by_type[e.pitch][-1] = e
+                        else:
+                            events_by_type[e.pitch][-1].hasOffset = e.hasOffset
+                            events_by_type[e.pitch][-1].end = max(e.end, last_e.end)
+                        continue
+                if e.hasOnset:
+                    events_by_type[e.pitch].append(e)
+
+        for ev_list in events_by_type.values():
+            if ev_list:
+                ev_list[-1].hasOffset = True
+        all_events = [n for n in sum(events_by_type.values(), []) if n.hasOffset]
+        return resolveOverlapping(all_events)
+    except Exception:
+        return model.transcribe(
+            x,
+            stepInSecond=None,
+            segmentSizeInSecond=None,
+            discardSecondHalf=False,
+        )
+
+
 def transcribe_piano_transkun(
     audio_path: str | Path,
     out_midi_path: str | Path,
@@ -307,12 +386,7 @@ def transcribe_piano_transkun(
             warnings.filterwarnings("ignore", message=".*flash attention.*", category=UserWarning)
             with torch.no_grad():
                 x = torch.from_numpy(audio).to(device)
-                notes_est = model.transcribe(
-                    x,
-                    stepInSecond=None,
-                    segmentSizeInSecond=None,
-                    discardSecondHalf=False,
-                )
+                notes_est = _transcribe_transkun_events(model, x, velocity_criterion="match")
 
         canon_notes: List[CanonicalNote] = []
         canon_ccs: List[CanonicalCC] = []
@@ -323,12 +397,12 @@ def transcribe_piano_transkun(
                         pitch=int(item.pitch),
                         start=float(item.start),
                         end=float(item.end),
-                        velocity=int(item.velocity),
+                        velocity=int(round(float(item.velocity))),
                     )
                 )
             else:
                 cc_num = int(-item.pitch)
-                canon_ccs.append(CanonicalCC(number=cc_num, value=int(item.velocity), time=float(item.start)))
+                canon_ccs.append(CanonicalCC(number=cc_num, value=int(round(float(item.velocity))), time=float(item.start)))
                 canon_ccs.append(CanonicalCC(number=cc_num, value=0, time=float(item.end)))
 
         mono_audio = audio.mean(axis=1) if audio.ndim == 2 else audio
@@ -354,18 +428,30 @@ def transcribe_piano_transkun(
             source_engine="transkun_v2",
             role="piano",
         )
+        # 复用单次高精 STFT 追踪器完成：踏板防糊烘焙 -> 欠延修复 -> 双尺度声学-神经力度校准
+        from core.midi.postprocess import _PitchEnergyTracker
+
+        shared_tracker = _PitchEnergyTracker(mono_audio, int(model.fs))
         piano_track = apply_piano_pedal_policy(
             piano_track,
             mode=piano_pedal_mode,
             waveform=mono_audio,
             sr=int(model.fs),
+            _tracker=shared_tracker,
         )
         if piano_pedal_mode == PIANO_PEDAL_BAKE:
             piano_track = repair_premature_offsets_from_audio(
                 piano_track,
                 mono_audio,
                 int(model.fs),
+                _tracker=shared_tracker,
             )
+        piano_track = calibrate_piano_velocities_from_audio(
+            piano_track,
+            mono_audio,
+            int(model.fs),
+            _tracker=shared_tracker,
+        )
         return export_canonical_tracks_to_midi(
             [piano_track],
             out_midi_path,

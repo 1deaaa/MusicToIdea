@@ -1303,7 +1303,7 @@ class MidiAndHardwareTests(unittest.TestCase):
         # 3. 无踏板和弦内 50ms 异常短音 A3 被音频衰减修补至 > 0.45s
         self.assertGreater(a3_chop.end - a3_chop.start, 0.45)
 
-    def test_v3_pedal_anti_mud_and_harmonic_collision_guard(self) -> None:
+    def test_v4_pareto_pedal_anti_mud_dead_tail_and_dual_scale_velocity(self) -> None:
         import numpy as np
         from core.midi import (
             PIANO_PEDAL_BAKE,
@@ -1311,11 +1311,12 @@ class MidiAndHardwareTests(unittest.TestCase):
             CanonicalNote,
             CanonicalTrack,
             apply_piano_pedal_policy,
+            calibrate_piano_velocities_from_audio,
             repair_premature_offsets_from_audio,
         )
 
         sr = 16000
-        n_samp = int(3.2 * sr)
+        n_samp = int(4.2 * sr)
         wave = np.zeros(n_samp, dtype=np.float32)
 
         def add_tone(t_start: float, length: float, pitch: int, amp: float = 0.35) -> None:
@@ -1323,26 +1324,29 @@ class MidiAndHardwareTests(unittest.TestCase):
             i0 = int(round(t_start * sr))
             i1 = min(n_samp, int(round((t_start + length) * sr)))
             tt = np.arange(i1 - i0, dtype=np.float32) / sr
-            env = np.exp(-tt * 1.4) * np.minimum(1.0, np.maximum(0.0, (length - tt) / 0.02))
-            sig = amp * env * (np.sin(2 * np.pi * freq * tt) + 0.6 * np.sin(4 * np.pi * freq * tt))
+            env = np.exp(-tt * 1.3) * np.minimum(1.0, np.maximum(0.0, (length - tt) / 0.02))
+            sig = amp * env * (np.sin(2 * np.pi * freq * tt) + 0.55 * np.sin(4 * np.pi * freq * tt))
             wave[i0:i1] += sig.astype(np.float32)
 
-        # 场景 1：低音 F#2(42) 在 0.10s 发声、手指在 0.60s 松开，0.65s 换根音 G#2(44)；
-        # 踏板误连至 1.80s -> V3 必须在换根音处干净收口，不得造成 0.65~1.80s 低音大二度糊浊
-        add_tone(0.10, 0.55, 42)
-        add_tone(0.65, 0.90, 44)
-        # 场景 2：旋律经过音 C#5(73) 在 0.10s 发声、手指 0.40s 松开，0.50s 走到 C5(72)，踏板同样误连至 1.80s
-        add_tone(0.10, 0.35, 73)
-        add_tone(0.50, 0.90, 72)
+        # 场景 1：低音临界频带 (Low-Interval Limit) — F#2(42) 在 0.10s 发声、手指 0.55s 松开，
+        # 0.65s 换小三度低音 A2(45)；踏板误连至 1.80s -> 必须在换根处干净收口防低频粗糙度
+        add_tone(0.10, 0.55, 42, amp=0.35)
+        add_tone(0.65, 0.90, 45, amp=0.35)
+        # 场景 2：小二度半音碰撞 — C#5(73) 在 0.10s 发声、手指 0.40s 松开，0.50s 走到 C5(72)
+        add_tone(0.10, 0.35, 73, amp=0.35)
+        add_tone(0.50, 0.90, 72, amp=0.35)
+        # 场景 3：防抖持续死尾 — G4(67) 在 0.10s 发声且仅持续 0.55s 即完全衰减，但踏板误延至 1.80s
+        add_tone(0.10, 0.55, 67, amp=0.35)
 
         tr = CanonicalTrack(
             name="Piano",
             program=0,
             notes=[
-                CanonicalNote(pitch=42, start=0.10, end=0.60, velocity=78),
-                CanonicalNote(pitch=44, start=0.65, end=1.20, velocity=80),
+                CanonicalNote(pitch=42, start=0.10, end=0.55, velocity=78),
+                CanonicalNote(pitch=45, start=0.65, end=1.20, velocity=80),
                 CanonicalNote(pitch=73, start=0.10, end=0.40, velocity=84),
                 CanonicalNote(pitch=72, start=0.50, end=1.20, velocity=86),
+                CanonicalNote(pitch=67, start=0.10, end=0.45, velocity=82),
             ],
             control_changes=[
                 CanonicalCC(number=64, value=127, time=0.08),
@@ -1354,32 +1358,15 @@ class MidiAndHardwareTests(unittest.TestCase):
         baked = apply_piano_pedal_policy(tr, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
         n42 = [n for n in baked.notes if n.pitch == 42][0]
         n73 = [n for n in baked.notes if n.pitch == 73][0]
-        # 两个踏板误连尾音均应在新冲突音进场附近收口，不拖到 1.80s
+        n67 = [n for n in baked.notes if n.pitch == 67][0]
         self.assertLess(n42.end, 0.75)
         self.assertLess(n73.end, 0.60)
+        self.assertLess(n67.end, 0.95)
 
-        # 场景 3：泛音碰撞测试 — C4(60) 在 2.00s 仅弹 0.12s 即真停，紧接着 2.15s 弹低八度 C3(48) 持续 0.70s
-        # （C3 二次谐波 = C4 基频！）-> 泛音碰撞规避应阻止 C4 借 C3 泛音被误拉长到 2.55s
-        add_tone(2.00, 0.12, 60)
-        add_tone(2.15, 0.70, 48, amp=0.50)
-        tr_col = CanonicalTrack(
-            name="Piano",
-            program=0,
-            notes=[
-                CanonicalNote(pitch=60, start=2.00, end=2.12, velocity=75),
-                CanonicalNote(pitch=48, start=2.15, end=2.80, velocity=88),
-            ],
-            has_native_velocity=True,
-            role="piano",
-        )
-        rep = repair_premature_offsets_from_audio(tr_col, wave, sr)
-        c4_after = [n for n in rep.notes if n.pitch == 60][0]
-        self.assertLess(c4_after.end - c4_after.start, 0.22)
-
-        # 场景 4：保护早期经过音不破坏和弦完整度 — 0.10s 踏板和弦 E4(64) (raw_end=0.18s) 若在 0.20s 遇到短暂半音 F4(65)，
+        # 场景 4：早期经过音保护 — 0.10s 踏板和弦 E4(64) (raw_end=0.18s) 若在 0.20s 遇到短暂半音 F4(65)，
         # 收口不得把 E4 截成 <0.20s 残缺短音，应保持完整踏板时值
-        add_tone(0.10, 0.90, 64)
-        add_tone(0.20, 0.12, 65)
+        add_tone(0.10, 0.90, 64, amp=0.35)
+        add_tone(0.20, 0.12, 65, amp=0.25)
         tr_early = CanonicalTrack(
             name="Piano",
             program=0,
@@ -1397,6 +1384,82 @@ class MidiAndHardwareTests(unittest.TestCase):
         baked_early = apply_piano_pedal_policy(tr_early, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
         e4_early = [n for n in baked_early.notes if n.pitch == 64][0]
         self.assertGreaterEqual(e4_early.end - e4_early.start, 0.50)
+
+        # 场景 5：欠延修复同步遵守不协和上限 — 2.00s 的 B4(71) 持续 0.22s，2.26s 出现半音 C5(72)，
+        # 即使 B4 音频仍在响，repair 也不应把 B4 拖过 2.35s 制造半音串扰
+        add_tone(2.00, 0.65, 71, amp=0.35)
+        add_tone(2.26, 0.60, 72, amp=0.35)
+        tr_rep = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=71, start=2.00, end=2.22, velocity=80),
+                CanonicalNote(pitch=72, start=2.26, end=2.85, velocity=82),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        repaired = repair_premature_offsets_from_audio(tr_rep, wave, sr)
+        b4_rep = [n for n in repaired.notes if n.pitch == 71][0]
+        self.assertLessEqual(b4_rep.end, 2.32)
+
+        # 场景 6：双尺度声学-神经力度校准 — 模拟神经模型局部增益不变（弱段与强段都猜成 76），
+        # 但音频在 3.00s 为 pp 弱奏(amp=0.06)，在 3.55s 为 ff 强奏和弦(顶音 C5 更亮 amp=0.55, 内声部 E4 amp=0.32)
+        add_tone(3.00, 0.40, 60, amp=0.06)
+        add_tone(3.55, 0.45, 64, amp=0.32)
+        add_tone(3.55, 0.45, 72, amp=0.55)
+        tr_vel = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=60, start=3.00, end=3.40, velocity=76),
+                CanonicalNote(pitch=64, start=3.55, end=4.00, velocity=72),
+                CanonicalNote(pitch=72, start=3.55, end=4.00, velocity=82),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        cal = calibrate_piano_velocities_from_audio(tr_vel, wave, sr)
+        v_pp = [n for n in cal.notes if n.pitch == 60][0].velocity
+        v_ff_inner = [n for n in cal.notes if n.pitch == 64][0].velocity
+        v_ff_top = [n for n in cal.notes if n.pitch == 72][0].velocity
+        # 跨乐段宏观动态显著拉开，且同和弦内顶声部旋律仍高于内声部
+        self.assertGreater(v_ff_top - v_pp, 24)
+        self.assertGreater(v_ff_top, v_ff_inner + 4)
+
+        # 场景 7：复音并发补偿 — 同一单弦触键幅值(amp=0.28)下，稀疏低音单音不应因和弦总 RMS 更高而被压成极弱音
+        wave_poly = np.zeros(int(2.0 * sr), dtype=np.float32)
+
+        def add_poly(t_s: float, p: int, amp: float = 0.28) -> None:
+            freq = 440.0 * (2.0 ** ((p - 69) / 12.0))
+            i0 = int(round(t_s * sr))
+            i1 = min(len(wave_poly), int(round((t_s + 0.5) * sr)))
+            tt = np.arange(i1 - i0, dtype=np.float32) / sr
+            env = np.exp(-tt * 1.4)
+            wave_poly[i0:i1] += (amp * env * (np.sin(2 * np.pi * freq * tt) + 0.5 * np.sin(4 * np.pi * freq * tt))).astype(np.float32)
+
+        add_poly(0.20, 45, 0.28)  # 稀疏单音 A2
+        for cp in (48, 55, 64, 72):
+            add_poly(1.00, cp, 0.28)  # 同等单弦力度的 4 音大柱式和弦
+        tr_poly = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=45, start=0.20, end=0.70, velocity=74),
+                CanonicalNote(pitch=48, start=1.00, end=1.50, velocity=74),
+                CanonicalNote(pitch=55, start=1.00, end=1.50, velocity=74),
+                CanonicalNote(pitch=64, start=1.00, end=1.50, velocity=74),
+                CanonicalNote(pitch=72, start=1.00, end=1.50, velocity=74),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        cal_poly = calibrate_piano_velocities_from_audio(tr_poly, wave_poly, sr)
+        v_solo_bass = [n for n in cal_poly.notes if n.pitch == 45][0].velocity
+        v_chord_avg = float(np.mean([n.velocity for n in cal_poly.notes if n.start > 0.8]))
+        # 复音能量补偿后，同等单弦力度的稀疏单音与 4 音和弦均值差应收敛在 12 以内且单音保持 >= 58
+        self.assertGreaterEqual(v_solo_bass, 58)
+        self.assertLess(abs(v_chord_avg - v_solo_bass), 12.0)
 
 
 if __name__ == "__main__":

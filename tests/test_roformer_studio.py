@@ -1229,6 +1229,80 @@ class MidiAndHardwareTests(unittest.TestCase):
         self.assertGreater(n_loud_hi.velocity, n_soft_lo.velocity + 12)
         self.assertGreater(n_loud_hi.velocity, n_quiet_hi.velocity + 20)
 
+    def test_syncopated_pedal_recatch_and_acoustic_offset_repair(self) -> None:
+        import numpy as np
+        from core.midi import (
+            PIANO_PEDAL_BAKE,
+            CanonicalCC,
+            CanonicalNote,
+            CanonicalTrack,
+            apply_piano_pedal_policy,
+            repair_premature_offsets_from_audio,
+        )
+
+        sr = 16000
+        n_samp = int(3.0 * sr)
+        wave = np.zeros(n_samp, dtype=np.float32)
+
+        def add_note_audio(t_start: float, length: float, pitch: int, amp: float = 0.35) -> None:
+            freq = 440.0 * (2.0 ** ((pitch - 69) / 12.0))
+            i0 = int(round(t_start * sr))
+            i1 = min(n_samp, int(round((t_start + length) * sr)))
+            tt = np.arange(i1 - i0, dtype=np.float32) / sr
+            # 模拟自然衰减 + 末尾 25ms 制音器迅速衰减断崖
+            env = np.exp(-tt * 1.2)
+            fade = np.minimum(1.0, np.maximum(0.0, (length - tt) / 0.025))
+            sig = amp * env * fade * (np.sin(2 * np.pi * freq * tt) + 0.5 * np.sin(4 * np.pi * freq * tt))
+            wave[i0:i1] += sig.astype(np.float32)
+
+        # 场景 1 (t=0.20s)：柱式和弦 C4(60)+E4(64) 真实发声持续 0.90s，踏板在 0.35s 才完成换踩重压；
+        # 模型却在 0.29s (dur=0.09s) 提前截断了 C4 -> 音后踏板回捕必须把 C4 顺延到踏板抬起 1.10s！
+        add_note_audio(0.20, 0.90, 60)
+        add_note_audio(0.20, 0.90, 64)
+
+        # 场景 2 (t=1.50s)：真实跳音 G4(67) 只发声 0.11s 即被制音器猛刹，随后 1.72s 才踩踏板；
+        # 音频验证必须识别出跳音已断音，绝不可错误延展！
+        add_note_audio(1.50, 0.11, 67)
+
+        # 场景 3 (t=2.00s)：无踏板柱式和弦 A3(57)+C4(60) 真实持续 0.55s，但 A3 被误截成 0.05s；
+        # repair_premature_offsets_from_audio 必须沿真实音频衰减修补回 ~0.55s！
+        add_note_audio(2.00, 0.55, 57)
+        add_note_audio(2.00, 0.55, 60)
+
+        tr = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=60, start=0.20, end=0.29, velocity=82),
+                CanonicalNote(pitch=64, start=0.20, end=0.50, velocity=80),
+                CanonicalNote(pitch=67, start=1.50, end=1.61, velocity=85),
+                CanonicalNote(pitch=57, start=2.00, end=2.05, velocity=78),
+                CanonicalNote(pitch=60, start=2.00, end=2.55, velocity=82),
+            ],
+            control_changes=[
+                CanonicalCC(number=64, value=127, time=0.35),
+                CanonicalCC(number=64, value=0, time=1.10),
+                CanonicalCC(number=64, value=127, time=1.72),
+                CanonicalCC(number=64, value=0, time=1.95),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+
+        baked = apply_piano_pedal_policy(tr, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
+        repaired = repair_premature_offsets_from_audio(baked, wave, sr)
+
+        c4_sync = [n for n in repaired.notes if n.pitch == 60 and n.start < 0.5][0]
+        g4_stacc = [n for n in repaired.notes if n.pitch == 67][0]
+        a3_chop = [n for n in repaired.notes if n.pitch == 57][0]
+
+        # 1. 音后踏板回捕成功：C4 从 0.09s 恢复至 ~0.90s
+        self.assertGreater(c4_sync.end - c4_sync.start, 0.75)
+        # 2. 真实跳音被完整保护：G4 保持 < 0.16s
+        self.assertLess(g4_stacc.end - g4_stacc.start, 0.16)
+        # 3. 无踏板和弦内 50ms 异常短音 A3 被音频衰减修补至 > 0.45s
+        self.assertGreater(a3_chop.end - a3_chop.start, 0.45)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

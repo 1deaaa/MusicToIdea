@@ -11,6 +11,7 @@ from core.midi.postprocess import (
     apply_piano_pedal_policy,
     estimate_harmonic_velocities,
     refine_onsets_to_audio,
+    repair_premature_offsets_from_audio,
     sanitize_track_notes,
 )
 from core.midi.schema import (
@@ -49,5 +50,6 @@ __all__ = [
     "merge_midi_files",
     "read_midi_to_canonical_tracks",
     "refine_onsets_to_audio",
+    "repair_premature_offsets_from_audio",
     "sanitize_track_notes",
 ]

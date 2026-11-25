@@ -38,6 +38,7 @@ from core.midi import (
     export_canonical_tracks_to_midi,
     merge_midi_files,
     refine_onsets_to_audio,
+    repair_premature_offsets_from_audio,
     sanitize_track_notes,
 )
 from core.model_catalog import (
@@ -359,6 +360,12 @@ def transcribe_piano_transkun(
             waveform=mono_audio,
             sr=int(model.fs),
         )
+        if piano_pedal_mode == PIANO_PEDAL_BAKE:
+            piano_track = repair_premature_offsets_from_audio(
+                piano_track,
+                mono_audio,
+                int(model.fs),
+            )
         return export_canonical_tracks_to_midi(
             [piano_track],
             out_midi_path,
@@ -985,12 +992,14 @@ def transcribe_muscriptor(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    # 统一音乐化后处理：有界音频瞬态精修（消除 10ms 帧网格跛脚）+ 频谱谐波力度恢复 + 卫生清洗
+    # 统一音乐化后处理：有界音频瞬态精修 + 声学衰减异常短音修复 + 频谱谐波力度恢复 + 卫生清洗
     processed_tracks: List[CanonicalTrack] = []
     for tr in grouped.values():
         cur = sanitize_track_notes(tr)
         if refine_onsets:
             cur = refine_onsets_to_audio(cur, wave_16k, 16000)
+        if not cur.is_drum:
+            cur = repair_premature_offsets_from_audio(cur, wave_16k, 16000)
         if recover_velocity:
             cur = estimate_harmonic_velocities(cur, wave_16k, 16000)
         cur = sanitize_track_notes(cur)

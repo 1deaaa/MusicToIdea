@@ -1303,6 +1303,101 @@ class MidiAndHardwareTests(unittest.TestCase):
         # 3. 无踏板和弦内 50ms 异常短音 A3 被音频衰减修补至 > 0.45s
         self.assertGreater(a3_chop.end - a3_chop.start, 0.45)
 
+    def test_v3_pedal_anti_mud_and_harmonic_collision_guard(self) -> None:
+        import numpy as np
+        from core.midi import (
+            PIANO_PEDAL_BAKE,
+            CanonicalCC,
+            CanonicalNote,
+            CanonicalTrack,
+            apply_piano_pedal_policy,
+            repair_premature_offsets_from_audio,
+        )
+
+        sr = 16000
+        n_samp = int(3.2 * sr)
+        wave = np.zeros(n_samp, dtype=np.float32)
+
+        def add_tone(t_start: float, length: float, pitch: int, amp: float = 0.35) -> None:
+            freq = 440.0 * (2.0 ** ((pitch - 69) / 12.0))
+            i0 = int(round(t_start * sr))
+            i1 = min(n_samp, int(round((t_start + length) * sr)))
+            tt = np.arange(i1 - i0, dtype=np.float32) / sr
+            env = np.exp(-tt * 1.4) * np.minimum(1.0, np.maximum(0.0, (length - tt) / 0.02))
+            sig = amp * env * (np.sin(2 * np.pi * freq * tt) + 0.6 * np.sin(4 * np.pi * freq * tt))
+            wave[i0:i1] += sig.astype(np.float32)
+
+        # 场景 1：低音 F#2(42) 在 0.10s 发声、手指在 0.60s 松开，0.65s 换根音 G#2(44)；
+        # 踏板误连至 1.80s -> V3 必须在换根音处干净收口，不得造成 0.65~1.80s 低音大二度糊浊
+        add_tone(0.10, 0.55, 42)
+        add_tone(0.65, 0.90, 44)
+        # 场景 2：旋律经过音 C#5(73) 在 0.10s 发声、手指 0.40s 松开，0.50s 走到 C5(72)，踏板同样误连至 1.80s
+        add_tone(0.10, 0.35, 73)
+        add_tone(0.50, 0.90, 72)
+
+        tr = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=42, start=0.10, end=0.60, velocity=78),
+                CanonicalNote(pitch=44, start=0.65, end=1.20, velocity=80),
+                CanonicalNote(pitch=73, start=0.10, end=0.40, velocity=84),
+                CanonicalNote(pitch=72, start=0.50, end=1.20, velocity=86),
+            ],
+            control_changes=[
+                CanonicalCC(number=64, value=127, time=0.08),
+                CanonicalCC(number=64, value=0, time=1.80),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        baked = apply_piano_pedal_policy(tr, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
+        n42 = [n for n in baked.notes if n.pitch == 42][0]
+        n73 = [n for n in baked.notes if n.pitch == 73][0]
+        # 两个踏板误连尾音均应在新冲突音进场附近收口，不拖到 1.80s
+        self.assertLess(n42.end, 0.75)
+        self.assertLess(n73.end, 0.60)
+
+        # 场景 3：泛音碰撞测试 — C4(60) 在 2.00s 仅弹 0.12s 即真停，紧接着 2.15s 弹低八度 C3(48) 持续 0.70s
+        # （C3 二次谐波 = C4 基频！）-> 泛音碰撞规避应阻止 C4 借 C3 泛音被误拉长到 2.55s
+        add_tone(2.00, 0.12, 60)
+        add_tone(2.15, 0.70, 48, amp=0.50)
+        tr_col = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=60, start=2.00, end=2.12, velocity=75),
+                CanonicalNote(pitch=48, start=2.15, end=2.80, velocity=88),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        rep = repair_premature_offsets_from_audio(tr_col, wave, sr)
+        c4_after = [n for n in rep.notes if n.pitch == 60][0]
+        self.assertLess(c4_after.end - c4_after.start, 0.22)
+
+        # 场景 4：保护早期经过音不破坏和弦完整度 — 0.10s 踏板和弦 E4(64) (raw_end=0.18s) 若在 0.20s 遇到短暂半音 F4(65)，
+        # 收口不得把 E4 截成 <0.20s 残缺短音，应保持完整踏板时值
+        add_tone(0.10, 0.90, 64)
+        add_tone(0.20, 0.12, 65)
+        tr_early = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=64, start=0.10, end=0.18, velocity=80),
+                CanonicalNote(pitch=65, start=0.20, end=0.32, velocity=74),
+            ],
+            control_changes=[
+                CanonicalCC(number=64, value=127, time=0.08),
+                CanonicalCC(number=64, value=0, time=1.05),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+        baked_early = apply_piano_pedal_policy(tr_early, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
+        e4_early = [n for n in baked_early.notes if n.pitch == 64][0]
+        self.assertGreaterEqual(e4_early.end - e4_early.start, 0.50)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

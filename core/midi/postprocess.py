@@ -66,8 +66,15 @@ class _PitchEnergyTracker:
         self.hop_s = float(times[1] - times[0]) if len(times) > 1 else float(hop) / float(self.sr)
         self.valid = self.mag.size > 0 and self.times.size >= 4
 
-    def pitch_curve_db(self, pitch: int, t0: float, t1: float) -> Tuple[np.ndarray, np.ndarray]:
-        """提取指定 MIDI 音高在 [t0, t1] 区间内的基频 + 二次谐波加权对数能量曲线 (dB)。"""
+    def pitch_curve_db(
+        self,
+        pitch: int,
+        t0: float,
+        t1: float,
+        *,
+        harmonics: Tuple[Tuple[int, float], ...] = ((1, 1.0), (2, 0.55)),
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """提取指定 MIDI 音高在 [t0, t1] 区间内的加权谐波对数能量曲线 (dB)。"""
         if not self.valid:
             return np.array([], dtype=np.float32), np.array([], dtype=np.float32)
         i0 = max(0, min(self.times.size - 1, int(np.searchsorted(self.times, max(0.0, t0)))))
@@ -78,8 +85,7 @@ class _PitchEnergyTracker:
 
         curve = np.zeros(i1 - i0, dtype=np.float32)
         w_sum = 0.0
-        # 聚焦基频与二次谐波，尽量减少多音高和弦中高层泛音的跨音串扰
-        for k, wk in ((1, 1.0), (2, 0.55)):
+        for k, wk in harmonics:
             fh = f0 * k
             if fh >= nyquist * 0.96:
                 break
@@ -95,6 +101,43 @@ class _PitchEnergyTracker:
             return self.times[i0:i1], np.full(i1 - i0, -120.0, dtype=np.float32)
         db = 20.0 * np.log10(curve / w_sum + 1e-7)
         return self.times[i0:i1], db.astype(np.float32)
+
+    def _select_uncollided_harmonics(
+        self,
+        pitch: int,
+        start_s: float,
+        ceiling_s: float,
+        other_notes: Optional[List[CanonicalNote]],
+    ) -> Tuple[Tuple[Tuple[int, float], ...], Optional[float]]:
+        """检测 [start_s + 40ms, ceiling_s] 内新进场的更低音是否向本音高基频/二次谐波注入强泛音。
+
+        返回 (推荐追踪谐波组, 首个完全被低八度强泛音遮蔽的碰撞时刻或 None)。
+        """
+        default_h: Tuple[Tuple[int, float], ...] = ((1, 1.0), (2, 0.55))
+        if not other_notes:
+            return default_h, None
+
+        # 半音差 -> 低音的哪次泛音落在当前音高的 f0 或 2*f0 上
+        # +12(八度): 低音2次泛音=f0, 低音4次泛音=2*f0；+19(十二度): 低音3次泛音=f0；+24(双八度): 低音4次泛音=f0
+        f0_collided_at: Optional[float] = None
+        h2_collided = False
+        for q in other_notes:
+            if q.start <= start_s + 0.04 or q.start >= ceiling_s:
+                continue
+            diff = pitch - q.pitch
+            if diff in (12, 19, 24):
+                if f0_collided_at is None or q.start < f0_collided_at:
+                    f0_collided_at = q.start
+            if (diff + 12) in (12, 19, 24):
+                h2_collided = True
+
+        if f0_collided_at is not None:
+            # 基频被新低音泛音污染时，优先改用第 3 谐波验证（极少与八度低音碰撞）
+            return ((3, 1.0),), f0_collided_at
+        if h2_collided:
+            # 仅二次谐波碰撞时，单独依赖纯净基频 f0
+            return ((1, 1.0),), None
+        return default_h, None
 
     def is_ringing_across_gap(
         self,
@@ -128,16 +171,30 @@ class _PitchEnergyTracker:
         entry_drop_db: float = 9.0,
         decay_drop_db: float = 13.0,
         damper_cliff_db: float = 6.0,
+        other_notes: Optional[List[CanonicalNote]] = None,
+        fallback_on_low_snr: str = "keep_raw",
     ) -> float:
-        """从疑似过早截断的 raw_end_s 向前追踪真实音频衰减边界（遇制音断崖或跌破阈值即停）。"""
+        """从 raw_end_s 向前追踪真实音频衰减边界（带多声部泛音碰撞规避、低信噪比保护与制音断崖检测）。"""
         if not self.valid or ceiling_s <= raw_end_s + 0.025:
             return raw_end_s
-        tt, db = self.pitch_curve_db(pitch, start_s, ceiling_s + 0.05)
+
+        harmonics, f0_collide_t = self._select_uncollided_harmonics(pitch, start_s, ceiling_s, other_notes)
+        tt, db = self.pitch_curve_db(pitch, start_s, ceiling_s + 0.05, harmonics=harmonics)
         if tt.size < 4:
-            return raw_end_s
+            return ceiling_s if fallback_on_low_snr == "keep_ceiling" else raw_end_s
 
         atk_frames = min(db.size, max(2, int(round(0.06 / self.hop_s))))
         atk_db = float(np.max(db[:atk_frames]))
+
+        # 若所选谐波通道本身接近静音底噪（< -62 dB），无法做出可靠声学判决：
+        # - 用于“修短音”时保守不拉长（或停在泛音碰撞点前）；
+        # - 用于“踏板延展护栏”时保守放行踏板原值（避免无证据地误切正常踏板长音）。
+        if atk_db < -62.0:
+            if fallback_on_low_snr == "keep_ceiling":
+                return ceiling_s
+            if f0_collide_t is not None:
+                return max(raw_end_s, min(ceiling_s, f0_collide_t))
+            return raw_end_s
 
         i_end = max(0, min(db.size - 1, int(np.searchsorted(tt, raw_end_s))))
         step35 = max(2, int(round(0.035 / self.hop_s)))
@@ -146,11 +203,13 @@ class _PitchEnergyTracker:
         if float(db[i_chk]) < (atk_db - entry_drop_db):
             return raw_end_s
 
+        # 若遭遇新低八度强泛音污染，收紧衰减容差，防止借低音能量无限误拉长
+        eff_decay = decay_drop_db - 2.0 if f0_collide_t is not None else decay_drop_db
         i_ceil = max(i_end, min(db.size - 1, int(np.searchsorted(tt, ceiling_s))))
         best_t = raw_end_s
         for idx in range(max(i_end, 1), i_ceil + 1):
             cur_db = float(db[idx])
-            if cur_db < (atk_db - decay_drop_db):
+            if cur_db < (atk_db - eff_decay):
                 best_t = float(tt[idx])
                 break
             if (
@@ -289,9 +348,61 @@ def apply_piano_pedal_policy(
         rms_env, hop_s = _compute_rms_envelope(waveform, sr, hop_sec=0.02)
         pitch_tracker = _PitchEnergyTracker(waveform, sr)
 
-    # 复制并按踏板区间延展音符结束时刻（含音频验证的“音后踏板/切分踏板回捕”）
+    # 按起音排序，便于检索后续新进场的低音/小二度冲突音符与泛音碰撞
+    sorted_raw = sorted(track.notes, key=lambda x: (x.start, x.pitch, x.end))
+
+    def _refine_pedal_tail(note: CanonicalNote, raw_end: float, cand_end: float) -> float:
+        """对踏板拉出的延音尾段做对称防糊保护：死尾声学截断 + 不协和换位收口（零短音回退）。"""
+        out_end = cand_end
+        if rms_env is not None and out_end > raw_end:
+            out_end = _clamp_end_by_audio_silence(note.start, raw_end, out_end, rms_env, hop_s)
+
+        # 1. 对称死尾声学衰减护栏：仅从击键后 280ms 起的“尾音段”介入检测，
+        #    避免钢琴锤击瞬态回落误伤正常音头与和弦主体，专门裁剪踏板误拖出的空尾巴
+        min_body_end = max(raw_end, note.start + 0.28)
+        if pitch_tracker is not None and pitch_tracker.valid and out_end > min_body_end + 0.20:
+            acoustic_cap = pitch_tracker.track_acoustic_end(
+                note.pitch,
+                note.start,
+                min_body_end,
+                out_end,
+                entry_drop_db=18.0,
+                decay_drop_db=19.0,
+                damper_cliff_db=8.5,
+                other_notes=None,
+                fallback_on_low_snr="keep_ceiling",
+            )
+            out_end = max(min_body_end, min(out_end, acoustic_cap))
+
+        # 2. 不协和踏板尾收口（绝不缩短手指原生按住的 raw_end，且保证收口后至少保留 200ms 完整音头）：
+        #    - 低音区 (<48) 出现邻近大/小二度新根音 (如 F#2 -> G#2)，在换根后 25ms 内平滑收口防低频发糊；
+        #    - 任意音区出现新进场的小二度半音碰撞 (如 C#5 -> C5)，在经过音起音后 35ms 内收口。
+        if out_end > raw_end + 0.05:
+            for nxt in sorted_raw:
+                if nxt.start >= out_end - 0.03:
+                    break
+                if nxt.start <= note.start + 0.08:
+                    continue
+                # 仅在旧音符手指已经松开（或即将松开）时才截断其踏板延音尾，保护有意手按的叠音/挂留
+                if nxt.start < raw_end - 0.04:
+                    continue
+                p_diff = abs(nxt.pitch - note.pitch)
+                if note.pitch < 48 and nxt.pitch < 48 and p_diff in (1, 2):
+                    target = max(raw_end, nxt.start + 0.025)
+                    if (target - note.start) >= 0.20:
+                        out_end = min(out_end, target)
+                        break
+                if p_diff == 1:
+                    target = max(raw_end, nxt.start + 0.035)
+                    if (target - note.start) >= 0.20:
+                        out_end = min(out_end, target)
+                        break
+
+        return max(raw_end, out_end)
+
+    # 复制并按踏板区间延展音符结束时刻（含音频验证的“音后踏板/切分踏板回捕”与对称防糊截断）
     extended: List[CanonicalNote] = []
-    for n in track.notes:
+    for n in sorted_raw:
         new_end = float(n.end)
         caught = False
         if pedal_intervals:
@@ -299,10 +410,7 @@ def apply_piano_pedal_policy(
                 # 1. 标准命中：音符离键时刻落在踏板踩下区间内（允许 12ms 边沿容差）
                 if (p_down - 0.012) <= n.end <= p_up:
                     cand_end = min(p_up, n.start + max_pedal_extend_sec)
-                    if rms_env is not None and cand_end > new_end:
-                        cand_end = _clamp_end_by_audio_silence(
-                            n.start, n.end, cand_end, rms_env, hop_s
-                        )
+                    cand_end = _refine_pedal_tail(n, float(n.end), cand_end)
                     new_end = max(new_end, cand_end)
                     caught = True
                     break
@@ -316,10 +424,7 @@ def apply_piano_pedal_policy(
                     if n.end < p_down <= (n.start + 0.48) and (p_down - n.end) <= 0.32:
                         if pitch_tracker.is_ringing_across_gap(n.pitch, n.start, n.end, p_down):
                             cand_end = min(p_up, n.start + max_pedal_extend_sec)
-                            if rms_env is not None and cand_end > new_end:
-                                cand_end = _clamp_end_by_audio_silence(
-                                    n.start, n.end, cand_end, rms_env, hop_s
-                                )
+                            cand_end = _refine_pedal_tail(n, float(n.end), cand_end)
                             new_end = max(new_end, cand_end)
                         break
 
@@ -425,12 +530,18 @@ def repair_premature_offsets_from_audio(
 
             if len(cl) >= 2 and ref_dur >= 0.18 and d < 0.24 and d < (0.60 * ref_dur):
                 ceiling_s = min(ref_end, same_lim)
-                repaired_end = tracker.track_acoustic_end(n.pitch, n.start, n.end, ceiling_s)
+                local_others = [q for q in notes if n.start < q.start < ceiling_s]
+                repaired_end = tracker.track_acoustic_end(
+                    n.pitch, n.start, n.end, ceiling_s, other_notes=local_others
+                )
                 if repaired_end > n.end + 0.025:
                     n.end = repaired_end
             elif d < 0.17:
                 ceiling_s = min(n.start + max_arpeggio_duration_sec, same_lim)
-                repaired_end = tracker.track_acoustic_end(n.pitch, n.start, n.end, ceiling_s)
+                local_others = [q for q in notes if n.start < q.start < ceiling_s]
+                repaired_end = tracker.track_acoustic_end(
+                    n.pitch, n.start, n.end, ceiling_s, other_notes=local_others
+                )
                 if repaired_end > n.end + 0.025:
                     n.end = repaired_end
 

@@ -1026,6 +1026,209 @@ class MidiAndHardwareTests(unittest.TestCase):
 
         self.assertEqual(_resolve_muscriptor_dtype("FP32", "cpu"), torch.float32)
 
+    def test_canonical_exporter_smf1_and_legacy_bar_offset_sync(self) -> None:
+        import warnings
+        import mido
+        import pretty_midi
+        from core.midi import (
+            CanonicalNote,
+            CanonicalTrack,
+            MasterTempoGrid,
+            export_canonical_tracks_to_midi,
+            merge_midi_files,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            grid = MasterTempoGrid(bpm=90.0, beats_per_bar=4, steady=True, source="beat_this_steady")
+            piano_tr = CanonicalTrack(
+                name="Piano (Transkun V2)",
+                program=0,
+                notes=[CanonicalNote(pitch=60, start=1.0, end=1.5, velocity=86)],
+                has_native_velocity=True,
+                role="piano",
+            )
+            p_path = export_canonical_tracks_to_midi([piano_tr], tdir / "piano.mid", tempo_grid=grid)
+
+            # 1. 严格 SMF Type-1 校验：set_tempo 仅出现在 Track 0，pretty_midi 读取零告警
+            mf = mido.MidiFile(str(p_path))
+            self.assertEqual(mf.type, 1)
+            self.assertTrue(any(m.type == "set_tempo" for m in mf.tracks[0]))
+            for tr in mf.tracks[1:]:
+                self.assertFalse(any(m.type == "set_tempo" for m in tr))
+                self.assertFalse(any(m.type == "time_signature" for m in tr))
+
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                pm = pretty_midi.PrettyMIDI(str(p_path))
+            runtime_warns = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+            self.assertEqual(runtime_warns, [])
+            self.assertAlmostEqual(pm.instruments[0].notes[0].start, 1.0, delta=0.005)
+
+            # 2. 构造带旧版 muscriptor:bar_offset=0.5640 偏移的吉他轨，验证合并后完全回正同步
+            legacy_mid = mido.MidiFile(type=1, ticks_per_beat=480)
+            t0 = mido.MidiTrack()
+            t0.append(mido.MetaMessage("marker", text="muscriptor:bar_offset=0.5640", time=0))
+            t0.append(mido.MetaMessage("set_tempo", tempo=mido.bpm2tempo(90.0), time=0))
+            t0.append(mido.MetaMessage("end_of_track", time=0))
+            t1 = mido.MidiTrack()
+            t1.append(mido.MetaMessage("track_name", name="acoustic guitar", time=0))
+            t1.append(mido.Message("program_change", program=25, channel=0, time=0))
+            # 音频 1.000s + bar_offset 0.564s = 1.564s -> 在 90 BPM 下为 2.346 拍 = 1126 ticks
+            tick_on = int(round(1.564 * (90.0 / 60.0) * 480))
+            tick_off = int(round(2.064 * (90.0 / 60.0) * 480))
+            t1.append(mido.Message("note_on", note=64, velocity=100, channel=0, time=tick_on))
+            t1.append(mido.Message("note_off", note=64, velocity=0, channel=0, time=tick_off - tick_on))
+            t1.append(mido.MetaMessage("end_of_track", time=0))
+            legacy_mid.tracks.extend([t0, t1])
+            g_path = tdir / "guitar_legacy.mid"
+            legacy_mid.save(str(g_path))
+
+            merged_path = merge_midi_files([("piano", p_path), ("guitar", g_path)], tdir / "full.mid", tempo_grid=grid)
+            self.assertIsNotNone(merged_path)
+            pm_full = pretty_midi.PrettyMIDI(str(merged_path))
+            self.assertEqual(len(pm_full.instruments), 2)
+            # 合并后钢琴与吉他应在 t=1.000s 精确对齐（误差 <5ms），且继承 90 BPM
+            self.assertAlmostEqual(pm_full.instruments[0].notes[0].start, 1.0, delta=0.005)
+            self.assertAlmostEqual(pm_full.instruments[1].notes[0].start, 1.0, delta=0.005)
+            self.assertAlmostEqual(float(pm_full.get_tempo_changes()[1][0]), 90.0, delta=0.1)
+
+    def test_piano_pedal_baking_re_onset_and_audio_silence_guard(self) -> None:
+        import numpy as np
+        from core.midi import (
+            PIANO_PEDAL_BAKE,
+            PIANO_PEDAL_PRESERVE,
+            CanonicalCC,
+            CanonicalNote,
+            CanonicalTrack,
+            apply_piano_pedal_policy,
+        )
+
+        # 两个同音 C4 (0.1->0.25s, 0.8->0.95s) + 一个 E4 (0.1->0.25s)，踏板 0.08->2.20s 踩下
+        tr = CanonicalTrack(
+            name="Piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=60, start=0.10, end=0.25, velocity=80),
+                CanonicalNote(pitch=64, start=0.10, end=0.25, velocity=78),
+                CanonicalNote(pitch=60, start=0.80, end=0.95, velocity=85),
+            ],
+            control_changes=[
+                CanonicalCC(number=64, value=127, time=0.08),
+                CanonicalCC(number=64, value=0, time=2.20),
+            ],
+            has_native_velocity=True,
+            role="piano",
+        )
+
+        # 1. preserve_cc64 保留原始 KeyOff 与 CC64
+        preserved = apply_piano_pedal_policy(tr, mode=PIANO_PEDAL_PRESERVE)
+        self.assertEqual(len(preserved.control_changes), 2)
+        self.assertAlmostEqual(preserved.notes[0].end, 0.25, delta=0.01)
+
+        # 2. bake 融合踏板：第一个 C4 必须在 0.80s 同音再击前截断；E4 延展至踏板松开（但遇音频纯静音提前截断）
+        sr = 16000
+        wave = np.zeros(int(3.0 * sr), dtype=np.float32)
+        t = np.arange(int(1.4 * sr), dtype=np.float32) / sr
+        wave[: len(t)] = 0.35 * np.sin(2.0 * np.pi * 329.63 * t)
+        baked = apply_piano_pedal_policy(tr, mode=PIANO_PEDAL_BAKE, waveform=wave, sr=sr)
+        self.assertEqual(baked.control_changes, [])
+        c4_notes = sorted([n for n in baked.notes if n.pitch == 60], key=lambda n: n.start)
+        e4_note = [n for n in baked.notes if n.pitch == 64][0]
+        self.assertLess(c4_notes[0].end, c4_notes[1].start)
+        self.assertGreater(c4_notes[0].end, 0.75)
+        # 音频在 1.4s 后完全静音，因此 E4 应在 ~1.4-1.6s 附近被静音护栏截断，而不是拖到 2.2s
+        self.assertGreater(e4_note.end, 1.25)
+        self.assertLess(e4_note.end, 1.80)
+
+    def test_master_tempo_ransac_slip_and_octave_jump_immunity(self) -> None:
+        import numpy as np
+        from core.midi import TEMPO_MODE_DYNAMIC, TEMPO_MODE_STEADY, estimate_master_tempo_from_beats
+
+        # 1. 恒速 90.0 BPM，但在中段注入 15% 的 -166.7ms 切分跳拍（还原《若能化作彗星》故障场景）
+        beats_90 = np.arange(200, dtype=float) * (60.0 / 90.0) + 0.10
+        beats_90[60:80] -= 0.1667
+        beats_90[140:150] -= 0.160
+        g1 = estimate_master_tempo_from_beats(beats_90, tempo_mode=TEMPO_MODE_STEADY)
+        self.assertTrue(g1.steady)
+        self.assertAlmostEqual(g1.bpm, 90.0, delta=0.1)
+        self.assertEqual(len(g1.tempo_changes), 1)
+
+        # 2. 半拍 40 BPM + 2/4 下拍 -> 应自动折叠为 80 BPM + 4/4
+        beats_40 = np.arange(80, dtype=float) * 1.5 + 0.2
+        downs_40 = beats_40[::2]
+        g2 = estimate_master_tempo_from_beats(beats_40, downs_40)
+        self.assertAlmostEqual(g2.bpm, 80.0, delta=0.1)
+        self.assertEqual(g2.beats_per_bar, 4)
+
+        # 3. 前 5/6 段 60 BPM、尾段倍频跳变到 120 BPM（还原《一番の寶物》场景）-> 不得产生翻倍变速
+        part1 = np.arange(100, dtype=float) * 1.0
+        part2 = part1[-1] + np.arange(1, 40, dtype=float) * 0.5
+        g3 = estimate_master_tempo_from_beats(np.concatenate([part1, part2]))
+        self.assertTrue(g3.steady)
+        self.assertAlmostEqual(g3.bpm, 60.0, delta=1.5)
+
+        # 4. 真实大范围渐快（80 -> 112 BPM）在显式 dynamic 模式下应生成平滑单调变速表
+        bpms = np.linspace(80.0, 112.0, 64)
+        beats_acc = np.concatenate([[0.0], np.cumsum(60.0 / bpms)])
+        g4 = estimate_master_tempo_from_beats(beats_acc, tempo_mode=TEMPO_MODE_DYNAMIC)
+        self.assertFalse(g4.steady)
+        self.assertGreaterEqual(len(g4.tempo_changes), 3)
+        self.assertLess(g4.tempo_changes[0][1], g4.tempo_changes[-1][1])
+
+    def test_harmonic_velocity_recovery_and_onset_refinement(self) -> None:
+        import numpy as np
+        from core.midi import (
+            CanonicalNote,
+            CanonicalTrack,
+            estimate_harmonic_velocities,
+            refine_onsets_to_audio,
+        )
+
+        sr = 16000
+        dur = 2.5
+        n_samp = int(dur * sr)
+        wave = np.zeros(n_samp, dtype=np.float32)
+
+        def add_tone(t_start: float, length: float, freq: float, amp: float) -> None:
+            i0 = int(round(t_start * sr))
+            i1 = min(n_samp, int(round((t_start + length) * sr)))
+            tt = np.arange(i1 - i0, dtype=np.float32) / sr
+            env = np.exp(-tt * 3.0) * np.minimum(1.0, tt / 0.004)
+            sig = amp * env * (np.sin(2 * np.pi * freq * tt) + 0.4 * np.sin(4 * np.pi * freq * tt))
+            wave[i0:i1] += sig.astype(np.float32)
+
+        # t=0.500s：高音 A4 强奏 (amp=0.55) + 低音 C3 弱奏 (amp=0.10)；t=1.300s：整体轻奏 (amp=0.08)
+        add_tone(0.500, 0.6, 440.0, 0.55)
+        add_tone(0.500, 0.6, 130.81, 0.10)
+        add_tone(1.300, 0.6, 440.0, 0.08)
+
+        # 模拟 MuScriptor 粗帧误差（+15ms 滞后）与恒定 velocity=100
+        tr = CanonicalTrack(
+            name="acoustic piano",
+            program=0,
+            notes=[
+                CanonicalNote(pitch=69, start=0.515, end=1.05, velocity=100),
+                CanonicalNote(pitch=48, start=0.515, end=1.05, velocity=100),
+                CanonicalNote(pitch=69, start=1.315, end=1.85, velocity=100),
+            ],
+            has_native_velocity=False,
+            source_engine="muscriptor",
+            role="piano",
+        )
+        refined = refine_onsets_to_audio(tr, wave, sr)
+        # 同步和弦应被一起拉回到真实瞬态 t=0.500s（误差 <8ms），且和弦两音保持同步
+        self.assertAlmostEqual(refined.notes[0].start, 0.500, delta=0.008)
+        self.assertAlmostEqual(refined.notes[1].start, 0.500, delta=0.008)
+        self.assertAlmostEqual(refined.notes[0].start, refined.notes[1].start, delta=0.001)
+
+        with_vel = estimate_harmonic_velocities(refined, wave, sr)
+        n_loud_hi = [n for n in with_vel.notes if n.pitch == 69 and n.start < 0.8][0]
+        n_soft_lo = [n for n in with_vel.notes if n.pitch == 48][0]
+        n_quiet_hi = [n for n in with_vel.notes if n.pitch == 69 and n.start > 1.0][0]
+        self.assertGreater(n_loud_hi.velocity, n_soft_lo.velocity + 12)
+        self.assertGreater(n_loud_hi.velocity, n_quiet_hi.velocity + 20)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

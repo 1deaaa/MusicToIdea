@@ -9,9 +9,11 @@ output/
 requirements_processed.txt
 *.tar.gz
 *.ckpt
+*.safetensors
 *.part
 *.import_part
 *.wav
 *.flac
+models/midi/
 promo_page/0
 .bench-params/

@@ -21,6 +21,25 @@ import soundfile as sf
 import soxr
 import torch
 
+from core.midi import (
+    PIANO_PEDAL_BAKE,
+    PIANO_PEDAL_PRESERVE,
+    TEMPO_MODE_DYNAMIC,
+    TEMPO_MODE_STEADY,
+    CanonicalCC,
+    CanonicalNote,
+    CanonicalTrack,
+    MasterTempoGrid,
+    _has_local_beat_this_ckpt,
+    _local_beat_this_guard,
+    apply_piano_pedal_policy,
+    estimate_harmonic_velocities,
+    estimate_master_tempo,
+    export_canonical_tracks_to_midi,
+    merge_midi_files,
+    refine_onsets_to_audio,
+    sanitize_track_notes,
+)
 from core.model_catalog import (
     MODEL_SPECS,
     get_best_available_game_model,
@@ -188,6 +207,35 @@ def _create_ort_session(onnx_path: str | Path):
     return ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
 
 
+# ==================== 0. 全曲共享主节拍分析入口 ====================
+
+
+def estimate_audio_master_tempo(
+    audio_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
+    device: Optional[str] = None,
+    log_cb: Optional[LogFn] = None,
+) -> MasterTempoGrid:
+    """对输入音频执行一次鲁棒全局主节拍估计，供整首曲目所有轨道与合并总谱共享。"""
+    if _has_local_beat_this_ckpt(models_dir) is None:
+        return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
+    try:
+        wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
+    except Exception:
+        return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
+    return estimate_master_tempo(
+        wave_16k,
+        models_dir=models_dir,
+        sr=16000,
+        tempo_mode=tempo_mode,
+        device=device,
+        log_cb=log_cb,
+    )
+
+
 # ==================== 1. Transkun V2 (钢琴专精) ====================
 
 
@@ -198,12 +246,14 @@ def transcribe_piano_transkun(
     models_dir: str | Path,
     base_dir: Optional[Path] = None,
     device: Optional[str] = None,
+    piano_pedal_mode: str = PIANO_PEDAL_BAKE,
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
-    """使用 Transkun V2 将钢琴音频转写为保留力度与延音踏板 (CC64) 的 MIDI 文件。"""
+    """使用 Transkun V2 将钢琴音频转写为高精度、带自然力度与统一延音策略的标准 SMF-1 MIDI。"""
     import moduleconf
     from importlib.resources import files
-    from transkun.Data import writeMidi
 
     st = get_model_status("transkun_v2", models_dir)
     if not st.is_ready:
@@ -218,7 +268,8 @@ def transcribe_piano_transkun(
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     if log_cb:
-        log_cb(f"    [Transkun V2] 加载钢琴模型 ({device.upper()})...")
+        pedal_label = "通用饱满时值(踏板融合)" if piano_pedal_mode == PIANO_PEDAL_BAKE else "专业分离(保留CC64)"
+        log_cb(f"    [Transkun V2] 加载钢琴模型 ({device.upper()} · {pedal_label})...")
 
     conf_mgr = moduleconf.parseFromFile(str(conf_path))
     TransKun = conf_mgr["Model"].module.TransKun
@@ -239,12 +290,15 @@ def transcribe_piano_transkun(
         )
         # 静音保护：纯静音轨道直接输出空轨 MIDI
         if audio.size == 0 or float(np.max(np.abs(audio))) < 1e-5:
-            out = Path(out_midi_path)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            pm = pretty_midi.PrettyMIDI(resolution=960)
-            pm.instruments.append(pretty_midi.Instrument(program=0, name="Piano (Transkun V2)"))
-            pm.write(str(out))
-            return out
+            empty_track = CanonicalTrack(
+                name="Piano (Transkun V2)",
+                program=0,
+                is_drum=False,
+                has_native_velocity=True,
+                source_engine="transkun_v2",
+                role="piano",
+            )
+            return export_canonical_tracks_to_midi([empty_track], out_midi_path, tempo_grid=tempo_grid)
 
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message=".*use_reentrant.*", category=UserWarning)
@@ -259,13 +313,58 @@ def transcribe_piano_transkun(
                     discardSecondHalf=False,
                 )
 
-        midi = writeMidi(notes_est)
-        if midi.instruments:
-            midi.instruments[0].name = "Piano (Transkun V2)"
-        out = Path(out_midi_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        midi.write(str(out))
-        return out
+        canon_notes: List[CanonicalNote] = []
+        canon_ccs: List[CanonicalCC] = []
+        for item in notes_est:
+            if item.pitch > 0:
+                canon_notes.append(
+                    CanonicalNote(
+                        pitch=int(item.pitch),
+                        start=float(item.start),
+                        end=float(item.end),
+                        velocity=int(item.velocity),
+                    )
+                )
+            else:
+                cc_num = int(-item.pitch)
+                canon_ccs.append(CanonicalCC(number=cc_num, value=int(item.velocity), time=float(item.start)))
+                canon_ccs.append(CanonicalCC(number=cc_num, value=0, time=float(item.end)))
+
+        mono_audio = audio.mean(axis=1) if audio.ndim == 2 else audio
+        grid = tempo_grid
+        if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
+            wave_16k = soxr.resample(mono_audio.astype(np.float32), int(model.fs), 16000)
+            grid = estimate_master_tempo(
+                wave_16k,
+                models_dir=models_dir,
+                sr=16000,
+                tempo_mode=tempo_mode,
+                device=device,
+                log_cb=log_cb,
+            )
+
+        piano_track = CanonicalTrack(
+            name="Piano (Transkun V2)",
+            program=0,
+            is_drum=False,
+            notes=canon_notes,
+            control_changes=canon_ccs,
+            has_native_velocity=True,
+            source_engine="transkun_v2",
+            role="piano",
+        )
+        piano_track = apply_piano_pedal_policy(
+            piano_track,
+            mode=piano_pedal_mode,
+            waveform=mono_audio,
+            sr=int(model.fs),
+        )
+        return export_canonical_tracks_to_midi(
+            [piano_track],
+            out_midi_path,
+            tempo_grid=grid,
+            ticks_per_beat=480,
+        )
     finally:
         del model
         gc.collect()
@@ -402,6 +501,8 @@ def transcribe_drums_adtof(
     models_dir: str | Path,
     base_dir: Optional[Path] = None,
     thresholds: Sequence[float] = ADTOF_DEFAULT_THRESHOLDS,
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 ADTOF Frame_RNN ONNX 将鼓组音频转写为标准 GM Channel 10 鼓组 MIDI。"""
@@ -415,12 +516,15 @@ def transcribe_drums_adtof(
     wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
     peak_amp = float(np.max(np.abs(wave))) if wave.size > 0 else 0.0
     if wave.size == 0 or peak_amp < 1e-5:
-        out = Path(out_midi_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        pm = pretty_midi.PrettyMIDI(resolution=480)
-        pm.instruments.append(pretty_midi.Instrument(program=0, is_drum=True, name="Drums (ADTOF)"))
-        pm.write(str(out))
-        return out
+        empty_drum = CanonicalTrack(
+            name="Drums (ADTOF)",
+            program=0,
+            is_drum=True,
+            has_native_velocity=False,
+            source_engine="adtof",
+            role="drums",
+        )
+        return export_canonical_tracks_to_midi([empty_drum], out_midi_path, tempo_grid=tempo_grid)
 
     if peak_amp > 1.0:
         wave = wave / peak_amp
@@ -429,26 +533,36 @@ def transcribe_drums_adtof(
     acts = sess.run(None, {"waveform": wave[None, :].astype(np.float32)})[0]
     hits = pick_adtof_drum_hits(acts, thresholds=thresholds, labels=ADTOF_DRUM_LABELS, fps=100)
 
-    midi = pretty_midi.PrettyMIDI(resolution=480)
-    drum_inst = pretty_midi.Instrument(program=0, is_drum=True, name="Drums (ADTOF)")
+    raw_notes: List[CanonicalNote] = []
     for pitch, events in hits.items():
         for onset_s, score in events:
-            vel = _estimate_velocity(wave, 44100, onset_s, strength=score)
-            drum_inst.notes.append(
-                pretty_midi.Note(
-                    velocity=vel,
+            raw_notes.append(
+                CanonicalNote(
                     pitch=int(pitch),
                     start=float(onset_s),
                     end=float(onset_s + 0.08),
+                    velocity=_estimate_velocity(wave, 44100, onset_s, strength=score),
                 )
             )
-    drum_inst.notes.sort(key=lambda n: (n.start, n.pitch))
-    midi.instruments.append(drum_inst)
 
-    out = Path(out_midi_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    midi.write(str(out))
-    return out
+    drum_track = CanonicalTrack(
+        name="Drums (ADTOF)",
+        program=0,
+        is_drum=True,
+        notes=raw_notes,
+        has_native_velocity=False,
+        source_engine="adtof",
+        role="drums",
+    )
+    drum_track = estimate_harmonic_velocities(drum_track, wave, 44100)
+    drum_track = sanitize_track_notes(drum_track, min_duration_sec=0.04)
+
+    grid = tempo_grid
+    if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
+        wave_16k = soxr.resample(wave.astype(np.float32), 44100, 16000)
+        grid = estimate_master_tempo(wave_16k, models_dir=models_dir, sr=16000, tempo_mode=tempo_mode, log_cb=log_cb)
+
+    return export_canonical_tracks_to_midi([drum_track], out_midi_path, tempo_grid=grid, ticks_per_beat=480)
 
 
 # ==================== 3. OpenVPI GAME v1.0.3 ONNX (人声专精) ====================
@@ -581,6 +695,8 @@ def transcribe_vocals_game(
     est_threshold: float = 0.2,
     d3pm_steps: int = 8,
     track_name: str = "Vocals (GAME)",
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 OpenVPI GAME v1.0.3 ONNX 将人声干声转写为高精人声 MIDI。"""
@@ -603,12 +719,15 @@ def transcribe_vocals_game(
 
     wave = load_audio_resampled(audio_path, target_sr=sr, mono=True, base_dir=base_dir)
     if wave.size == 0 or float(np.max(np.abs(wave))) < 1e-5:
-        out = Path(out_midi_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        pm = pretty_midi.PrettyMIDI(resolution=480)
-        pm.instruments.append(pretty_midi.Instrument(program=53, name=track_name))
-        pm.write(str(out))
-        return out
+        empty_vocal = CanonicalTrack(
+            name=track_name,
+            program=53,
+            is_drum=False,
+            has_native_velocity=False,
+            source_engine="game",
+            role="vocals",
+        )
+        return export_canonical_tracks_to_midi([empty_vocal], out_midi_path, tempo_grid=tempo_grid)
 
     enc = _create_ort_session(game_dir / "encoder.onnx")
     seg = _create_ort_session(game_dir / "segmenter.onnx")
@@ -705,62 +824,30 @@ def transcribe_vocals_game(
         clean_notes.append((adj_on, off_s, pitch, vel))
         last_end = off_s
 
-    midi = pretty_midi.PrettyMIDI(resolution=480)
-    vocal_inst = pretty_midi.Instrument(program=53, is_drum=False, name=track_name)
-    for on_s, off_s, pitch, vel in clean_notes:
-        vocal_inst.notes.append(
-            pretty_midi.Note(velocity=vel, pitch=pitch, start=on_s, end=off_s)
-        )
-    midi.instruments.append(vocal_inst)
+    vocal_track = CanonicalTrack(
+        name=track_name,
+        program=53,
+        is_drum=False,
+        notes=[
+            CanonicalNote(pitch=pitch, start=on_s, end=off_s, velocity=vel)
+            for on_s, off_s, pitch, vel in clean_notes
+        ],
+        has_native_velocity=False,
+        source_engine="game",
+        role="vocals",
+    )
+    vocal_track = estimate_harmonic_velocities(vocal_track, wave, sr, min_vel=48, max_vel=115)
+    vocal_track = sanitize_track_notes(vocal_track)
 
-    out = Path(out_midi_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    midi.write(str(out))
-    return out
+    grid = tempo_grid
+    if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
+        wave_16k = soxr.resample(wave.astype(np.float32), sr, 16000) if sr != 16000 else wave
+        grid = estimate_master_tempo(wave_16k, models_dir=models_dir, sr=16000, tempo_mode=tempo_mode, log_cb=log_cb)
+
+    return export_canonical_tracks_to_midi([vocal_track], out_midi_path, tempo_grid=grid, ticks_per_beat=480)
 
 
 # ==================== 4. MuScriptor (吉他 / 贝斯 / 其他 / 通用多乐器) ====================
-
-
-def _has_local_beat_this_ckpt(models_dir: str | Path) -> Optional[Path]:
-    """查找本地已下载的 beat_this-final0.ckpt，未找到则返回 None。"""
-    local_ckpt = Path(models_dir) / "midi" / "beat_this-final0.ckpt"
-    hub_ckpt = Path(torch.hub.get_dir()) / "checkpoints" / "beat_this-final0.ckpt"
-    for cand in (local_ckpt, hub_ckpt):
-        if cand.is_file() and cand.stat().st_size > 1_000_000:
-            return cand
-    return None
-
-
-@contextlib.contextmanager
-def _local_beat_this_guard(models_dir: str | Path, log_cb: Optional[LogFn] = None):
-    """拦截 beat_this 的海外网盘默认自动拉取，强制本地缓存优先、离线秒退不卡死。"""
-    import beat_this.inference as bt_inf
-    from muscriptor.utils.beats import BeatDetectionError
-
-    orig_load_ckpt = bt_inf.load_checkpoint
-    local_cand = _has_local_beat_this_ckpt(models_dir)
-
-    def _safe_load_checkpoint(checkpoint_path: str, device="cpu"):
-        if str(checkpoint_path) == "final0":
-            cand = _has_local_beat_this_ckpt(models_dir)
-            if cand is not None:
-                try:
-                    return torch.load(str(cand), map_location=device, weights_only=True)
-                except Exception:
-                    return torch.load(str(cand), map_location=device, weights_only=False)
-            raise BeatDetectionError(
-                "本地尚未缓存 beat_this-final0.ckpt，已跳过在线下载并回退为恒定拍速导出。"
-            )
-        return orig_load_ckpt(checkpoint_path, device)
-
-    bt_inf.load_checkpoint = _safe_load_checkpoint
-    if local_cand is None and log_cb:
-        log_cb("    [提示] 本地未安装 Beat This! 节拍引擎，MuScriptor 将安全回退至标准拍速导出（不阻塞网络）。")
-    try:
-        yield
-    finally:
-        bt_inf.load_checkpoint = orig_load_ckpt
 
 
 def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
@@ -787,10 +874,19 @@ def transcribe_muscriptor(
     precision: str = "BF16",
     target_profile: str = "auto",
     device: Optional[str] = None,
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
+    recover_velocity: bool = True,
+    refine_onsets: bool = True,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
-    """使用 MuScriptor（本地 safetensors + 乐器条件控制）转写吉他/贝斯/多乐器音频至 MIDI。"""
+    """使用 MuScriptor（本地 safetensors + 统一后处理管线）转写吉他/贝斯/多乐器至标准 SMF-1 MIDI。
+
+    相比上游原生导出，本函数直接读取纯净秒数音符流，绕过其双轨重复 set_tempo、
+    隐式 bar_offset 偏移与切分跳拍伪变速，并自动补全频谱谐波力度与有界瞬态起音精修。
+    """
     from muscriptor import TranscriptionModel
+    from muscriptor.events import NoteEndEvent, NoteStartEvent, ProgressEvent
     from muscriptor.models.lm import TorchAutocast
 
     st = get_best_available_muscriptor_model(models_dir, preferred_variant=preferred_variant)
@@ -812,13 +908,17 @@ def transcribe_muscriptor(
     # 先转为 16kHz mono float32 tensor，确保 mp3/m4a/aac/opus/flac 均可靠解码
     wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
     if wave_16k.size == 0 or float(np.max(np.abs(wave_16k))) < 1e-5:
-        out = Path(out_midi_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        pm = pretty_midi.PrettyMIDI(resolution=480)
-        pm.instruments.append(pretty_midi.Instrument(program=0, name="MuScriptor (Empty)"))
-        pm.write(str(out))
-        return out
+        empty_track = CanonicalTrack(
+            name="MuScriptor (Empty)",
+            program=0,
+            is_drum=False,
+            has_native_velocity=False,
+            source_engine="muscriptor",
+            role=target_profile,
+        )
+        return export_canonical_tracks_to_midi([empty_track], out_midi_path, tempo_grid=tempo_grid)
 
+    total_dur_s = len(wave_16k) / 16000.0
     model = None
     try:
         model = TranscriptionModel.load_model(
@@ -833,18 +933,51 @@ def transcribe_muscriptor(
             model._model.autocast = TorchAutocast(enabled=False)
 
         audio_tensor = torch.from_numpy(wave_16k).unsqueeze(0)
-        has_beat_this = _has_local_beat_this_ckpt(models_dir) is not None
-        with _local_beat_this_guard(models_dir, log_cb=log_cb):
-            midi_bytes, _grid = model.transcribe_and_postprocess(
-                (audio_tensor, 16000),
-                instruments=instruments,
-                detect_tempo="best-effort" if has_beat_this else False,
-            )
 
-        out = Path(out_midi_path)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(midi_bytes)
-        return out
+        # 直接采集音频零点对齐（t=0.0s）的纯净 NoteStart/NoteEnd 事件流
+        open_notes: Dict[int, Tuple[int, bool, str, int, float]] = {}
+        grouped: Dict[Tuple[int, bool], CanonicalTrack] = {}
+        for ev in model.transcribe((audio_tensor, 16000), instruments=instruments):
+            if isinstance(ev, ProgressEvent):
+                continue
+            if isinstance(ev, NoteStartEvent):
+                is_drum = ev.instrument == "drums"
+                program = 0 if is_drum else int(model._program_for_instrument(ev.instrument))
+                name = ev.instrument.replace("_", " ")
+                open_notes[ev.index] = (program, is_drum, name, int(ev.pitch), float(ev.start_time))
+            elif isinstance(ev, NoteEndEvent):
+                started = open_notes.pop(ev.start_event_index, None)
+                if started is None:
+                    continue
+                program, is_drum, name, pitch, start_s = started
+                end_s = max(start_s + 0.025, float(ev.end_time))
+                key = (program, is_drum)
+                if key not in grouped:
+                    grouped[key] = CanonicalTrack(
+                        name=name,
+                        program=program,
+                        is_drum=is_drum,
+                        has_native_velocity=False,
+                        source_engine="muscriptor",
+                        role=target_profile,
+                    )
+                grouped[key].notes.append(CanonicalNote(pitch=pitch, start=start_s, end=end_s, velocity=80))
+
+        # 优雅收口曲尾未闭合音符
+        for program, is_drum, name, pitch, start_s in open_notes.values():
+            key = (program, is_drum)
+            if key not in grouped:
+                grouped[key] = CanonicalTrack(
+                    name=name,
+                    program=program,
+                    is_drum=is_drum,
+                    has_native_velocity=False,
+                    source_engine="muscriptor",
+                    role=target_profile,
+                )
+            grouped[key].notes.append(
+                CanonicalNote(pitch=pitch, start=start_s, end=max(start_s + 0.08, total_dur_s), velocity=80)
+            )
     finally:
         if model is not None:
             del model
@@ -852,45 +985,38 @@ def transcribe_muscriptor(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
+    # 统一音乐化后处理：有界音频瞬态精修（消除 10ms 帧网格跛脚）+ 频谱谐波力度恢复 + 卫生清洗
+    processed_tracks: List[CanonicalTrack] = []
+    for tr in grouped.values():
+        cur = sanitize_track_notes(tr)
+        if refine_onsets:
+            cur = refine_onsets_to_audio(cur, wave_16k, 16000)
+        if recover_velocity:
+            cur = estimate_harmonic_velocities(cur, wave_16k, 16000)
+        cur = sanitize_track_notes(cur)
+        if cur.notes:
+            processed_tracks.append(cur)
+
+    grid = tempo_grid
+    if grid is None:
+        grid = estimate_master_tempo(
+            wave_16k,
+            models_dir=models_dir,
+            sr=16000,
+            tempo_mode=tempo_mode,
+            device=device,
+            log_cb=log_cb,
+        )
+
+    return export_canonical_tracks_to_midi(
+        processed_tracks,
+        out_midi_path,
+        tempo_grid=grid,
+        ticks_per_beat=480,
+    )
+
 
 # ==================== 5. 统一路由与多轨总谱合并 ====================
-
-
-def merge_midi_files(
-    stem_midis: Sequence[Tuple[str, Path]],
-    out_midi_path: str | Path,
-) -> Optional[Path]:
-    """将多条单轨 .mid 合并为带音轨命名与通道隔离的多轨总谱 (.mid)。"""
-    valid_pairs = [(label, Path(p)) for label, p in stem_midis if Path(p).is_file()]
-    if not valid_pairs:
-        return None
-
-    merged = pretty_midi.PrettyMIDI(resolution=480)
-    for stem_label, midi_path in valid_pairs:
-        try:
-            sub = pretty_midi.PrettyMIDI(str(midi_path))
-        except Exception:
-            continue
-        for idx, inst in enumerate(sub.instruments):
-            if not inst.notes and not inst.control_changes:
-                continue
-            cloned = pretty_midi.Instrument(
-                program=inst.program,
-                is_drum=inst.is_drum,
-                name=(inst.name or stem_label) if idx == 0 else f"{stem_label} #{idx + 1}",
-            )
-            cloned.notes = list(inst.notes)
-            cloned.control_changes = list(inst.control_changes)
-            cloned.pitch_bends = list(inst.pitch_bends)
-            merged.instruments.append(cloned)
-
-    if not merged.instruments:
-        merged.instruments.append(pretty_midi.Instrument(program=0, name="Empty Score"))
-
-    out = Path(out_midi_path)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    merged.write(str(out))
-    return out
 
 
 def classify_stem_role(stem_filename: str) -> str:
@@ -927,6 +1053,9 @@ def transcribe_stem_to_midi(
     precision: str = "BF16",
     muscriptor_variant: str = "auto",
     game_language: str = "auto",
+    piano_pedal_mode: str = PIANO_PEDAL_BAKE,
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""
@@ -938,6 +1067,9 @@ def transcribe_stem_to_midi(
             out_midi_path,
             models_dir=models_dir,
             base_dir=base_dir,
+            piano_pedal_mode=piano_pedal_mode,
+            tempo_grid=tempo_grid,
+            tempo_mode=tempo_mode,
             log_cb=log_cb,
         )
 
@@ -947,6 +1079,8 @@ def transcribe_stem_to_midi(
             out_midi_path,
             models_dir=models_dir,
             base_dir=base_dir,
+            tempo_grid=tempo_grid,
+            tempo_mode=tempo_mode,
             log_cb=log_cb,
         )
 
@@ -961,6 +1095,8 @@ def transcribe_stem_to_midi(
                 base_dir=base_dir,
                 language=game_language,
                 track_name=track_title,
+                tempo_grid=tempo_grid,
+                tempo_mode=tempo_mode,
                 log_cb=log_cb,
             )
         if get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is not None:
@@ -974,11 +1110,13 @@ def transcribe_stem_to_midi(
                 preferred_variant=muscriptor_variant,
                 precision=precision,
                 target_profile="vocals",
+                tempo_grid=tempo_grid,
+                tempo_mode=tempo_mode,
                 log_cb=log_cb,
             )
         raise FileNotFoundError("未找到人声转 MIDI 模型，请前往模型下载馆获取 OpenVPI GAME v1.0.3 ONNX。")
 
-    # 吉他 / 贝斯 / 其他 / 全曲混音 -> MuScriptor（传入条件控制）
+    # 吉他 / 贝斯 / 其他 / 全曲混音 -> MuScriptor（传入条件控制与统一主拍速）
     return transcribe_muscriptor(
         audio_path,
         out_midi_path,
@@ -987,5 +1125,7 @@ def transcribe_stem_to_midi(
         preferred_variant=muscriptor_variant,
         precision=precision,
         target_profile=role,
+        tempo_grid=tempo_grid,
+        tempo_mode=tempo_mode,
         log_cb=log_cb,
     )

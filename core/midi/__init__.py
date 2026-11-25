@@ -1,0 +1,53 @@
+"""统一 MIDI 转谱中间表示、主节拍分析、音乐化后处理与标准 SMF Type-1 导出层。"""
+
+from core.midi.exporter import (
+    export_canonical_tracks_to_midi,
+    merge_midi_files,
+    read_midi_to_canonical_tracks,
+)
+from core.midi.postprocess import (
+    PIANO_PEDAL_BAKE,
+    PIANO_PEDAL_PRESERVE,
+    apply_piano_pedal_policy,
+    estimate_harmonic_velocities,
+    refine_onsets_to_audio,
+    sanitize_track_notes,
+)
+from core.midi.schema import (
+    CanonicalCC,
+    CanonicalNote,
+    CanonicalTrack,
+    MasterTempoGrid,
+    MidiExportOptions,
+)
+from core.midi.tempo import (
+    TEMPO_MODE_DYNAMIC,
+    TEMPO_MODE_STEADY,
+    _has_local_beat_this_ckpt,
+    _local_beat_this_guard,
+    estimate_master_tempo,
+    estimate_master_tempo_from_beats,
+)
+
+__all__ = [
+    "CanonicalCC",
+    "CanonicalNote",
+    "CanonicalTrack",
+    "MasterTempoGrid",
+    "MidiExportOptions",
+    "PIANO_PEDAL_BAKE",
+    "PIANO_PEDAL_PRESERVE",
+    "TEMPO_MODE_DYNAMIC",
+    "TEMPO_MODE_STEADY",
+    "_has_local_beat_this_ckpt",
+    "_local_beat_this_guard",
+    "apply_piano_pedal_policy",
+    "estimate_harmonic_velocities",
+    "estimate_master_tempo",
+    "estimate_master_tempo_from_beats",
+    "export_canonical_tracks_to_midi",
+    "merge_midi_files",
+    "read_midi_to_canonical_tracks",
+    "refine_onsets_to_audio",
+    "sanitize_track_notes",
+]

@@ -172,6 +172,7 @@ class WorkspacePage(QWidget):
         self._overlap: int = int(preset_vals["overlap"])
         self._muscriptor_variant: str = "auto"
         self._game_language: str = "auto"
+        self._piano_pedal_mode: str = "bake"
 
         self._queued_files: List[Path] = []
 
@@ -662,6 +663,30 @@ class WorkspacePage(QWidget):
         self.game_lang_selector.selection_changed.connect(lambda v: setattr(self, "_game_language", str(v)))
         lang_flow.addWidget(self.game_lang_selector)
         adv_layout.addWidget(lang_wrap)
+
+        # 钢琴延音导出策略（通用饱满时值 vs 专业踏板 CC64 分离）
+        pedal_wrap = QWidget()
+        pedal_flow = FlowLayout(pedal_wrap, margin=0, h_spacing=8, v_spacing=4)
+        pedal_lbl = QLabel("钢琴延音")
+        pedal_lbl.setObjectName("ParamLabel")
+        pedal_lbl.setFont(resolve_serif_font(9.2, title=True, bold=True))
+        pedal_flow.addWidget(pedal_lbl)
+
+        self.piano_pedal_selector = SlidingSegmentedControl(
+            [
+                ("bake", "通用饱满时值"),
+                ("preserve_cc64", "专业踏板 (CC64)"),
+            ],
+            initial_value="bake",
+            compact=True,
+        )
+        self.piano_pedal_selector.setToolTip(
+            "通用饱满时值（推荐）：自动将延音踏板融合进音符长度并防止同音重叠，兼容所有播放器与打谱软件；\n"
+            "专业踏板 (CC64)：保留原始手指离键与 CC64 延音曲线，适合 Pianoteq / Kontakt 等拟真钢琴音源。"
+        )
+        self.piano_pedal_selector.selection_changed.connect(lambda v: setattr(self, "_piano_pedal_mode", str(v)))
+        pedal_flow.addWidget(self.piano_pedal_selector)
+        adv_layout.addWidget(pedal_wrap)
 
         # 兼容保留隐式状态复选框，并与精度/分段滑块保持双向同步
         compat_wrap = QWidget()
@@ -1473,6 +1498,7 @@ class WorkspacePage(QWidget):
                 precision=self._precision,
                 muscriptor_variant=self._muscriptor_variant,
                 game_language=self._game_language,
+                piano_pedal_mode=self._piano_pedal_mode,
                 skip_separation=skip_sep,
                 keep_separated_stems=self.chk_direct_keep_stems.isChecked(),
                 overlap=self._overlap,
@@ -1554,6 +1580,7 @@ class WorkspacePage(QWidget):
             midi_merge_score=self.chk_merge_midi.isChecked(),
             muscriptor_variant=self._muscriptor_variant,
             game_language=self._game_language,
+            piano_pedal_mode=self._piano_pedal_mode,
         )
         self._launch_worker(_SeparationWorker, config, "正在加载模型与推理环境...")
 

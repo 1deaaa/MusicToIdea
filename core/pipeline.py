@@ -15,8 +15,10 @@ from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from core.midi_pipeline import (
+    PIANO_PEDAL_BAKE,
     MidiCancelledError,
     classify_stem_role,
+    estimate_audio_master_tempo,
     merge_midi_files,
     transcribe_stem_to_midi,
 )
@@ -105,6 +107,7 @@ class SeparationConfig:
     midi_merge_score: bool = True
     muscriptor_variant: str = "auto"  # "auto" | "small" | "medium" | "large"
     game_language: str = "auto"  # "auto" | "zh" | "yue" | "ja" | "en"
+    piano_pedal_mode: str = PIANO_PEDAL_BAKE  # "bake" | "preserve_cc64"
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,7 @@ class DirectMidiConfig:
     precision: str = "BF16"
     muscriptor_variant: str = "auto"
     game_language: str = "auto"
+    piano_pedal_mode: str = PIANO_PEDAL_BAKE  # "bake" | "preserve_cc64"
     skip_separation: bool = False  # 仅 target_profile=="auto" 时生效；True=仅用 MuScriptor 整曲直出
     keep_separated_stems: bool = False  # target_profile=="auto" 且未跳过分轨时是否保留分轨 WAV
     overlap: int = 4
@@ -926,6 +930,7 @@ class SeparationRunner:
         track_dir: Path,
         config: SeparationConfig,
         log_cb: LogFn,
+        source_audio_path: Optional[Path] = None,
     ) -> List[Path]:
         """根据分离出的音轨与用户选择的转写目标，调用各轨专精/通用模型导出 MIDI 乐谱。"""
         self._check_cancelled()
@@ -955,6 +960,18 @@ class SeparationRunner:
             log_cb("    [MIDI] 当前分离模式未产生勾选目标对应音轨，跳过 MIDI 转写。")
             return []
 
+        # 在原曲混音上统一分析一次全局主节拍，所有分轨与总谱严格共享同一拍速网格
+        master_tempo = (
+            estimate_audio_master_tempo(
+                source_audio_path,
+                models_dir=self.models_dir,
+                base_dir=self.base_dir,
+                log_cb=log_cb,
+            )
+            if source_audio_path is not None and source_audio_path.is_file()
+            else None
+        )
+
         exported_midis: List[Tuple[str, Path]] = []
         for role, stem_path in role_candidates:
             self._check_cancelled()
@@ -969,6 +986,8 @@ class SeparationRunner:
                     precision=config.precision,
                     muscriptor_variant=config.muscriptor_variant,
                     game_language=config.game_language,
+                    piano_pedal_mode=config.piano_pedal_mode,
+                    tempo_grid=master_tempo,
                     log_cb=log_cb,
                 )
                 exported_midis.append((role, written))
@@ -979,7 +998,7 @@ class SeparationRunner:
         out_files = [p for _, p in exported_midis]
         if config.midi_merge_score and len(exported_midis) >= 2:
             merged_path = midi_dir / f"{song_stem}_(Full_Score).mid"
-            merged = merge_midi_files(exported_midis, merged_path)
+            merged = merge_midi_files(exported_midis, merged_path, tempo_grid=master_tempo)
             if merged is not None:
                 out_files.append(merged)
                 log_cb(f"    [MIDI +] 已合成多轨总谱：{merged.name}")
@@ -1236,6 +1255,7 @@ class SeparationRunner:
                         track_dir=track_dir,
                         config=config,
                         log_cb=log_cb,
+                        source_audio_path=input_path,
                     )
                     generated.extend(midi_files)
 
@@ -1418,6 +1438,14 @@ class SeparationRunner:
                         if inst_p is not None and inst_p.is_file():
                             generated.append(inst_p)
 
+                    # 在原曲混音上统一分析一次主节拍，确保 6 条分轨与总谱共享同一拍速网格且严格对齐
+                    master_tempo = estimate_audio_master_tempo(
+                        input_path,
+                        models_dir=self.models_dir,
+                        base_dir=self.base_dir,
+                        log_cb=log_cb,
+                    )
+
                     exported_midis: List[Tuple[str, Path]] = []
                     for role, stem_wav, tag_name in stem_route_list:
                         self._check_cancelled()
@@ -1434,6 +1462,8 @@ class SeparationRunner:
                                 precision=config.precision,
                                 muscriptor_variant=config.muscriptor_variant,
                                 game_language=config.game_language,
+                                piano_pedal_mode=config.piano_pedal_mode,
+                                tempo_grid=master_tempo,
                                 log_cb=log_cb,
                             )
                             exported_midis.append((role, written))
@@ -1444,7 +1474,7 @@ class SeparationRunner:
 
                     if len(exported_midis) >= 2:
                         merged_path = track_dir / f"{song_stem}_(Full_Score_SOTA).mid"
-                        merged = merge_midi_files(exported_midis, merged_path)
+                        merged = merge_midi_files(exported_midis, merged_path, tempo_grid=master_tempo)
                         if merged is not None:
                             generated.append(merged)
                             log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")
@@ -1466,6 +1496,12 @@ class SeparationRunner:
                         )
                     )
                 try:
+                    master_tempo = estimate_audio_master_tempo(
+                        input_path,
+                        models_dir=self.models_dir,
+                        base_dir=self.base_dir,
+                        log_cb=log_cb,
+                    )
                     written = transcribe_stem_to_midi(
                         audio_path=input_path,
                         stem_role=config.target_profile,
@@ -1475,6 +1511,8 @@ class SeparationRunner:
                         precision=config.precision,
                         muscriptor_variant=config.muscriptor_variant,
                         game_language=config.game_language,
+                        piano_pedal_mode=config.piano_pedal_mode,
+                        tempo_grid=master_tempo,
                         log_cb=log_cb,
                     )
                     generated.append(written)

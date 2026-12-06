@@ -152,6 +152,8 @@ class MainWindow(QMainWindow):
         self.hw_info = hw_info
         self._sep_busy = False
         self._dl_busy = False
+        self._editor_maximized = False
+        self._pre_max_was_maximized = False
 
         self.setWindowTitle("ScoreStem Studio — 音频分轨与智能扒谱工作台")
         self.setMinimumSize(880, 620)
@@ -182,10 +184,12 @@ class MainWindow(QMainWindow):
         root = QVBoxLayout(central)
         root.setContentsMargins(5, 5, 5, 5)
         root.setSpacing(0)
+        self._root_layout = root
 
         # ---- 顶部总谱扉页抬头（五线谱穿底 + 高音谱号 + 滑动墨线尺 + 音叉印章） ----
         header = ScoreHeaderFrame()
         header.setFixedHeight(76)
+        self._header = header
         h_layout = QHBoxLayout(header)
         h_layout.setContentsMargins(22, 8, 22, 10)
         h_layout.setSpacing(12)
@@ -297,6 +301,7 @@ class MainWindow(QMainWindow):
 
         self.midi_editor_page.request_download_soundfont.connect(self._on_request_download_soundfont)
         self.midi_editor_page.request_quick_download_soundfont.connect(self._on_request_quick_download_soundfont)
+        self.midi_editor_page.maximize_requested.connect(self.set_editor_maximized)
         self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
         self.midi_editor_page.log_message.connect(self.workspace_page.append_log)
 
@@ -308,8 +313,29 @@ class MainWindow(QMainWindow):
         self._dl_busy = active
         self.activity_meter.set_active(self._sep_busy or self._dl_busy)
 
+    def set_editor_maximized(self, active: bool) -> None:
+        """将校谱试听台（含左侧乐器切换栏）铺满整个窗口，再次点击还原正常大小与顶部导航栏。"""
+        target = bool(active)
+        if target == self._editor_maximized:
+            return
+        self._editor_maximized = target
+        if target:
+            self._pre_max_was_maximized = self.isMaximized()
+            self._header.setVisible(False)
+            self._root_layout.setContentsMargins(0, 0, 0, 0)
+            if not self._pre_max_was_maximized:
+                self.showMaximized()
+        else:
+            self._header.setVisible(True)
+            self._root_layout.setContentsMargins(5, 5, 5, 5)
+            if not self._pre_max_was_maximized and self.isMaximized():
+                self.showNormal()
+        self.midi_editor_page.sync_maximized_visual(target)
+
     def switch_page(self, index: int) -> None:
         """切换主功能页并同步滑动导航尺与书页轻翻过渡动画（状态校验延后以免阻塞首帧）。"""
+        if index != self.TAB_EDITOR and self._editor_maximized:
+            self.set_editor_maximized(False)
         self.nav_selector.set_current_value(index, emit=False, animate=True)
         if self.stack.currentIndex() != index:
             self.stack.setCurrentIndexAnimated(index)

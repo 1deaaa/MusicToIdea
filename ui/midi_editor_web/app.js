@@ -5,62 +5,74 @@
 import { MidiAudioEngine } from "./audio_engine.js";
 import { PianoRollRenderer, TRACK_COLORS } from "./piano_roll.js";
 
-// 精选 General MIDI 128 常用乐器中英对照表
-const GM_PROGRAMS = [
-  [0, "000 · 三角钢琴 Acoustic Grand Piano"],
-  [1, "001 · 明亮钢琴 Bright Acoustic Piano"],
-  [2, "002 · 电三角钢琴 Electric Grand Piano"],
-  [4, "004 · 经典电钢 Rhodes EP"],
-  [5, "005 · 合唱电钢 Chorused EP"],
-  [6, "006 · 羽管键琴 Harpsichord"],
-  [11, "011 · 颤音琴 Vibraphone"],
-  [12, "012 · 马林巴 Marimba"],
-  [16, "016 · 爵士风琴 Drawbar Organ"],
-  [19, "019 · 教堂管风琴 Church Organ"],
-  [24, "024 · 尼龙弦吉他 Nylon Guitar"],
-  [25, "025 · 民谣钢弦吉他 Steel Guitar"],
-  [26, "026 · 爵士电吉他 Jazz Electric Guitar"],
-  [27, "027 · 清音电吉他 Clean Electric Guitar"],
-  [28, "028 · 闷音吉他 Muted Electric Guitar"],
-  [29, "029 · 过载电吉他 Overdriven Guitar"],
-  [30, "030 · 失真电吉他 Distortion Guitar"],
-  [32, "032 · 原声贝斯 Acoustic Bass"],
-  [33, "033 · 指弹电贝斯 Finger Electric Bass"],
-  [34, "034 · 拨片电贝斯 Pick Electric Bass"],
-  [35, "035 · 无品贝斯 Fretless Bass"],
-  [38, "038 · 合成贝斯 Synth Bass 1"],
-  [40, "040 · 小提琴 Violin"],
-  [41, "041 · 中提琴 Viola"],
-  [42, "042 · 大提琴 Cello"],
-  [43, "043 · 低音提琴 Contrabass"],
-  [45, "045 · 弦乐拨奏 Pizzicato Strings"],
-  [46, "046 · 竖琴 Orchestral Harp"],
-  [48, "048 · 弦乐合奏 String Ensemble 1"],
-  [49, "049 · 慢弦乐合奏 String Ensemble 2"],
-  [52, "052 · 人声合唱 Choir Aahs"],
-  [53, "053 · 人声吟唱 Voice Oohs"],
-  [54, "054 · 合成人声 Synth Voice"],
-  [56, "056 · 小号 Trumpet"],
-  [57, "057 · 长号 Trombone"],
-  [60, "060 · 圆号 French Horn"],
-  [65, "065 · 中音萨克斯 Alto Sax"],
-  [66, "066 · 次中音萨克斯 Tenor Sax"],
-  [68, "068 · 双簧管 Oboe"],
-  [71, "071 · 单簧管 Clarinet"],
-  [73, "073 · 长笛 Flute"],
-  [80, "080 · 方波主音 Lead Square"],
-  [81, "081 · 锯齿主音 Lead Sawtooth"],
-  [88, "088 · 梦幻铺底 Pad New Age"],
-  [89, "089 · 温暖铺底 Pad Warm"],
-  [104, "104 · 西塔琴 Sitar"],
-  [107, "107 · 古筝/日本筝 Koto"],
+// 按音乐人直觉分组的 GM 乐器目录（支持中文搜索、点击试听与实时切换）
+const INSTRUMENT_CATEGORIES = [
+  { id: "all", label: "全部" },
+  { id: "piano", label: "钢琴键盘" },
+  { id: "guitar", label: "吉他" },
+  { id: "bass", label: "贝斯" },
+  { id: "strings", label: "弦乐" },
+  { id: "vocal", label: "人声" },
+  { id: "wind", label: "管乐" },
+  { id: "synth", label: "合成器" },
+  { id: "drums", label: "鼓组打击乐" },
+];
+
+const INSTRUMENT_CATALOG = [
+  { program: 0, isDrum: false, cat: "piano", name: "三角钢琴", en: "Acoustic Grand Piano" },
+  { program: 1, isDrum: false, cat: "piano", name: "明亮钢琴", en: "Bright Acoustic Piano" },
+  { program: 2, isDrum: false, cat: "piano", name: "电三角钢琴", en: "Electric Grand Piano" },
+  { program: 4, isDrum: false, cat: "piano", name: "经典电钢 Rhodes", en: "Electric Piano 1" },
+  { program: 5, isDrum: false, cat: "piano", name: "合唱电钢", en: "Electric Piano 2" },
+  { program: 6, isDrum: false, cat: "piano", name: "羽管键琴", en: "Harpsichord" },
+  { program: 11, isDrum: false, cat: "piano", name: "颤音琴", en: "Vibraphone" },
+  { program: 12, isDrum: false, cat: "piano", name: "马林巴", en: "Marimba" },
+  { program: 16, isDrum: false, cat: "piano", name: "爵士风琴", en: "Drawbar Organ" },
+  { program: 19, isDrum: false, cat: "piano", name: "教堂管风琴", en: "Church Organ" },
+  { program: 24, isDrum: false, cat: "guitar", name: "古典尼龙吉他", en: "Nylon Guitar" },
+  { program: 25, isDrum: false, cat: "guitar", name: "民谣钢弦吉他", en: "Steel Guitar" },
+  { program: 26, isDrum: false, cat: "guitar", name: "爵士电吉他", en: "Jazz Electric Guitar" },
+  { program: 27, isDrum: false, cat: "guitar", name: "清音电吉他", en: "Clean Electric Guitar" },
+  { program: 28, isDrum: false, cat: "guitar", name: "闷音吉他", en: "Muted Guitar" },
+  { program: 29, isDrum: false, cat: "guitar", name: "过载电吉他", en: "Overdriven Guitar" },
+  { program: 30, isDrum: false, cat: "guitar", name: "失真电吉他", en: "Distortion Guitar" },
+  { program: 32, isDrum: false, cat: "bass", name: "原声低音提琴", en: "Acoustic Bass" },
+  { program: 33, isDrum: false, cat: "bass", name: "指弹电贝斯", en: "Finger Electric Bass" },
+  { program: 34, isDrum: false, cat: "bass", name: "拨片电贝斯", en: "Pick Electric Bass" },
+  { program: 35, isDrum: false, cat: "bass", name: "无品贝斯", en: "Fretless Bass" },
+  { program: 38, isDrum: false, cat: "bass", name: "合成贝斯", en: "Synth Bass 1" },
+  { program: 40, isDrum: false, cat: "strings", name: "小提琴", en: "Violin" },
+  { program: 41, isDrum: false, cat: "strings", name: "中提琴", en: "Viola" },
+  { program: 42, isDrum: false, cat: "strings", name: "大提琴", en: "Cello" },
+  { program: 43, isDrum: false, cat: "strings", name: "低音提琴", en: "Contrabass" },
+  { program: 45, isDrum: false, cat: "strings", name: "弦乐拨奏", en: "Pizzicato Strings" },
+  { program: 46, isDrum: false, cat: "strings", name: "竖琴", en: "Orchestral Harp" },
+  { program: 48, isDrum: false, cat: "strings", name: "弦乐合奏", en: "String Ensemble 1" },
+  { program: 49, isDrum: false, cat: "strings", name: "慢弦乐合奏", en: "String Ensemble 2" },
+  { program: 52, isDrum: false, cat: "vocal", name: "人声合唱 Aahs", en: "Choir Aahs" },
+  { program: 53, isDrum: false, cat: "vocal", name: "人声吟唱 Oohs", en: "Voice Oohs" },
+  { program: 54, isDrum: false, cat: "vocal", name: "合成人声", en: "Synth Voice" },
+  { program: 56, isDrum: false, cat: "wind", name: "小号", en: "Trumpet" },
+  { program: 57, isDrum: false, cat: "wind", name: "长号", en: "Trombone" },
+  { program: 60, isDrum: false, cat: "wind", name: "圆号", en: "French Horn" },
+  { program: 65, isDrum: false, cat: "wind", name: "中音萨克斯", en: "Alto Sax" },
+  { program: 66, isDrum: false, cat: "wind", name: "次中音萨克斯", en: "Tenor Sax" },
+  { program: 68, isDrum: false, cat: "wind", name: "双簧管", en: "Oboe" },
+  { program: 71, isDrum: false, cat: "wind", name: "单簧管", en: "Clarinet" },
+  { program: 73, isDrum: false, cat: "wind", name: "长笛", en: "Flute" },
+  { program: 80, isDrum: false, cat: "synth", name: "方波主音", en: "Lead Square" },
+  { program: 81, isDrum: false, cat: "synth", name: "锯齿主音", en: "Lead Sawtooth" },
+  { program: 88, isDrum: false, cat: "synth", name: "梦幻铺底 Pad", en: "Pad New Age" },
+  { program: 89, isDrum: false, cat: "synth", name: "温暖铺底 Pad", en: "Pad Warm" },
+  { program: 107, isDrum: false, cat: "strings", name: "古筝 / Koto", en: "Koto" },
+  { program: 0, isDrum: true, cat: "drums", name: "标准鼓组 (Ch.10)", en: "Standard Drum Kit" },
 ];
 
 function programShortName(program, isDrum) {
-  if (isDrum) return "GM 打击乐鼓组 (Ch.10)";
-  const found = GM_PROGRAMS.find(([p]) => p === program);
-  if (found) return found[1].replace(/^\d+\s*·\s*/, "");
-  return `GM Program #${program}`;
+  if (isDrum) return "标准鼓组 (Ch.10)";
+  const found = INSTRUMENT_CATALOG.find((item) => !item.isDrum && item.program === program);
+  if (found) return found.name;
+  return `GM 音色 #${program}`;
 }
 
 class ScoreEditorApp {
@@ -68,10 +80,11 @@ class ScoreEditorApp {
     this.token = new URLSearchParams(window.location.search).get("token") || "";
     this.bridge = null;
     this.doc = null;
-    this.audioMeta = null;
     this.soundfonts = [];
     this.activeTrackIndex = 0;
     this.isDirty = false;
+    this.isMaximized = false;
+    this.sidebarCollapsed = false;
     this.nextNoteId = 10000;
 
     // 循环状态
@@ -85,8 +98,12 @@ class ScoreEditorApp {
     this._pendingUndoSnapshot = null;
 
     this.audioEngine = new MidiAudioEngine();
+    this._ctxTrackIdx = -1;
+    this._instModalMode = "change"; // "add" | "change"
+    this._instModalTargetIdx = 0;
+    this._instModalCategory = "all";
     this._bindDomRefs();
-    this._populateProgramSelect();
+    this._initInstrumentModal();
 
     this.roll = new PianoRollRenderer({
       rollCanvas: this.el.rollCanvas,
@@ -107,7 +124,9 @@ class ScoreEditorApp {
       refreshWorkspaceMidis: () => this.refreshWorkspaceMidis(),
       saveDocument: (targetPath = "") => this.saveDocument(targetPath),
       stopPlayback: () => this.stopPlayback(),
+      setMaximizedVisual: (active) => this._syncMaximizeButton(Boolean(active)),
       getDirtyState: () => this.isDirty,
+      getAudioEngine: () => this.audioEngine,
     };
 
     this._initQtBridge().finally(() => {
@@ -137,6 +156,7 @@ class ScoreEditorApp {
       sfDot: q("sf-status-dot"),
       selectSf: q("select-soundfont"),
       btnDownloadSf: q("btn-download-sf"),
+      btnMaximize: q("btn-maximize"),
 
       selectSnap: q("select-snap"),
       btnQuantize: q("btn-quantize"),
@@ -144,20 +164,24 @@ class ScoreEditorApp {
       btnUndo: q("btn-undo"),
       btnRedo: q("btn-redo"),
       btnToggleGhost: q("btn-toggle-ghost"),
-      btnToggleWave: q("btn-toggle-wave"),
       btnToggleMetro: q("btn-toggle-metro"),
 
-      btnLinkAudio: q("btn-link-audio"),
-      audioName: q("audio-name"),
       sliderMidiVol: q("slider-midi-vol"),
-      sliderAudioVol: q("slider-audio-vol"),
       btnMoreMenu: q("btn-more-menu"),
       morePopover: q("more-popover"),
 
+      trackSidebar: q("track-sidebar"),
+      btnCollapseSidebar: q("btn-collapse-sidebar"),
+      btnExpandSidebar: q("btn-expand-sidebar"),
       btnAddTrack: q("btn-add-track"),
       trackList: q("track-list"),
-      selectProgram: q("select-program"),
-      chkIsDrum: q("chk-is-drum"),
+      trackContextMenu: q("track-context-menu"),
+      instModal: q("instrument-modal"),
+      instModalTitle: q("inst-modal-title"),
+      btnCloseInstModal: q("btn-close-inst-modal"),
+      instSearchInput: q("inst-search-input"),
+      instCatTabs: q("inst-cat-tabs"),
+      instGrid: q("inst-grid"),
 
       rollContainer: q("roll-container"),
       rollCanvas: q("roll-canvas"),
@@ -176,24 +200,152 @@ class ScoreEditorApp {
     };
   }
 
-  _populateProgramSelect() {
-    const frag = document.createDocumentFragment();
-    const known = new Set();
-    for (const [prog, label] of GM_PROGRAMS) {
-      known.add(prog);
-      const opt = document.createElement("option");
-      opt.value = String(prog);
-      opt.textContent = label;
-      frag.appendChild(opt);
+  _initInstrumentModal() {
+    this.el.instCatTabs.innerHTML = "";
+    for (const cat of INSTRUMENT_CATEGORIES) {
+      const btn = document.createElement("button");
+      btn.className = `inst-cat-btn ${cat.id === "all" ? "active" : ""}`;
+      btn.dataset.cat = cat.id;
+      btn.textContent = cat.label;
+      btn.addEventListener("click", () => {
+        this._instModalCategory = cat.id;
+        this.el.instCatTabs.querySelectorAll(".inst-cat-btn").forEach((b) => {
+          b.classList.toggle("active", b.dataset.cat === cat.id);
+        });
+        this._renderInstrumentGrid();
+      });
+      this.el.instCatTabs.appendChild(btn);
     }
-    for (let p = 0; p < 128; p++) {
-      if (known.has(p)) continue;
-      const opt = document.createElement("option");
-      opt.value = String(p);
-      opt.textContent = `${String(p).padStart(3, "0")} · GM Instrument #${p}`;
-      frag.appendChild(opt);
+
+    this.el.btnCloseInstModal.addEventListener("click", () => this._closeInstrumentModal());
+    this.el.instModal.addEventListener("click", (e) => {
+      if (e.target === this.el.instModal) this._closeInstrumentModal();
+    });
+    this.el.instSearchInput.addEventListener("input", () => this._renderInstrumentGrid());
+
+    // 右键菜单动作绑定
+    this.el.trackContextMenu.querySelectorAll("[data-ctx]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const act = btn.dataset.ctx;
+        const idx = this._ctxTrackIdx;
+        this._hideTrackContextMenu();
+        if (idx < 0 || !this.doc?.tracks?.[idx]) return;
+        if (act === "change-inst") {
+          this.openInstrumentPicker("change", idx);
+        } else if (act === "rename-track") {
+          const cur = this.doc.tracks[idx].name || "";
+          const next = window.prompt("请输入新的乐器轨道名称：", cur);
+          if (next !== null && next.trim()) {
+            this._pushUndoSnapshot();
+            this.doc.tracks[idx].name = next.trim();
+            this._markDirty(true);
+            this._renderTrackList();
+          }
+        } else if (act === "clear-notes") {
+          if (this.doc.tracks[idx].notes.length > 0) {
+            this._pushUndoSnapshot();
+            this.doc.tracks[idx].notes = [];
+            this.roll.selectedIds.clear();
+            this._markDirty(true);
+            this._renderTrackList();
+            this._updateCountsUi();
+            this.roll.requestRender();
+            this.showToast("已清空该轨音符（Ctrl+Z 可撤销）");
+          }
+        } else if (act === "delete-track") {
+          this.deleteTrack(idx);
+        }
+      });
+    });
+
+    document.addEventListener("click", () => this._hideTrackContextMenu());
+  }
+
+  openInstrumentPicker(mode = "change", trackIdx = 0) {
+    this._instModalMode = mode;
+    this._instModalTargetIdx = trackIdx;
+    this._instModalCategory = "all";
+    this.el.instSearchInput.value = "";
+    this.el.instCatTabs.querySelectorAll(".inst-cat-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.cat === "all");
+    });
+    const tr = this.doc?.tracks?.[trackIdx];
+    this.el.instModalTitle.textContent =
+      mode === "add"
+        ? "添加新乐器轨道 · 请选择音色"
+        : `切换乐器音色 · ${tr ? tr.name : "当前轨"}`;
+    this._renderInstrumentGrid();
+    this.el.instModal.classList.remove("hidden");
+    setTimeout(() => this.el.instSearchInput.focus(), 20);
+  }
+
+  _closeInstrumentModal() {
+    this.el.instModal.classList.add("hidden");
+  }
+
+  _renderInstrumentGrid() {
+    const kw = (this.el.instSearchInput.value || "").trim().toLowerCase();
+    const cat = this._instModalCategory;
+    const curTr = this._instModalMode === "change" ? this.doc?.tracks?.[this._instModalTargetIdx] : null;
+    const grid = this.el.instGrid;
+    grid.innerHTML = "";
+
+    const filtered = INSTRUMENT_CATALOG.filter((item) => {
+      if (cat !== "all" && item.cat !== cat) return false;
+      if (!kw) return true;
+      return item.name.toLowerCase().includes(kw) || item.en.toLowerCase().includes(kw);
+    });
+
+    for (const item of filtered) {
+      const isCurrent =
+        curTr && Boolean(curTr.is_drum) === Boolean(item.isDrum) && (item.isDrum || curTr.program === item.program);
+      const btn = document.createElement("button");
+      btn.className = `inst-option ${isCurrent ? "current" : ""}`;
+      btn.title = `${item.name} (${item.en})`;
+      btn.innerHTML = `<span class="inst-opt-name">${escapeHtml(item.name)}</span><span class="inst-opt-aud" title="试听此音色">▶</span>`;
+
+      btn.addEventListener("click", (e) => {
+        if (e.target.classList.contains("inst-opt-aud")) {
+          e.stopPropagation();
+          this.audioEngine.auditionNote(item.isDrum ? 38 : 60, 102, item.program, item.isDrum, 0.42);
+          return;
+        }
+        if (this._instModalMode === "add") {
+          this.addNewTrackWithInstrument(item);
+        } else {
+          this.changeTrackInstrument(this._instModalTargetIdx, item);
+        }
+        this._closeInstrumentModal();
+      });
+      grid.appendChild(btn);
     }
-    this.el.selectProgram.appendChild(frag);
+
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.gridColumn = "1 / -1";
+      empty.style.color = "#8E8472";
+      empty.style.padding = "18px 0";
+      empty.style.textAlign = "center";
+      empty.textContent = "未找到匹配乐器，可换个关键词试试";
+      grid.appendChild(empty);
+    }
+  }
+
+  _showTrackContextMenu(x, y, trackIdx) {
+    this._ctxTrackIdx = trackIdx;
+    const menu = this.el.trackContextMenu;
+    menu.classList.remove("hidden");
+    const mw = menu.offsetWidth || 170;
+    const mh = menu.offsetHeight || 150;
+    const left = Math.min(x, window.innerWidth - mw - 8);
+    const top = Math.min(y, window.innerHeight - mh - 8);
+    menu.style.left = `${Math.max(6, left)}px`;
+    menu.style.top = `${Math.max(6, top)}px`;
+  }
+
+  _hideTrackContextMenu() {
+    this.el.trackContextMenu.classList.add("hidden");
   }
 
   _initQtBridge() {
@@ -233,10 +385,6 @@ class ScoreEditorApp {
         enabled: this.loopEnabled,
         start: this.loopStart,
         end: this.loopEnd,
-      }),
-      getWaveformPeaks: () => ({
-        peaks: this.audioEngine.refWaveformPeaks,
-        duration: this.audioEngine.refWaveformDuration,
       }),
       onSeek: (t) => {
         this.audioEngine.seek(t);
@@ -369,12 +517,6 @@ class ScoreEditorApp {
       if (this.bridge) this.bridge.requestRevealCurrentFile();
     });
 
-    this.el.btnLinkAudio.addEventListener("click", () => {
-      this.el.morePopover.classList.add("hidden");
-      if (this.bridge) this.bridge.requestOpenAudioDialog();
-      else this.showToast("请在桌面程序窗口内关联参考音频");
-    });
-
     this.el.btnDownloadSf.addEventListener("click", () => {
       if (this.bridge && typeof this.bridge.requestQuickDownloadSoundFont === "function" && this.soundfonts.length === 0) {
         this.bridge.requestQuickDownloadSoundFont();
@@ -385,6 +527,11 @@ class ScoreEditorApp {
         this.showToast("请在桌面端前往「引擎与音源」获取专业音源");
       }
     });
+
+    this.el.btnMaximize.addEventListener("click", () => this.toggleMaximize());
+
+    this.el.btnCollapseSidebar.addEventListener("click", () => this.setSidebarCollapsed(true));
+    this.el.btnExpandSidebar.addEventListener("click", () => this.setSidebarCollapsed(false));
 
     this.el.btnRewind.addEventListener("click", () => {
       this.audioEngine.seek(this.loopEnabled ? this.loopStart : 0);
@@ -457,58 +604,18 @@ class ScoreEditorApp {
       this.roll.requestRender();
     });
 
-    this.el.btnToggleWave.addEventListener("click", () => {
-      this.roll.showWaveform = !this.roll.showWaveform;
-      this.el.btnToggleWave.classList.toggle("active", this.roll.showWaveform);
-      this.roll.requestRender();
-    });
-
     this.el.btnToggleMetro.addEventListener("click", () => {
       const next = !this.audioEngine.metronomeEnabled;
       this.audioEngine.setMixer({ metronomeEnabled: next });
       this.el.btnToggleMetro.classList.toggle("active", next);
     });
 
-    // A/B 混音快捷切换与推子
-    document.querySelectorAll("[data-ab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("[data-ab]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
-        this.audioEngine.setMixer({ abMode: btn.dataset.ab });
-      });
-    });
-
     this.el.sliderMidiVol.addEventListener("input", () => {
       this.audioEngine.setMixer({ midiVolume: Number(this.el.sliderMidiVol.value) / 100 });
     });
 
-    this.el.sliderAudioVol.addEventListener("input", () => {
-      this.audioEngine.setMixer({ audioVolume: Number(this.el.sliderAudioVol.value) / 100 });
-    });
-
-    // 轨道与乐器属性
-    this.el.btnAddTrack.addEventListener("click", () => this.addNewTrack());
-
-    this.el.selectProgram.addEventListener("change", () => {
-      const tr = this._activeTrack();
-      if (!tr) return;
-      this._pushUndoSnapshot();
-      tr.program = Number(this.el.selectProgram.value) || 0;
-      this._markDirty(true);
-      this._renderTrackList();
-      this.audioEngine.auditionNote(60, 96, tr.program, tr.is_drum);
-    });
-
-    this.el.chkIsDrum.addEventListener("change", () => {
-      const tr = this._activeTrack();
-      if (!tr) return;
-      this._pushUndoSnapshot();
-      tr.is_drum = this.el.chkIsDrum.checked;
-      this.el.selectProgram.disabled = tr.is_drum;
-      this._markDirty(true);
-      this._renderTrackList();
-      this.roll.requestRender();
-    });
+    // 点击「+ 添加乐器」直接弹出分类乐器选择器
+    this.el.btnAddTrack.addEventListener("click", () => this.openInstrumentPicker("add", this.activeTrackIndex));
 
     // 底部泳道切换与折叠
     document.querySelectorAll("[data-lane]").forEach((btn) => {
@@ -539,6 +646,21 @@ class ScoreEditorApp {
 
       const ctrl = e.ctrlKey || e.metaKey;
 
+      if (e.code === "F11") {
+        e.preventDefault();
+        this.toggleMaximize();
+        return;
+      }
+      if (e.code === "Escape") {
+        if (!this.el.instModal.classList.contains("hidden")) {
+          this._closeInstrumentModal();
+          return;
+        }
+        if (this.isMaximized) {
+          this.toggleMaximize();
+          return;
+        }
+      }
       if (e.code === "Space") {
         e.preventDefault();
         this.togglePlay();
@@ -637,10 +759,37 @@ class ScoreEditorApp {
     }
   }
 
+  setSidebarCollapsed(collapsed) {
+    this.sidebarCollapsed = Boolean(collapsed);
+    this.el.trackSidebar.classList.toggle("collapsed", this.sidebarCollapsed);
+    this.el.btnExpandSidebar.classList.toggle("hidden", !this.sidebarCollapsed);
+    // 立即同步重排并重绘 Canvas，避免任何一帧黑屏
+    this.roll.resize();
+    requestAnimationFrame(() => this.roll.resize());
+  }
+
+  toggleMaximize() {
+    const next = !this.isMaximized;
+    this._syncMaximizeButton(next);
+    if (this.bridge && typeof this.bridge.requestToggleMaximize === "function") {
+      this.bridge.requestToggleMaximize(next);
+    } else if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => { });
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => { });
+    }
+  }
+
+  _syncMaximizeButton(active) {
+    this.isMaximized = Boolean(active);
+    this.el.btnMaximize.textContent = this.isMaximized ? "❐ 还原" : "⛶ 最大化";
+    this.el.btnMaximize.classList.toggle("btn-ink", this.isMaximized);
+    this.el.btnMaximize.classList.toggle("btn-secondary", !this.isMaximized);
+  }
+
   async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
     this.stopPlayback();
     this.doc = data.document;
-    this.audioMeta = data.audio;
     this.activeTrackIndex = 0;
     this.undoStack = [];
     this.redoStack = [];
@@ -652,22 +801,6 @@ class ScoreEditorApp {
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
     this.el.btnReveal.disabled = !this.doc.file_path;
     this._renderWorkspaceMidiSelect(data.workspace_midis || []);
-
-    if (this.audioMeta && this.audioMeta.url) {
-      this.el.audioName.textContent = `♪ ${this.audioMeta.name}`;
-      this.el.audioName.title = this.audioMeta.path;
-      this.setStatus(`正在解码参考原声：${this.audioMeta.name}…`);
-      const ok = await this.audioEngine.loadReferenceAudio(this.audioMeta.url);
-      if (ok) {
-        this.setStatus(`已同步参考原声：${this.audioMeta.name}`);
-      } else {
-        this.setStatus(`参考音频格式暂不支持浏览器直解：${this.audioMeta.name}`);
-      }
-    } else {
-      this.el.audioName.textContent = "未关联原声";
-      this.el.audioName.title = "点击「更多 → 关联参考原声」或直接拖入音频";
-      await this.audioEngine.loadReferenceAudio(null);
-    }
 
     await this._applySoundFontsList(data.soundfonts || [], {
       autoLoadFirst: !preserveSoundFont || !this.audioEngine.sfLoaded,
@@ -745,7 +878,7 @@ class ScoreEditorApp {
     const fallbackOpt = document.createElement("option");
     fallbackOpt.value = "";
     fallbackOpt.textContent =
-      this.soundfonts.length > 0 ? "内置基础合成（零内存）" : "内置基础合成（建议下载专业音源）";
+      this.soundfonts.length > 0 ? "系统默认音源（低质量单乐器）" : "仅有单一乐器，请前往下载页面下载音源";
     sel.appendChild(fallbackOpt);
 
     for (const sf of this.soundfonts) {
@@ -755,7 +888,7 @@ class ScoreEditorApp {
       sel.appendChild(opt);
     }
 
-    this.el.btnDownloadSf.textContent = this.soundfonts.length > 0 ? "更多音源" : "下专业音源 (38M)";
+    this.el.btnDownloadSf.textContent = this.soundfonts.length > 0 ? "下载音源" : "下专业音源 (38M)";
     this.el.btnDownloadSf.classList.toggle("btn-brass", this.soundfonts.length === 0);
     this.el.btnDownloadSf.classList.toggle("btn-ghost", this.soundfonts.length > 0);
 
@@ -796,9 +929,10 @@ class ScoreEditorApp {
           <span class="track-swatch" style="background:${pal.fill}"></span>
           <span class="track-name" title="${escapeHtml(tr.name)}">${escapeHtml(tr.name)}</span>
           <span class="track-count">${tr.notes.length}</span>
+          <button class="track-del-btn" data-act="delete" title="删除此乐器轨 (可 Ctrl+Z 撤销)">×</button>
         </div>
         <div class="track-bottom">
-          <span class="track-prog">${escapeHtml(programShortName(tr.program, tr.is_drum))}</span>
+          <button class="track-inst-pill" data-act="pick-inst" title="点击切换此轨乐器音色">${escapeHtml(programShortName(tr.program, tr.is_drum))} ▾</button>
           <div class="track-ms">
             <button class="ms-btn ${tr.muted ? "muted" : ""}" data-act="mute" title="静音此轨">M</button>
             <button class="ms-btn ${tr.solo ? "solo" : ""}" data-act="solo" title="独奏此轨">S</button>
@@ -806,8 +940,27 @@ class ScoreEditorApp {
         </div>
       `;
 
+      item.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        this.activeTrackIndex = idx;
+        this._renderTrackList();
+        this._showTrackContextMenu(ev.clientX, ev.clientY, idx);
+      });
+
       item.addEventListener("click", (ev) => {
         const act = ev.target?.dataset?.act;
+        if (act === "delete") {
+          ev.stopPropagation();
+          this.deleteTrack(idx);
+          return;
+        }
+        if (act === "pick-inst") {
+          ev.stopPropagation();
+          this.activeTrackIndex = idx;
+          this._renderTrackList();
+          this.openInstrumentPicker("change", idx);
+          return;
+        }
         if (act === "mute") {
           ev.stopPropagation();
           tr.muted = !tr.muted;
@@ -828,7 +981,6 @@ class ScoreEditorApp {
         this.roll.selectedIds.clear();
         this.el.statusSel.textContent = "已选 0 音符";
         this._renderTrackList();
-        this._syncTrackInspector();
         this.roll.centerOnTrack(tr);
       });
 
@@ -837,34 +989,78 @@ class ScoreEditorApp {
   }
 
   _syncTrackInspector() {
-    const tr = this._activeTrack();
-    if (!tr) return;
-    this.el.selectProgram.value = String(tr.program || 0);
-    this.el.chkIsDrum.checked = Boolean(tr.is_drum);
-    this.el.selectProgram.disabled = Boolean(tr.is_drum);
+    // 乐器属性已直接融合到每张轨道卡片与右键选择器中
   }
 
-  addNewTrack() {
+  addNewTrackWithInstrument(inst) {
     if (!this.doc) return;
     this._pushUndoSnapshot();
     const idx = this.doc.tracks.length;
     this.doc.tracks.push({
       id: `track-${idx}-${Date.now()}`,
-      name: `新乐器轨 ${idx + 1}`,
-      program: 0,
-      is_drum: false,
+      name: inst.name,
+      program: inst.isDrum ? 0 : inst.program,
+      is_drum: Boolean(inst.isDrum),
       muted: false,
       solo: false,
-      role: "other",
+      role: inst.isDrum ? "drums" : "other",
       notes: [],
       control_changes: [],
     });
     this.activeTrackIndex = idx;
     this._markDirty(true);
     this._renderTrackList();
-    this._syncTrackInspector();
     this._updateCountsUi();
+    this.audioEngine.applyTrackInstrumentChange();
+    this.audioEngine.auditionNote(inst.isDrum ? 38 : 60, 100, inst.program, inst.isDrum, 0.36);
+    this.roll.centerOnTrack(this._activeTrack());
+    this.showToast(`已添加乐器轨：${inst.name}`);
+  }
+
+  changeTrackInstrument(trackIdx, inst) {
+    const tr = this.doc?.tracks?.[trackIdx];
+    if (!tr) return;
+    this._pushUndoSnapshot();
+    tr.program = inst.isDrum ? 0 : inst.program;
+    tr.is_drum = Boolean(inst.isDrum);
+    this._markDirty(true);
+    this._renderTrackList();
+    this.audioEngine.applyTrackInstrumentChange();
+    if (!this.audioEngine.isPlaying) {
+      this.audioEngine.auditionNote(tr.is_drum ? 38 : 60, 102, tr.program, tr.is_drum, 0.38);
+    }
     this.roll.requestRender();
+    this.showToast(`已切换为：${inst.name}`);
+  }
+
+  deleteTrack(trackIdx) {
+    if (!this.doc || !Array.isArray(this.doc.tracks)) return;
+    const tr = this.doc.tracks[trackIdx];
+    if (!tr) return;
+    if (this.doc.tracks.length <= 1) {
+      // 仅剩最后一轨时清空音符并重置为空白钢琴，防止文档变成 0 轨无法编辑
+      this._pushUndoSnapshot();
+      tr.notes = [];
+      tr.control_changes = [];
+      this.roll.selectedIds.clear();
+      this._markDirty(true);
+      this._renderTrackList();
+      this._updateCountsUi();
+      this.roll.requestRender();
+      this.showToast("已清空最后一条乐器轨（Ctrl+Z 可撤销）");
+      return;
+    }
+    this._pushUndoSnapshot();
+    const removedName = tr.name;
+    this.doc.tracks.splice(trackIdx, 1);
+    this.activeTrackIndex = Math.max(0, Math.min(this.activeTrackIndex, this.doc.tracks.length - 1));
+    this.roll.selectedIds.clear();
+    this._markDirty(true);
+    this._renderTrackList();
+    this._updateCountsUi();
+    this.audioEngine.applyTrackInstrumentChange();
+    this.roll.centerOnTrack(this._activeTrack());
+    this.showToast(`已删除乐器轨：${removedName}（Ctrl+Z 可撤销）`);
   }
 
   async togglePlay() {

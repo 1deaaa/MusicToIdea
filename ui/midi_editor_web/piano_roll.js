@@ -77,7 +77,6 @@ export class PianoRollRenderer {
     this.tool = "select"; // "select" | "draw" | "erase"
     this.snapBeats = 0.25; // 默认 1/16 音符（0.25 拍），0 表示自由吸附
     this.showGhost = true;
-    this.showWaveform = true;
     this.laneMode = "velocity"; // "velocity" | "cc64"
     this.laneCollapsed = false;
 
@@ -102,7 +101,6 @@ export class PianoRollRenderer {
       getPlayheadTime: () => 0,
       isPlaying: () => false,
       getLoopState: () => ({ enabled: false, start: 0, end: 0 }),
-      getWaveformPeaks: () => ({ peaks: null, duration: 0 }),
       onSeek: () => {},
       onLoopChange: () => {},
       onSelectionChange: () => {},
@@ -130,22 +128,49 @@ export class PianoRollRenderer {
   resize() {
     const dpr = window.devicePixelRatio || 1;
     const rect = this.rollContainer.getBoundingClientRect();
-    this._width = Math.max(200, Math.floor(rect.width));
-    this._height = Math.max(140, Math.floor(rect.height));
-    this.rollCanvas.width = Math.floor(this._width * dpr);
-    this.rollCanvas.height = Math.floor(this._height * dpr);
-    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const nextW = Math.max(200, Math.floor(rect.width));
+    const nextH = Math.max(140, Math.floor(rect.height));
+    const targetRollW = Math.floor(nextW * dpr);
+    const targetRollH = Math.floor(nextH * dpr);
+
+    let resized = false;
+    if (this.rollCanvas.width !== targetRollW || this.rollCanvas.height !== targetRollH) {
+      this._width = nextW;
+      this._height = nextH;
+      this.rollCanvas.width = targetRollW;
+      this.rollCanvas.height = targetRollH;
+      this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      resized = true;
+    }
 
     const lRect = this.laneWrap.getBoundingClientRect();
-    this._laneWidth = Math.max(200, Math.floor(lRect.width));
-    this._laneHeight = Math.max(0, Math.floor(lRect.height));
-    if (this._laneHeight > 0) {
-      this.laneCanvas.width = Math.floor(this._laneWidth * dpr);
-      this.laneCanvas.height = Math.floor(this._laneHeight * dpr);
-      this.laneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const nextLW = Math.max(200, Math.floor(lRect.width));
+    const nextLH = Math.max(0, Math.floor(lRect.height));
+    if (nextLH > 0) {
+      const targetLaneW = Math.floor(nextLW * dpr);
+      const targetLaneH = Math.floor(nextLH * dpr);
+      if (this.laneCanvas.width !== targetLaneW || this.laneCanvas.height !== targetLaneH) {
+        this._laneWidth = nextLW;
+        this._laneHeight = nextLH;
+        this.laneCanvas.width = targetLaneW;
+        this.laneCanvas.height = targetLaneH;
+        this.laneCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        resized = true;
+      }
+    } else {
+      this._laneHeight = 0;
     }
+
     this._clampScroll();
-    this.requestRender();
+    if (resized) {
+      // 关键：修改 canvas.width/height 会立即清空像素缓冲区为纯黑(alpha:false)，
+      // 必须在同一同步帧内立刻重绘，杜绝 ResizeObserver 触发时的黑屏闪烁
+      this._dirty = false;
+      this._renderRoll();
+      this._renderLane();
+    } else {
+      this.requestRender();
+    }
   }
 
   /** 打开新 MIDI 或切轨时，自动垂直定位到该轨道音符的中位音高 */
@@ -768,28 +793,7 @@ export class PianoRollRenderer {
       ctx.stroke();
     }
 
-    // 3. 原声参考波形淡墨水印底图
-    if (this.showWaveform) {
-      const { peaks, duration } = this.callbacks.getWaveformPeaks();
-      if (peaks && peaks.length > 0 && duration > 0) {
-        const midY = RH + (H - RH) * 0.5;
-        const maxAmpH = (H - RH) * 0.42;
-        ctx.fillStyle = "rgba(123, 99, 58, 0.11)";
-        const bucketDur = duration / peaks.length;
-        const startIdx = Math.max(0, Math.floor(minVisTime / bucketDur));
-        const endIdx = Math.min(peaks.length - 1, Math.ceil(maxVisTime / bucketDur));
-        const barW = Math.max(1.2, bucketDur * this.pxPerSec);
-        for (let i = startIdx; i <= endIdx; i++) {
-          const amp = peaks[i];
-          if (amp < 0.015) continue;
-          const bx = this.timeToX(i * bucketDur);
-          const bh = amp * maxAmpH;
-          ctx.fillRect(bx, midY - bh, barW, bh * 2);
-        }
-      }
-    }
-
-    // 4. 垂直小节线、拍线与细分吸附线
+    // 3. 垂直小节线、拍线与细分吸附线
     const subDiv = this.snapBeats > 0 ? this.snapBeats : 0.5;
     const minSubPx = subDiv * secPerBeat * this.pxPerSec;
     const drawSub = minSubPx >= 10;

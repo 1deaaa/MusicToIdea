@@ -653,3 +653,81 @@ def import_local_model_file(
     if spec.category == CATEGORY_SEPARATION:
         auto_register_models(root)
     return spec, dest_path
+
+
+def rescan_and_mount_local_assets(models_dir: str | Path) -> Tuple[List[str], List[str]]:
+    """扫描 models 根目录及常见子目录中用户自行放入的原始模型/音源文件，自动校验、归位并注册。
+
+    用户从网盘下载缺失资源后只需保持原始文件名不变直接放入 models/ 目录，
+    点击界面「刷新装载」即可自动识别、解压 ZIP 套件、补齐配置并启用。
+
+    Returns:
+        (mounted_labels, error_messages)
+    """
+    root = Path(models_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    mounted: List[str] = []
+    errors: List[str] = []
+
+    # 扫描 models/ 根目录及 models/midi/ 中尚未归位的候选文件
+    scan_dirs = [root]
+    midi_dir = root / "midi"
+    if midi_dir.is_dir():
+        scan_dirs.append(midi_dir)
+
+    supported_exts = {".ckpt", ".onnx", ".safetensors", ".pt", ".zip", ".sf3", ".sf2", ".dls"}
+    for folder in scan_dirs:
+        try:
+            entries = sorted(folder.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for fp in entries:
+            if not fp.is_file():
+                continue
+            ext = fp.suffix.lower()
+            if ext not in supported_exts:
+                continue
+
+            matched_id = match_model_id_for_file(fp, target_model_id=None)
+            if matched_id is not None:
+                spec = MODEL_SPECS[matched_id]
+                expected_dest = get_model_target_dir(spec, root) / spec.filename
+                # 若已在规范位置且有效则跳过移动，仅针对错放位置或 ZIP 套件做自动归位/解压
+                if spec.model_format == "zip_onnx":
+                    if get_model_status(matched_id, root).is_ready:
+                        continue
+                    try:
+                        import_local_model_file(fp, root, target_model_id=matched_id)
+                        mounted.append(f"{spec.short_name} ({fp.name})")
+                    except Exception as exc:
+                        errors.append(f"{fp.name}: {exc}")
+                    continue
+
+                try:
+                    already_in_place = fp.resolve() == expected_dest.resolve()
+                except OSError:
+                    already_in_place = False
+
+                if not already_in_place:
+                    try:
+                        import_local_model_file(fp, root, target_model_id=matched_id)
+                        # 原位置若在 models 根目录冗余副本，归位成功后清理以避免重复占用磁盘
+                        if fp.parent.resolve() == root.resolve() and fp.resolve() != expected_dest.resolve():
+                            fp.unlink(missing_ok=True)
+                        mounted.append(f"{spec.short_name} ({spec.filename})")
+                    except Exception as exc:
+                        errors.append(f"{fp.name}: {exc}")
+                continue
+
+            # 未匹配内置名但属于自定义 SoundFont 且放在 models 根目录 -> 自动移入 models/soundfonts/
+            if ext in (".sf3", ".sf2", ".dls") and folder.resolve() == root.resolve():
+                try:
+                    dest = import_custom_soundfont_file(fp, root)
+                    if fp.resolve() != dest.resolve():
+                        fp.unlink(missing_ok=True)
+                    mounted.append(f"自定义音源 ({dest.name})")
+                except Exception as exc:
+                    errors.append(f"{fp.name}: {exc}")
+
+    auto_register_models(root)
+    return mounted, errors

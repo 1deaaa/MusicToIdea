@@ -1509,6 +1509,16 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
             self.assertEqual(found[0]["id"], "musescore_general_sf3")
             self.assertEqual(found[1]["filename"], "MyCustomPiano.sf2")
 
+            # 验证「刷新装载」：直接把未改名音源放到 models/ 根目录应自动归位到 models/soundfonts/
+            from core.downloader import rescan_and_mount_local_assets
+
+            self._create_fake_sf(mdir / "UserDroppedBank.sf2", payload_size=8192)
+            mounted, errs = rescan_and_mount_local_assets(mdir)
+            self.assertFalse(errs)
+            self.assertTrue(any("UserDroppedBank.sf2" in m for m in mounted))
+            self.assertTrue((mdir / "soundfonts" / "UserDroppedBank.sf2").is_file())
+            self.assertFalse((mdir / "UserDroppedBank.sf2").exists())
+
     def test_midi_document_roundtrip_and_reference_audio_matching(self) -> None:
         from core.midi.exporter import export_canonical_tracks_to_midi
         from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid

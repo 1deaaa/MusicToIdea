@@ -10,16 +10,12 @@ from PySide6.QtCore import QEasingCurve, QObject, QRectF, QThread, QUrl, QVarian
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
-    QDragEnterEvent,
-    QDragLeaveEvent,
-    QDropEvent,
     QGuiApplication,
     QPainter,
     QPaintEvent,
     QPen,
 )
 from PySide6.QtWidgets import (
-    QFileDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -37,8 +33,7 @@ from core.downloader import (
     ROUTE_GLOBAL,
     download_model,
     get_part_file_path,
-    import_custom_soundfont_file,
-    import_local_model_file,
+    rescan_and_mount_local_assets,
 )
 from core.model_catalog import (
     MIDI_CARD_GROUPS,
@@ -59,8 +54,6 @@ from ui.widgets import (
     SlidingSegmentedControl,
     SmoothProgressBar,
     VerticalScrollArea,
-    _accept_url_drag_event,
-    _extract_dropped_local_paths,
     _lerp_color,
     build_folio_header,
     repolish,
@@ -142,74 +135,11 @@ class _DownloadWorker(QObject):
             self.batch_finished.emit(False, "\n\n".join(error_notes) or "部分模型下载失败")
 
 
-class NetdiskDropBanner(QFrame):
-    """123 网盘分流虚线信封区：悬停拖入时平滑呈古纸选中底纹与浓墨框线。"""
-
-    files_dropped = Signal(list)
-
-    def __init__(self, parent: Optional[QWidget] = None) -> None:
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-        self._drag_t = 0.0
-        self._drag_anim = QVariantAnimation(self)
-        self._drag_anim.setDuration(160)
-        self._drag_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._drag_anim.valueChanged.connect(self._on_anim)
-
-    def _on_anim(self, val: float) -> None:
-        self._drag_t = float(val)
-        self.update()
-
-    def _set_active(self, active: bool) -> None:
-        self._drag_anim.stop()
-        self._drag_anim.setStartValue(self._drag_t)
-        self._drag_anim.setEndValue(1.0 if active else 0.0)
-        self._drag_anim.start()
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
-        if _accept_url_drag_event(event):
-            self._set_active(True)
-            return
-        super().dragEnterEvent(event)
-
-    def dragMoveEvent(self, event) -> None:  # noqa: N802
-        if _accept_url_drag_event(event):
-            return
-        super().dragMoveEvent(event)
-
-    def dragLeaveEvent(self, event: QDragLeaveEvent) -> None:  # noqa: N802
-        self._set_active(False)
-        super().dragLeaveEvent(event)
-
-    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
-        self._set_active(False)
-        if _accept_url_drag_event(event):
-            paths = _extract_dropped_local_paths(event)
-            if paths:
-                self.files_dropped.emit(paths)
-            return
-        super().dropEvent(event)
-
-    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-
-        bg = _lerp_color(QColor(PALETTE["paper_folio"]), QColor(PALETTE["paper_selected"]), self._drag_t)
-        border = _lerp_color(QColor(PALETTE["barline_heavy"]), QColor(PALETTE["ink_deep"]), self._drag_t)
-
-        pen = QPen(border, 1.5, Qt.PenStyle.DashLine)
-        painter.setPen(pen)
-        painter.setBrush(bg)
-        painter.drawRoundedRect(QRectF(0.75, 0.75, self.width() - 1.5, self.height() - 1.5), 2.0, 2.0)
-
-
 class ModelCardWidget(QFrame):
-    """单个开源模型族卡片：支持多尺寸规格卡内切换、轨道最佳定位标明与断点下载。"""
+    """单个开源模型族卡片：清晰标明原始文件名、支持多规格切换与断点下载。"""
 
     download_clicked = Signal(str)
     cancel_clicked = Signal(str)
-    import_clicked = Signal(str)
 
     def __init__(self, group: ModelCardGroup, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -289,17 +219,19 @@ class ModelCardWidget(QFrame):
             var_row.addWidget(self.variant_selector, stretch=1)
             self._layout.addLayout(var_row)
 
-        # 第二行：简洁一句话用途（文件技术详情、上游仓库与完整协议说明收进悬停提示）
+        # 第二行：简洁一句话用途（上游仓库与完整协议说明收进悬停提示）
         self.role_label = QLabel("")
         self.role_label.setFont(resolve_serif_font(9.0))
         self.role_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         self.role_label.setWordWrap(True)
         self._layout.addWidget(self.role_label)
 
-        # 保留紧凑技术注脚（仅显示体积，详情悬停查看）
+        # 模型文件名细则（支持鼠标划选复制，方便自行下载缺失资源并明确提示切勿改名）
         self.meta_label = QLabel("")
-        self.meta_label.setObjectName("FaintHint")
-        self.meta_label.setFont(resolve_serif_font(8.4))
+        self.meta_label.setObjectName("MutedHint")
+        self.meta_label.setFont(resolve_serif_font(8.6))
+        self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.meta_label.setWordWrap(True)
         self._layout.addWidget(self.meta_label)
 
         # 第四行：下载进度区
@@ -318,7 +250,7 @@ class ModelCardWidget(QFrame):
         self.progress_wrap.setVisible(False)
         self._layout.addWidget(self.progress_wrap)
 
-        # 第五行：操作按钮
+        # 第五行：操作按钮（移除繁琐导入按钮，统一用顶部「刷新装载」自动识别本地文件）
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         btn_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
@@ -326,11 +258,6 @@ class ModelCardWidget(QFrame):
         self.action_btn = EngravedInkButton("下载模型", hero=False)
         self.action_btn.clicked.connect(self._on_action_clicked)
         btn_row.addWidget(self.action_btn)
-
-        self.import_btn = QPushButton("从本地 / 网盘导入")
-        self.import_btn.setObjectName("SecondaryButton")
-        self.import_btn.clicked.connect(lambda: self.import_clicked.emit(self._active_model_id))
-        btn_row.addWidget(self.import_btn)
 
         btn_row.addStretch()
         self._layout.addLayout(btn_row)
@@ -386,14 +313,20 @@ class ModelCardWidget(QFrame):
 
         cfg_note = f"\n配套配置：{spec.yaml_filename}" if spec.requires_yaml else ""
         tech_tip = (
-            f"权重文件：{spec.filename} ({spec.size_mb_text}){cfg_note}\n"
+            f"原始文件名：{spec.filename} ({spec.size_mb_text}){cfg_note}\n"
             f"定位：{spec.track_role or spec.metrics_badge}\n"
             f"上游来源：{spec.upstream_repo}\n"
             f"{spec.license_notice or f'开源协议：{spec.license_id}'}"
         )
         self.role_label.setText(spec.role_summary)
         self.role_label.setToolTip(tech_tip)
-        self.meta_label.setText(f"体积：{spec.size_mb_text}  ·  {spec.filename}（悬停查看技术与来源说明）")
+        if spec.model_format == "builtin_pt":
+            self.meta_label.setText(f"文件名：{spec.filename}（{spec.size_mb_text} · 已随程序内置，无需额外下载）")
+        else:
+            subdir_hint = f"models/{spec.relative_subdir}/" if spec.relative_subdir else "models/"
+            self.meta_label.setText(
+                f"文件名：{spec.filename}（{spec.size_mb_text} · 自行下载请放至 {subdir_hint} 或 models/ 根目录，请勿改名）"
+            )
         self.meta_label.setToolTip(tech_tip)
 
     def _on_hover_step(self, val: float) -> None:
@@ -501,7 +434,6 @@ class ModelCardWidget(QFrame):
             self.progress_wrap.setVisible(True)
             self.action_btn.setEnabled(True)
             self.action_btn.set_running_visual(True, "暂停 / 取消下载")
-            self.import_btn.setEnabled(False)
         elif is_ready:
             self.status_pill.setText("✓ 内置就绪" if is_builtin else "✓ 已就绪")
             self.status_pill.setObjectName("BadgeReady")
@@ -510,7 +442,6 @@ class ModelCardWidget(QFrame):
             self.action_btn.set_running_visual(False)
             self.action_btn.setText("✓ 随包内置就绪" if is_builtin else "✓ 已就绪")
             self.action_btn.setEnabled(False)
-            self.import_btn.setEnabled(not any_downloading)
         else:
             self.progress_wrap.setVisible(False)
             self.action_btn.set_running_visual(False)
@@ -528,10 +459,8 @@ class ModelCardWidget(QFrame):
             else:
                 self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未获取")
                 self.status_pill.setObjectName("BadgeMissing")
-                self.action_btn.setText(f"下载模型 ({self.spec.size_mb_text})")
+                self.action_btn.setText(f"下载 ({self.spec.size_mb_text})")
                 self.action_btn.setEnabled(not any_downloading)
-
-            self.import_btn.setEnabled(not any_downloading)
 
         repolish(self.status_pill)
 
@@ -643,38 +572,42 @@ class ModelManagerPage(QWidget):
         rc_outer.addWidget(rc_flow_wrap)
         outer.addWidget(route_card)
 
-        # 紧凑型 123 网盘分流与本地权重直拖导入条（版权与免责详细说明已收归 README.md）
-        netdisk_card = NetdiskDropBanner()
-        netdisk_card.files_dropped.connect(self._import_dropped_files)
-        nd_layout = QHBoxLayout(netdisk_card)
-        nd_layout.setContentsMargins(14, 7, 14, 7)
-        nd_layout.setSpacing(10)
+        # 简洁自行下载提示 + 一键刷新装载条（不再做繁琐手动导入流程）
+        manual_card = QFrame()
+        manual_card.setObjectName("SectionCard")
+        manual_card.setStyleSheet(
+            "QFrame#SectionCard { background-color: #F4EFE4; border: 1px solid #C6BCA6; border-radius: 2px; }"
+        )
+        nd_layout = QHBoxLayout(manual_card)
+        nd_layout.setContentsMargins(13, 8, 13, 8)
+        nd_layout.setSpacing(8)
 
         nd_text = QLabel(
-            f"✉ <b>手动 / 网盘导入：</b>直接将下载好的权重包或 .sf3 / .sf2 音源拖到此处即可自动校验归位"
+            "<b>自行下载提示：</b>若在线下载失败，可对照下方卡片的<b>原始文件名</b>自行到网盘下载，"
+            "<b>请勿更改文件名</b>，直接放入 <code>models</code> 目录后点击右侧<b>「↻ 刷新装载」</b>即可自动识别启用。"
         )
-        nd_text.setToolTip(f"123 网盘分流地址：{NETDISK_URL}")
         nd_text.setObjectName("MutedHint")
-        nd_text.setFont(resolve_serif_font(8.9))
+        nd_text.setFont(resolve_serif_font(8.8))
         nd_text.setWordWrap(True)
+        nd_text.setToolTip(f"123 网盘分流地址：{NETDISK_URL}")
         nd_layout.addWidget(nd_text, stretch=1)
+
+        btn_open_nd = QPushButton("前往网盘")
+        btn_open_nd.setObjectName("SecondaryButton")
+        btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
+        nd_layout.addWidget(btn_open_nd)
 
         btn_copy_nd = QPushButton("复制链接")
         btn_copy_nd.setObjectName("SecondaryButton")
         btn_copy_nd.clicked.connect(self._copy_netdisk_link)
         nd_layout.addWidget(btn_copy_nd)
 
-        btn_open_nd = QPushButton("打开网盘")
-        btn_open_nd.setObjectName("SecondaryButton")
-        btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
-        nd_layout.addWidget(btn_open_nd)
+        self.btn_refresh_mount = EngravedInkButton("↻ 刷新装载", hero=False)
+        self.btn_refresh_mount.setToolTip("自动扫描 models 目录中自行放入的模型与音源并完成装载")
+        self.btn_refresh_mount.clicked.connect(self.rescan_local_assets)
+        nd_layout.addWidget(self.btn_refresh_mount)
 
-        btn_pick_ckpt = QPushButton("选择文件导入")
-        btn_pick_ckpt.setObjectName("SecondaryButton")
-        btn_pick_ckpt.clicked.connect(lambda: self._browse_and_import(target_model_id=None))
-        nd_layout.addWidget(btn_pick_ckpt)
-
-        outer.addWidget(netdisk_card)
+        outer.addWidget(manual_card)
 
         # 分栏藏书卡滚动区（分离 3 张 + 转 MIDI 5 张，多尺寸卡内切换）
         self.cards_scroll = VerticalScrollArea()
@@ -691,7 +624,6 @@ class ModelManagerPage(QWidget):
             card = ModelCardWidget(group)
             card.download_clicked.connect(self._on_download_single)
             card.cancel_clicked.connect(lambda _mid: self.cancel_download())
-            card.import_clicked.connect(lambda m_id: self._browse_and_import(target_model_id=m_id))
             self._group_cards[group.group_id] = card
             for vid in group.variant_ids:
                 self._cards[vid] = card
@@ -941,69 +873,40 @@ class ModelManagerPage(QWidget):
             self._cancel_event.set()
             self.log_message.emit("[下载馆] 正在暂停下载并保存 .part 断点缓存...")
 
-    def _browse_and_import(self, target_model_id: Optional[str]) -> None:
-        title = (
-            f"选择 {MODEL_SPECS[target_model_id].short_name} ({MODEL_SPECS[target_model_id].filename})"
-            if target_model_id
-            else "选择从网盘下载的模型文件（.ckpt / .onnx / .safetensors / .zip）"
-        )
-        files, _ = QFileDialog.getOpenFileNames(
-            self,
-            title,
-            str(self.models_dir),
-            "模型权重与音源 (*.ckpt *.onnx *.safetensors *.pt *.zip *.sf3 *.sf2 *.dls);;所有文件 (*.*)",
-        )
-        if not files:
-            return
-        self._import_paths([Path(f) for f in files], target_model_id=target_model_id)
-
-    def _import_dropped_files(self, paths: List[Path]) -> None:
-        self._import_paths(paths, target_model_id=None)
-
-    def _import_paths(self, paths: List[Path], target_model_id: Optional[str]) -> None:
+    def rescan_local_assets(self) -> None:
+        """扫描 models 目录并自动校验、归位和装载用户自行下载的本地模型与音源文件。"""
         if self.is_downloading():
-            QMessageBox.warning(self, "正在下载", "请先等待或暂停当前下载后再导入模型文件。")
+            QMessageBox.information(self, "正在下载", "当前有在线下载任务进行中，请等待或暂停后再刷新装载。")
             return
 
-        imported_names: List[str] = []
-        errors: List[str] = []
-
-        for path in paths:
-            try:
-                spec, dest = import_local_model_file(
-                    path,
-                    self.models_dir,
-                    target_model_id=target_model_id if len(paths) == 1 else None,
-                )
-                imported_names.append(f"{spec.short_name} ({dest.name})")
-                self.log_message.emit(f"[模型导入] 已校验并导入：{spec.short_name} -> {dest}")
-            except ValueError:
-                if path.suffix.lower() in (".sf3", ".sf2", ".dls"):
-                    try:
-                        dest = import_custom_soundfont_file(path, self.models_dir)
-                        imported_names.append(f"自定义音源 ({dest.name})")
-                        self.log_message.emit(f"[音源导入] 已导入自定义 SoundFont：{dest}")
-                        continue
-                    except Exception as sf_exc:
-                        errors.append(f"{path.name}: {sf_exc}")
-                        continue
-                errors.append(f"{path.name}: 无法识别该模型或音源文件，请检查文件名与完整性。")
-            except Exception as exc:
-                errors.append(f"{path.name}: {exc}")
-
+        mounted, errors = rescan_and_mount_local_assets(self.models_dir)
         self.refresh_all_statuses()
         self.models_changed.emit()
 
-        if imported_names and not errors:
+        for item in mounted:
+            self.log_message.emit(f"[刷新装载] 已自动识别并装载：{item}")
+        for err in errors:
+            self.log_message.emit(f"[刷新装载] 校验未通过：{err}")
+
+        if mounted and not errors:
             QMessageBox.information(
                 self,
-                "导入成功",
-                "已通过完整性校验并启用以下模型：\n• " + "\n• ".join(imported_names),
+                "刷新装载完成",
+                "已自动识别并启用以下本地资源：\n• " + "\n• ".join(mounted),
             )
         elif errors:
-            detail = "\n\n".join(errors)
-            prefix = f"成功导入：{', '.join(imported_names)}\n\n" if imported_names else ""
-            QMessageBox.warning(self, "部分文件未能导入", f"{prefix}{detail}")
+            prefix = f"已装载：{', '.join(mounted)}\n\n" if mounted else ""
+            QMessageBox.warning(
+                self,
+                "部分本地文件未能装载",
+                f"{prefix}以下文件未通过校验（请确认下载完整且未修改文件名）：\n\n" + "\n".join(errors),
+            )
+        else:
+            QMessageBox.information(
+                self,
+                "刷新完成",
+                "已重新扫描本地 models 目录，全部引擎与音源状态已同步为最新。",
+            )
 
     def shutdown(self) -> None:
         """关闭窗口前清理后台下载线程。"""

@@ -1,10 +1,10 @@
 /**
- * ScoreStem Studio · 跨平台双时钟音频同步引擎
+ * ScoreStem Studio · 跨平台纯 MIDI 音频合成引擎
  *
  * 特性：
  * 1. 基于 SpessaSynth (WorkletSynthesizer, Apache-2.0) 在独立 AudioWorklet 线程渲染 SF3/SF2/DLS 音色。
- * 2. 尚未下载 SoundFont 时自动降级至内置温润 WebAudio 钢琴/鼓组合成器，保证随时可听。
- * 3. 与参考原声音频共享同一个 AudioContext 硬件时钟，支持 A/B 混音滑块、0.5x~1.25x 倍速与 A-B 循环。
+ * 2. 尚未下载 SoundFont 时自动降级至内置分家族 WebAudio 合成器，保证随时可听。
+ * 3. 支持 0.5x~1.25x 倍速、A-B 循环、木鱼节拍器与运行时实时切换乐器音色。
  */
 
 import { WorkletSynthesizer } from "./vendor/spessasynth_bundle.js";
@@ -20,20 +20,11 @@ export class MidiAudioEngine {
     this._workletLoaded = false;
     this._initPromise = null;
 
-    // 主混音节点
+    // 主音量与节拍器节点
     this.midiGain = null;
-    this.audioGain = null;
     this.metroGain = null;
     this.midiVolume = 1.0;
-    this.audioVolume = 0.75;
-    this.abMode = "mix"; // "midi" | "mix" | "audio"
     this.metronomeEnabled = false;
-
-    // 参考原声音频缓冲与轻量化波形包络
-    this.refAudioBuffer = null;
-    this.refWaveformPeaks = null; // Float32Array [numBuckets], 每个元素为 [0..1] 峰值
-    this.refWaveformDuration = 0;
-    this.refSourceNode = null;
 
     // 播放状态与前瞻调度器
     this.isPlaying = false;
@@ -43,14 +34,13 @@ export class MidiAudioEngine {
     this._anchorSongTime = 0.0;
     this._lastScheduledSongTime = 0.0;
     this._schedulerTimer = null;
-    this._activeNotes = new Map(); // key "ch:pitch" -> { ch, pitch, offSongTime, fallbackVoice }
+    this._activeNotes = new Map();
     this._channelPrograms = new Map();
     this._loopEnabled = false;
     this._loopStart = 0.0;
     this._loopEnd = 0.0;
     this._nextMetroBeatIdx = -1;
 
-    // 文档获取回调，确保播放中实时编辑也能立即生效
     this._getDocument = () => null;
     this._onPlaybackStop = () => {};
     this._onStatusChange = () => {};
@@ -67,12 +57,10 @@ export class MidiAudioEngine {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: "interactive" });
       this.midiGain = this.ctx.createGain();
-      this.audioGain = this.ctx.createGain();
       this.metroGain = this.ctx.createGain();
       this.metroGain.gain.value = 0.28;
 
       this.midiGain.connect(this.ctx.destination);
-      this.audioGain.connect(this.ctx.destination);
       this.metroGain.connect(this.ctx.destination);
       this._applyMixerGains();
     }
@@ -99,8 +87,28 @@ export class MidiAudioEngine {
         }
         if (!this.synth) {
           this.synth = new WorkletSynthesizer(ctx);
-          await this.synth.isReady;
+          this.synth.worklet.onprocessorerror = (ev) => {
+            console.error("[AudioEngine] AudioWorkletProcessor 异常，已自动回退基础合成:", ev);
+            this.sfLoaded = false;
+            this.synthReady = false;
+            this._onStatusChange("fallback", "Worklet 异常，已自动回退基础合成");
+          };
+          // 1. 先连接主混音输出 (output 0)
           this.synth.connect(this.midiGain);
+          // 2. 将 SpessaSynth 其余辅助/分通道可视化输出 (output 1..17) 接入静音汇流节点，
+          //    防止 Chromium 122 (QtWebEngine 6.8) 对未连接输出传入空数组引发 AudioWorklet::process() 崩溃静音
+          this._silentSink = ctx.createGain();
+          this._silentSink.gain.value = 0;
+          for (let i = 1; i < this.synth.worklet.numberOfOutputs; i++) {
+            this.synth.worklet.connect(this._silentSink, i);
+          }
+          this._silentSink.connect(ctx.destination);
+
+          await this.synth.isReady;
+          // 适度提升默认总增益，让单音与多轨试听饱满清晰又不削波
+          if (typeof this.synth.setSystemParameter === "function") {
+            this.synth.setSystemParameter("gain", 1.25);
+          }
         }
         this.synthReady = true;
         return true;
@@ -153,76 +161,15 @@ export class MidiAudioEngine {
     }
   }
 
-  async loadReferenceAudio(audioUrl) {
-    this._stopReferenceAudioNode();
-    this.refAudioBuffer = null;
-    this.refWaveformPeaks = null;
-    this.refWaveformDuration = 0;
-
-    if (!audioUrl) return false;
-    try {
-      const ctx = await this.ensureContext();
-      const resp = await fetch(audioUrl);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const rawBuf = await resp.arrayBuffer();
-      const decoded = await ctx.decodeAudioData(rawBuf);
-      this.refAudioBuffer = decoded;
-      this.refWaveformDuration = decoded.duration;
-      this.refWaveformPeaks = this._extractWaveformPeaks(decoded, 4000);
-      if (this.isPlaying) {
-        this._startReferenceAudioAt(this.getPlayheadTime());
-      }
-      return true;
-    } catch (err) {
-      console.warn("[AudioEngine] 参考原声解码失败:", err);
-      return false;
-    }
-  }
-
-  _extractWaveformPeaks(audioBuffer, maxBuckets) {
-    const ch0 = audioBuffer.getChannelData(0);
-    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
-    const total = ch0.length;
-    const buckets = Math.min(maxBuckets, Math.max(200, Math.floor(audioBuffer.duration * 60)));
-    const peaks = new Float32Array(buckets);
-    const step = total / buckets;
-    let globalMax = 1e-4;
-
-    for (let i = 0; i < buckets; i++) {
-      const s = Math.floor(i * step);
-      const e = Math.min(total, Math.floor((i + 1) * step));
-      const stride = Math.max(1, Math.floor((e - s) / 32));
-      let peak = 0;
-      for (let j = s; j < e; j += stride) {
-        const v = ch1 ? 0.5 * (Math.abs(ch0[j]) + Math.abs(ch1[j])) : Math.abs(ch0[j]);
-        if (v > peak) peak = v;
-      }
-      peaks[i] = peak;
-      if (peak > globalMax) globalMax = peak;
-    }
-
-    const inv = 1 / globalMax;
-    for (let i = 0; i < buckets; i++) {
-      peaks[i] = Math.min(1, peaks[i] * inv);
-    }
-    return peaks;
-  }
-
-  setMixer({ midiVolume, audioVolume, abMode, metronomeEnabled }) {
+  setMixer({ midiVolume, metronomeEnabled }) {
     if (typeof midiVolume === "number") this.midiVolume = midiVolume;
-    if (typeof audioVolume === "number") this.audioVolume = audioVolume;
-    if (typeof abMode === "string") this.abMode = abMode;
     if (typeof metronomeEnabled === "boolean") this.metronomeEnabled = metronomeEnabled;
     this._applyMixerGains();
   }
 
   _applyMixerGains() {
-    if (!this.ctx || !this.midiGain || !this.audioGain) return;
-    const now = this.ctx.currentTime;
-    const midiTarget = this.abMode === "audio" ? 0 : this.midiVolume;
-    const audioTarget = this.abMode === "midi" ? 0 : this.audioVolume;
-    this.midiGain.gain.setTargetAtTime(midiTarget, now, 0.015);
-    this.audioGain.gain.setTargetAtTime(audioTarget, now, 0.015);
+    if (!this.ctx || !this.midiGain) return;
+    this.midiGain.gain.setTargetAtTime(this.midiVolume, this.ctx.currentTime, 0.015);
   }
 
   setPlaybackRate(rate) {
@@ -265,32 +212,65 @@ export class MidiAudioEngine {
     });
   }
 
-  _syncChannelProgram(channel, program, isDrum) {
+  _syncChannelProgram(channel, program, isDrum, { force = false } = {}) {
     if (!this.sfLoaded || !this.synth) return;
-    if (isDrum || channel === 9) return;
+    const ch = Math.max(0, Math.min(15, channel));
+    if (isDrum || ch === 9) {
+      if (force) {
+        this.synth.controllerChange(ch, 0, 0);
+        this.synth.controllerChange(ch, 32, 0);
+        this.synth.programChange(ch, 0);
+      }
+      return;
+    }
     const cleanProg = Math.max(0, Math.min(127, Math.round(program || 0)));
-    if (this._channelPrograms.get(channel) !== cleanProg) {
-      this.synth.programChange(channel, cleanProg);
-      this._channelPrograms.set(channel, cleanProg);
+    if (force || this._channelPrograms.get(ch) !== cleanProg) {
+      // 显式归零 Bank Select (CC0/CC32)，确保标准 GM Program 精准命中
+      this.synth.controllerChange(ch, 0, 0);
+      this.synth.controllerChange(ch, 32, 0);
+      this.synth.programChange(ch, cleanProg);
+      this._channelPrograms.set(ch, cleanProg);
+    }
+  }
+
+  /** 用户在运行中或暂停时切换轨道乐器/鼓组后，立即生效（无需手动重启播放） */
+  applyTrackInstrumentChange() {
+    this._channelPrograms.clear();
+    const doc = this._getDocument();
+    if (!doc || !Array.isArray(doc.tracks)) return;
+
+    if (this.isPlaying) {
+      // 播放中切换：立刻无缝重锚当前时刻，让新音色/新通道在下一毫秒立即响起
+      const cur = this.getPlayheadTime();
+      this._reanchorPlayback(cur);
+      return;
+    }
+
+    // 暂停时切换：立即向合成器同步所有通道最新 Program
+    if (this.sfLoaded && this.synth) {
+      const channels = this._assignTrackChannels(doc.tracks);
+      doc.tracks.forEach((tr, idx) => {
+        this._syncChannelProgram(channels[idx], tr.program, tr.is_drum, { force: true });
+      });
     }
   }
 
   /** 点击琴键、选音符或拖拽移调时的即时短促试听 */
-  async auditionNote(pitch, velocity = 96, program = 0, isDrum = false, durationSec = 0.28) {
+  async auditionNote(pitch, velocity = 96, program = 0, isDrum = false, durationSec = 0.34) {
     const ctx = await this.ensureContext();
     const p = Math.max(0, Math.min(127, Math.round(pitch)));
     const vel = Math.max(1, Math.min(127, Math.round(velocity)));
     const ch = isDrum ? 9 : 14; // 使用独立试听通道，避免冲掉主轨道音色状态
 
     if (this.sfLoaded && this.synth) {
-      this._syncChannelProgram(ch, program, isDrum);
-      const now = ctx.currentTime + 0.005;
+      this._syncChannelProgram(ch, program, isDrum, { force: true });
+      const now = ctx.currentTime + 0.012;
       this.synth.noteOn(ch, p, vel, { time: now });
-      this.synth.noteOff(ch, p, { time: now + Math.max(0.08, durationSec) });
+      this.synth.noteOff(ch, p, { time: now + Math.max(0.1, durationSec) });
       return;
     }
 
-    this._triggerFallbackVoice(p, vel, isDrum, ctx.currentTime + 0.005, Math.max(0.08, durationSec));
+    this._triggerFallbackVoice(p, vel, isDrum, ctx.currentTime + 0.005, Math.max(0.1, durationSec), program);
   }
 
   async play(startFromSec = null) {
@@ -339,7 +319,7 @@ export class MidiAudioEngine {
       const channels = this._assignTrackChannels(doc.tracks);
       doc.tracks.forEach((tr, idx) => {
         const ch = channels[idx];
-        this._syncChannelProgram(ch, tr.program, tr.is_drum);
+        this._syncChannelProgram(ch, tr.program, tr.is_drum, { force: true });
         if (this.sfLoaded && this.synth) {
           // 复位延音踏板并回放 seek 点之前最新一条 CC64 状态
           let lastCc64 = 0;
@@ -355,41 +335,10 @@ export class MidiAudioEngine {
       });
     }
 
-    this._startReferenceAudioAt(songTime);
     this._schedulerTick();
   }
 
-  _startReferenceAudioAt(songTime) {
-    this._stopReferenceAudioNode();
-    if (!this.refAudioBuffer || !this.ctx || !this.audioGain) return;
-    if (songTime >= this.refAudioBuffer.duration) return;
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.refAudioBuffer;
-    src.playbackRate.value = this.playbackRate;
-    src.connect(this.audioGain);
-    try {
-      src.start(this._anchorCtxTime, Math.max(0, songTime));
-      this.refSourceNode = src;
-    } catch (_err) {
-      // 忽略越界 start
-    }
-  }
-
-  _stopReferenceAudioNode() {
-    if (this.refSourceNode) {
-      try {
-        this.refSourceNode.stop();
-        this.refSourceNode.disconnect();
-      } catch (_err) {
-        // 已停止
-      }
-      this.refSourceNode = null;
-    }
-  }
-
   _silenceAll() {
-    this._stopReferenceAudioNode();
     if (this.sfLoaded && this.synth) {
       try {
         this.synth.stopAll(true);
@@ -419,7 +368,7 @@ export class MidiAudioEngine {
     if (!doc) return;
 
     const curSong = this.getPlayheadTime();
-    const totalDur = Math.max(doc.duration || 8.0, this.refWaveformDuration || 0);
+    const totalDur = Math.max(8.0, doc.duration || 8.0);
 
     // 处理 A-B 循环
     if (this._loopEnabled && this._loopEnd > this._loopStart + 0.05 && curSong >= this._loopEnd) {
@@ -477,7 +426,7 @@ export class MidiAudioEngine {
             this.synth.noteOn(ch, n.pitch, n.velocity, { time: onCtx });
             this.synth.noteOff(ch, n.pitch, { time: offCtx });
           } else {
-            this._triggerFallbackVoice(n.pitch, n.velocity, tr.is_drum, onCtx, durReal);
+            this._triggerFallbackVoice(n.pitch, n.velocity, tr.is_drum, onCtx, durReal, tr.program);
           }
         }
       }
@@ -522,8 +471,8 @@ export class MidiAudioEngine {
     osc.stop(whenCtx + 0.045);
   }
 
-  /** 无 SoundFont 时的温润 WebAudio 兜底合成器（低通三角波钢琴 / 合成打击乐） */
-  _triggerFallbackVoice(pitch, velocity, isDrum, startCtx, durSec) {
+  /** 无 SoundFont 时的分家族 WebAudio 兜底合成器（按 GM Program 区分钢琴/吉他/贝斯/弦乐/管乐/风琴） */
+  _triggerFallbackVoice(pitch, velocity, isDrum, startCtx, durSec, program = 0) {
     if (!this.ctx || !this.midiGain) return;
     const amp = Math.max(0.03, (velocity / 127) * 0.22);
 
@@ -547,29 +496,90 @@ export class MidiAudioEngine {
       return;
     }
 
+    const p = Math.max(0, Math.min(127, Math.round(program || 0)));
     const freq = 440 * Math.pow(2, (pitch - 69) / 12);
     const osc1 = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
     const filter = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
-
-    osc1.type = "triangle";
-    osc2.type = "sine";
-    osc1.frequency.setValueAtTime(freq, startCtx);
-    osc2.frequency.setValueAtTime(freq * 2, startCtx);
-
     const osc2Gain = this.ctx.createGain();
-    osc2Gain.gain.value = 0.22;
+
+    // 按 GM 家族区分基础音色轮廓，确保未装 SF3 时切乐器也有清晰听觉差异
+    let attack = 0.007;
+    let sustainRatio = 0.48;
+    let release = 0.09;
+    let cutHigh = Math.min(7200, freq * 6.5);
+    let cutLow = Math.max(550, freq * 2.1);
+
+    if (p >= 16 && p <= 23) {
+      // 风琴：持续明亮、无衰减
+      osc1.type = "sawtooth";
+      osc2.type = "square";
+      osc2Gain.gain.value = 0.25;
+      attack = 0.012;
+      sustainRatio = 0.85;
+      cutHigh = Math.min(4800, freq * 5.0);
+      cutLow = cutHigh * 0.85;
+    } else if (p >= 24 && p <= 31) {
+      // 吉他：快速拨弦衰减
+      osc1.type = p >= 29 ? "sawtooth" : "triangle";
+      osc2.type = "sawtooth";
+      osc2Gain.gain.value = p >= 29 ? 0.45 : 0.18;
+      attack = 0.004;
+      sustainRatio = p >= 29 ? 0.6 : 0.22;
+      release = 0.07;
+      cutHigh = Math.min(8000, freq * 8.0);
+      cutLow = Math.max(400, freq * 1.6);
+    } else if (p >= 32 && p <= 39) {
+      // 贝斯：厚实低通
+      osc1.type = "triangle";
+      osc2.type = "sine";
+      osc2Gain.gain.value = 0.55;
+      attack = 0.006;
+      sustainRatio = 0.55;
+      cutHigh = Math.min(1800, freq * 4.0);
+      cutLow = Math.max(180, freq * 1.4);
+    } else if ((p >= 40 && p <= 55) || (p >= 88 && p <= 95)) {
+      // 弦乐 / 人声合唱 / Pad：柔和慢起音与丰满持续
+      osc1.type = "sawtooth";
+      osc2.type = "triangle";
+      osc2Gain.gain.value = 0.35;
+      attack = Math.min(0.09, Math.max(0.025, durSec * 0.22));
+      sustainRatio = 0.82;
+      release = 0.18;
+      cutHigh = Math.min(4200, freq * 4.5);
+      cutLow = Math.max(600, freq * 2.8);
+    } else if (p >= 56 && p <= 79) {
+      // 铜管 / 木管：明亮主谐波
+      osc1.type = p <= 63 ? "sawtooth" : "triangle";
+      osc2.type = "sine";
+      osc2Gain.gain.value = 0.3;
+      attack = 0.02;
+      sustainRatio = 0.78;
+      cutHigh = Math.min(5500, freq * 5.5);
+      cutLow = Math.max(700, freq * 3.0);
+    } else {
+      // 钢琴 / 键琴类默认
+      osc1.type = "triangle";
+      osc2.type = "sine";
+      osc2Gain.gain.value = 0.22;
+    }
+
+    osc1.frequency.setValueAtTime(freq, startCtx);
+    osc2.frequency.setValueAtTime(p >= 32 && p <= 39 ? freq * 0.5 : freq * 2, startCtx);
 
     filter.type = "lowpass";
-    filter.frequency.setValueAtTime(Math.min(7200, freq * 6.5), startCtx);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(550, freq * 2.1), startCtx + Math.min(durSec, 0.45));
+    filter.frequency.setValueAtTime(cutHigh, startCtx);
+    filter.frequency.exponentialRampToValueAtTime(cutLow, startCtx + Math.min(durSec, 0.45));
 
-    const stopAt = startCtx + Math.max(0.05, durSec) + 0.09;
+    const stopAt = startCtx + Math.max(0.05, durSec) + release;
     env.gain.setValueAtTime(0.0001, startCtx);
-    env.gain.linearRampToValueAtTime(amp, startCtx + 0.007);
-    env.gain.exponentialRampToValueAtTime(amp * 0.48, startCtx + Math.min(0.18, durSec + 0.02));
-    env.gain.setValueAtTime(amp * 0.48, startCtx + Math.max(0.04, durSec));
+    env.gain.linearRampToValueAtTime(amp, startCtx + attack);
+    env.gain.exponentialRampToValueAtTime(
+      Math.max(0.001, amp * sustainRatio),
+      startCtx + Math.min(Math.max(attack + 0.04, 0.18), durSec + 0.02)
+    );
+    env.gain.setValueAtTime(Math.max(0.001, amp * sustainRatio), startCtx + Math.max(attack + 0.02, durSec));
     env.gain.exponentialRampToValueAtTime(0.0001, stopAt);
 
     osc1.connect(filter);

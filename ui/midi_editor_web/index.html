@@ -9,7 +9,7 @@
 </head>
 <body>
   <div id="app" class="studio-shell">
-    <!-- 第一行：成谱切换 · 核心走带 · 专业音源 -->
+    <!-- 第一行：成谱切换 · 核心走带 · 专业音源 · 右上角最大化 -->
     <header class="topbar">
       <div class="topbar-group file-group">
         <select id="select-workspace-midi" class="workspace-select" title="快速切换本工作区刚生成的 MIDI 乐谱">
@@ -37,10 +37,12 @@
           <option value="">内置基础音色</option>
         </select>
         <button id="btn-download-sf" class="btn btn-brass" title="一键后台下载跨平台专业音源 MuseScore General (38 MB, MIT)">下专业音源</button>
+        <span class="v-divider"></span>
+        <button id="btn-maximize" class="btn btn-secondary" title="带左侧乐器栏一起铺满整个窗口，再次点击还原 (F11)">⛶ 最大化</button>
       </div>
     </header>
 
-    <!-- 第二行：高频修音工具 · 原声 A/B 对比 · 更多收纳菜单 -->
+    <!-- 第二行：高频修音工具 · MIDI 音量 · 更多收纳菜单 -->
     <section class="toolbar">
       <div class="tool-section">
         <div class="seg-group" role="group" aria-label="编辑工具">
@@ -66,19 +68,9 @@
       </div>
 
       <div class="ab-mixer">
-        <span id="audio-name" class="audio-name" title="当前关联的参考原声（拖入音频即可替换）">未关联原声</span>
-        <div class="seg-group seg-xs" title="一键切换 A/B 对比听感">
-          <button class="seg-btn" data-ab="midi">仅 MIDI</button>
-          <button class="seg-btn active" data-ab="mix">A/B 混合</button>
-          <button class="seg-btn" data-ab="audio">仅原声</button>
-        </div>
-        <label class="slider-field" title="MIDI 音量">
-          <span>MIDI</span>
+        <label class="slider-field" title="MIDI 试听音量">
+          <span>音量</span>
           <input id="slider-midi-vol" type="range" min="0" max="150" value="100" />
-        </label>
-        <label class="slider-field" title="原声音量">
-          <span>原声</span>
-          <input id="slider-audio-vol" type="range" min="0" max="150" value="75" />
         </label>
 
         <!-- 收纳低频专业项的「更多 ▾」弹层 -->
@@ -107,15 +99,9 @@
               <button id="btn-quantize" class="btn btn-secondary btn-xs" title="对齐选中音符到吸附网格 (Q)">一键量化 (Q)</button>
             </div>
 
-            <div class="pop-section-title">视图显示</div>
+            <div class="pop-section-title">视图与文件</div>
             <div class="pop-row">
               <button id="btn-toggle-ghost" class="btn btn-toggle btn-xs active">透视其他轨</button>
-              <button id="btn-toggle-wave" class="btn btn-toggle btn-xs active">原声波形底图</button>
-            </div>
-
-            <div class="pop-section-title">文件与关联</div>
-            <div class="pop-row">
-              <button id="btn-link-audio" class="btn btn-secondary btn-xs">关联参考原声…</button>
               <button id="btn-save-as" class="btn btn-secondary btn-xs">另存为…</button>
               <button id="btn-reveal" class="btn btn-secondary btn-xs">打开文件夹</button>
             </div>
@@ -124,29 +110,31 @@
       </div>
     </section>
 
-    <!-- 主工作区：左侧分谱轨道栏 + 右侧 GPU 钢琴卷帘与泳道 -->
+    <!-- 主工作区：可向左收纳的左侧乐器栏 + 右侧 GPU 钢琴卷帘与泳道 -->
     <main class="workspace">
-      <aside class="track-sidebar">
+      <aside id="track-sidebar" class="track-sidebar">
         <div class="sidebar-head">
-          <span class="sidebar-title">分谱轨道</span>
-          <button id="btn-add-track" class="btn btn-ghost btn-xs" title="新建一条空白乐器轨道">+ 新轨</button>
+          <span class="sidebar-title">分谱乐器</span>
+          <div class="sidebar-head-actions">
+            <button id="btn-add-track" class="btn btn-ink btn-xs" title="选择并添加一条新的乐器轨道">+ 添加</button>
+            <button id="btn-collapse-sidebar" class="btn-icon btn-icon-sm" title="向左收起乐器轨道栏">◂</button>
+          </div>
         </div>
         <div id="track-list" class="track-list"></div>
         <div class="sidebar-footer">
-          <div class="prop-card">
-            <div class="prop-title">当前轨乐器音色</div>
-            <select id="select-program" class="program-select"></select>
-            <label class="check-row">
-              <input id="chk-is-drum" type="checkbox" />
-              <span>打击乐 / 鼓组 (Ch.10)</span>
-            </label>
-          </div>
           <div class="shortcut-hint">
+            <div><b>点乐器名 / 右键轨块</b> 换乐器或删轨</div>
             <div><b>双击空白</b> 补音 · <b>Delete</b> 删音</div>
             <div><b>↑/↓</b> 半音 · <b>Ctrl+滚轮</b> 缩放时间</div>
           </div>
         </div>
       </aside>
+
+      <!-- 左侧栏收起后的纤细展开条 -->
+      <button id="btn-expand-sidebar" class="sidebar-expand-rail hidden" title="展开左侧分谱乐器栏">
+        <span class="expand-arrow">▸</span>
+        <span class="expand-text">乐器</span>
+      </button>
 
       <section class="editor-stage">
         <div id="roll-container" class="roll-container">
@@ -155,7 +143,7 @@
             <div class="empty-card">
               <div class="empty-clef">𝄞</div>
               <h3>拖入 .mid 乐谱，或从左上角切换刚转好的成谱</h3>
-              <p>同时拖入原曲或分轨音频即可 0 漂移 A/B 对比听音；双击空白处也能直接谱写音符。</p>
+              <p>点击左侧「+ 添加」可自由新增乐器，双击空白处直接谱写音符并实时试听。</p>
             </div>
           </div>
         </div>
@@ -180,7 +168,7 @@
     <!-- 底部纤细状态栏 -->
     <footer class="statusbar">
       <div class="status-left">
-        <span id="status-message">就绪 · 可直接拖入 .mid、参考原声或 .sf3/.sf2 音源</span>
+        <span id="status-message">就绪 · 可直接拖入 .mid 乐谱或 .sf3 / .sf2 音源</span>
       </div>
       <div class="status-right">
         <span id="status-selection">已选 0 音符</span>
@@ -190,6 +178,30 @@
         <span id="status-zoom">缩放 100%</span>
       </div>
     </footer>
+  </div>
+
+  <!-- 轨道右键菜单 -->
+  <div id="track-context-menu" class="context-menu hidden">
+    <button class="ctx-item" data-ctx="change-inst">♪ 切换乐器音色…</button>
+    <button class="ctx-item" data-ctx="rename-track">✎ 重命名此轨…</button>
+    <button class="ctx-item" data-ctx="clear-notes">⌫ 清空此轨音符</button>
+    <div class="ctx-sep"></div>
+    <button class="ctx-item ctx-danger" data-ctx="delete-track">× 删除此乐器轨</button>
+  </div>
+
+  <!-- 分类乐器选择弹窗 -->
+  <div id="instrument-modal" class="modal-backdrop hidden">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <span id="inst-modal-title" class="modal-title">选择乐器音色</span>
+        <button id="btn-close-inst-modal" class="btn btn-ghost btn-xs">×</button>
+      </div>
+      <div class="modal-search-row">
+        <input id="inst-search-input" type="text" placeholder="搜索中文或英文乐器名（如：钢琴、吉他、小提琴、鼓组…）" />
+      </div>
+      <div id="inst-cat-tabs" class="inst-cat-tabs"></div>
+      <div id="inst-grid" class="inst-grid"></div>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>

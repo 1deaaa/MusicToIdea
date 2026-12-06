@@ -15,6 +15,7 @@ from typing import Callable, List, Optional, Tuple
 import requests
 
 from core.model_catalog import (
+    ALL_ASSET_ORDER,
     ALL_MODEL_ORDER,
     CATEGORY_SEPARATION,
     MODEL_SPECS,
@@ -27,6 +28,7 @@ from core.model_catalog import (
     validate_ckpt_file,
     validate_onnx_file,
     validate_safetensors_file,
+    validate_soundfont_file,
     validate_zip_onnx_dir,
 )
 
@@ -58,6 +60,11 @@ IMPORT_FILENAME_ALIASES = {
     "muscriptor_large.safetensors": "muscriptor_large",
     "2.0.pt": "transkun_v2",
     "transkun_2.0.pt": "transkun_v2",
+    "musescore_general.sf3": "musescore_general_sf3",
+    "musescore_general.sf2": "musescore_general_sf3",
+    "generaluser-gs.sf2": "generaluser_gs_sf2",
+    "generaluser_gs.sf2": "generaluser_gs_sf2",
+    "generaluser gs v2.0.sf2": "generaluser_gs_sf2",
 }
 
 
@@ -164,6 +171,8 @@ def _validate_single_file(spec: ModelSpec, file_path: Path, *, verify_onnx: bool
     fmt = spec.model_format
     if fmt == "safetensors":
         return validate_safetensors_file(file_path, min_size_bytes=spec.min_size_bytes)
+    if fmt == "soundfont":
+        return validate_soundfont_file(file_path, min_size_bytes=spec.min_size_bytes)
     if fmt == "onnx":
         return validate_onnx_file(file_path, min_size_bytes=spec.min_size_bytes, verify_session=verify_onnx)
     if fmt == "zip_onnx":
@@ -535,7 +544,7 @@ def match_model_id_for_file(file_path: str | Path, target_model_id: Optional[str
     if lower_name in IMPORT_FILENAME_ALIASES:
         return IMPORT_FILENAME_ALIASES[lower_name]
 
-    for mid in ALL_MODEL_ORDER:
+    for mid in ALL_ASSET_ORDER:
         spec = MODEL_SPECS[mid]
         if lower_name == spec.filename.lower() and lower_name != "model.safetensors":
             return mid
@@ -553,12 +562,38 @@ def match_model_id_for_file(file_path: str | Path, target_model_id: Optional[str
             "onnx": (".onnx",),
             "zip_onnx": (".zip",),
             "safetensors": (".safetensors",),
+            "soundfont": (".sf3", ".sf2", ".dls"),
         }
         allowed_exts = ext_map.get(spec.model_format, (".ckpt",))
         if lower_name.endswith(allowed_exts):
             return target_model_id
 
     return None
+
+
+def import_custom_soundfont_file(source_path: str | Path, models_dir: str | Path) -> Path:
+    """校验并将用户自定义 .sf2 / .sf3 / .dls 音源原子导入至 models/soundfonts 目录。"""
+    src = Path(source_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"找不到音源文件: {src}")
+    if src.suffix.lower() not in (".sf3", ".sf2", ".dls"):
+        raise ValueError(f"不支持的音源格式 “{src.suffix}”，仅支持 .sf3 / .sf2 / .dls。")
+
+    ok, reason = validate_soundfont_file(src, min_size_bytes=4096)
+    if not ok:
+        raise ValueError(f"音源文件未通过 RIFF/SoundFont 校验：{reason}")
+
+    sf_dir = Path(models_dir) / "soundfonts"
+    sf_dir.mkdir(parents=True, exist_ok=True)
+    dest = sf_dir / src.name
+    if src.resolve() != dest.resolve():
+        part = sf_dir / f"{src.name}.import_part"
+        try:
+            shutil.copy2(src, part)
+            os.replace(part, dest)
+        finally:
+            part.unlink(missing_ok=True)
+    return dest
 
 
 def import_local_model_file(

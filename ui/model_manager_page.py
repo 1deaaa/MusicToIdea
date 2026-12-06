@@ -37,6 +37,7 @@ from core.downloader import (
     ROUTE_GLOBAL,
     download_model,
     get_part_file_path,
+    import_custom_soundfont_file,
     import_local_model_file,
 )
 from core.model_catalog import (
@@ -45,6 +46,7 @@ from core.model_catalog import (
     NETDISK_URL,
     SEPARATION_CARD_GROUPS,
     SEPARATION_MODEL_ORDER,
+    SOUNDFONT_CARD_GROUPS,
     ModelCardGroup,
     ModelSpec,
     ModelStatus,
@@ -612,9 +614,10 @@ class ModelManagerPage(QWidget):
 
         self.category_selector = SlidingSegmentedControl(
             [
-                ("all", "全部模型"),
+                ("all", "全部资源"),
                 ("separation", "Ⅰ. 音频分离"),
                 ("midi", "Ⅱ. 转 MIDI 乐谱"),
+                ("soundfont", "Ⅲ. MIDI 音源"),
             ],
             initial_value="all",
             compact=True,
@@ -647,7 +650,7 @@ class ModelManagerPage(QWidget):
         nd_layout.setSpacing(10)
 
         nd_text = QLabel(
-            f"✉ <b>123 网盘导入：</b>{NETDISK_URL} · 直接拖入 .ckpt / .onnx / .safetensors / GAME .zip 自动校验归位"
+            f"✉ <b>123 网盘导入：</b>{NETDISK_URL} · 直接拖入 .ckpt / .onnx / .safetensors / GAME .zip 或 .sf3 / .sf2 音源自动校验归位"
         )
         nd_text.setObjectName("MutedHint")
         nd_text.setFont(resolve_serif_font(8.9))
@@ -717,6 +720,21 @@ class ModelManagerPage(QWidget):
             _register_group_card(grp, midi_col)
         cards_layout.addWidget(self.midi_section)
 
+        # ---- 分栏三：跨平台 MIDI 专业音源 ----
+        self.soundfont_section = QWidget()
+        sf_col = QVBoxLayout(self.soundfont_section)
+        sf_col.setContentsMargins(0, 0, 0, 0)
+        sf_col.setSpacing(7)
+        sf_col.addLayout(
+            build_folio_header(
+                "Ⅲ. MIDI 专业音源（SoundFont · 跨平台）",
+                "替代 Windows 内置低质波表 · 供校谱试听台 SpessaSynth 实时渲染",
+            )
+        )
+        for grp in SOUNDFONT_CARD_GROUPS:
+            _register_group_card(grp, sf_col)
+        cards_layout.addWidget(self.soundfont_section)
+
         cards_layout.addStretch()
         self.cards_scroll.setWidget(scroll_inner)
         outer.addWidget(self.cards_scroll, stretch=1)
@@ -728,6 +746,7 @@ class ModelManagerPage(QWidget):
         self._category_filter = str(category)
         self.sep_section.setVisible(self._category_filter in ("all", "separation"))
         self.midi_section.setVisible(self._category_filter in ("all", "midi"))
+        self.soundfont_section.setVisible(self._category_filter in ("all", "soundfont"))
         self.cards_scroll.sync_content_width()
 
     def _open_models_dir(self) -> None:
@@ -746,7 +765,7 @@ class ModelManagerPage(QWidget):
 
     def refresh_all_statuses(self) -> None:
         """重新扫描本地 models 目录并刷新全部卡片和批量下载按钮状态。"""
-        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True)
         busy = self.is_downloading()
         part_bytes_map: Dict[str, int] = {}
         missing_sep: List[ModelSpec] = []
@@ -822,7 +841,7 @@ class ModelManagerPage(QWidget):
             QMessageBox.information(self, "下载进行中", "当前已有模型下载任务正在运行，请等待完成或先暂停。")
             return
 
-        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
+        statuses = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True)
         pending = [mid for mid in model_ids if not statuses[mid].is_ready and MODEL_SPECS[mid].model_format != "builtin_pt"]
         if not pending:
             self.refresh_all_statuses()
@@ -924,7 +943,7 @@ class ModelManagerPage(QWidget):
             self,
             title,
             str(self.models_dir),
-            "模型权重与套件 (*.ckpt *.onnx *.safetensors *.pt *.zip);;所有文件 (*.*)",
+            "模型权重与音源 (*.ckpt *.onnx *.safetensors *.pt *.zip *.sf3 *.sf2 *.dls);;所有文件 (*.*)",
         )
         if not files:
             return
@@ -950,6 +969,17 @@ class ModelManagerPage(QWidget):
                 )
                 imported_names.append(f"{spec.short_name} ({dest.name})")
                 self.log_message.emit(f"[模型导入] 已校验并导入：{spec.short_name} -> {dest}")
+            except ValueError:
+                if path.suffix.lower() in (".sf3", ".sf2", ".dls"):
+                    try:
+                        dest = import_custom_soundfont_file(path, self.models_dir)
+                        imported_names.append(f"自定义音源 ({dest.name})")
+                        self.log_message.emit(f"[音源导入] 已导入自定义 SoundFont：{dest}")
+                        continue
+                    except Exception as sf_exc:
+                        errors.append(f"{path.name}: {sf_exc}")
+                        continue
+                errors.append(f"{path.name}: 无法识别该模型或音源文件，请检查文件名与完整性。")
             except Exception as exc:
                 errors.append(f"{path.name}: {exc}")
 

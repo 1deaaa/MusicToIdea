@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from core.model_catalog import MIDI_MODEL_ORDER, MODEL_ORDER, get_all_model_statuses
 from core.pipeline import HardwareInfo
+from ui.midi_editor_page import MidiEditorPage
 from ui.model_manager_page import ModelManagerPage
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
@@ -212,6 +213,7 @@ class MainWindow(QMainWindow):
             [
                 (0, "Ⅰ. 分轨扒谱台"),
                 (1, "Ⅱ. 模型与下载馆"),
+                (2, "Ⅲ. 校谱试听台"),
             ],
             initial_value=0,
             accent_style=False,
@@ -267,20 +269,30 @@ class MainWindow(QMainWindow):
             hw_info=self.hw_info,
         )
         self.model_page = ModelManagerPage(models_dir=self.models_dir)
+        self.midi_editor_page = MidiEditorPage(
+            base_dir=self.base_dir,
+            models_dir=self.models_dir,
+        )
 
         self.stack.addWidget(self.workspace_page)
         self.stack.addWidget(self.model_page)
+        self.stack.addWidget(self.midi_editor_page)
         root.addWidget(self.stack, stretch=1)
 
         # ---- 跨页面信号联动 ----
         self.workspace_page.request_download_models.connect(self._on_request_download_models)
         self.workspace_page.request_open_model_center.connect(lambda: self.switch_page(1))
+        self.workspace_page.request_open_midi_editor.connect(self._on_open_midi_in_editor)
         self.workspace_page.activity_changed.connect(self._on_sep_activity)
 
         self.model_page.models_changed.connect(self._on_models_changed)
         self.model_page.mode_unlocked_requested.connect(self._on_mode_unlocked)
         self.model_page.log_message.connect(self.workspace_page.append_log)
         self.model_page.activity_changed.connect(self._on_dl_activity)
+
+        self.midi_editor_page.request_download_soundfont.connect(self._on_request_download_soundfont)
+        self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
+        self.midi_editor_page.log_message.connect(self.workspace_page.append_log)
 
     def _on_sep_activity(self, active: bool) -> None:
         self._sep_busy = active
@@ -297,6 +309,25 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentIndexAnimated(index)
         if index == 1:
             QTimer.singleShot(250, self.model_page.refresh_all_statuses)
+        elif index == 2:
+            # 延后至翻页过渡动画之后再懒加载 Chromium GPU 视图，杜绝首帧卡顿
+            QTimer.singleShot(220, self.midi_editor_page.ensure_initialized)
+
+    def _on_open_midi_in_editor(self, midi_path_str: str, ref_audio_str: str) -> None:
+        """切换至校谱试听台并自动载入指定 MIDI 及对应参考原声。"""
+        self.switch_page(2)
+        if midi_path_str:
+            ref = Path(ref_audio_str) if ref_audio_str else None
+            self.midi_editor_page.open_midi_file(Path(midi_path_str), reference_audio=ref)
+        else:
+            self.midi_editor_page.ensure_initialized()
+
+    def _on_request_download_soundfont(self, model_id: str) -> None:
+        """从校谱试听台一键跳转至下载馆的 MIDI 音源分区并定位对应音源。"""
+        self.switch_page(1)
+        self.model_page.category_selector.set_current_value("soundfont", emit=True, animate=True)
+        if model_id in self.model_page._cards:
+            self.model_page._cards[model_id].select_variant(model_id)
 
     def _on_request_download_models(self, model_ids: List[str], unlock_mode_id: str) -> None:
         self.switch_page(1)
@@ -305,6 +336,7 @@ class MainWindow(QMainWindow):
     def _on_models_changed(self) -> None:
         self.workspace_page.refresh_model_readiness(auto_pick_if_needed=False)
         self._refresh_header_model_badge()
+        self.midi_editor_page.notify_soundfonts_updated()
 
     def _format_compact_hw_badge(self) -> str:
         """返回适合窄屏标题栏紧凑展示的显卡/算力短铭牌。"""
@@ -362,16 +394,19 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         running_sep = self.workspace_page.is_running()
         running_dl = self.model_page.is_downloading()
-        if running_sep or running_dl:
+        dirty_midi = self.midi_editor_page.has_unsaved_changes()
+        if running_sep or running_dl or dirty_midi:
             tasks = []
             if running_sep:
                 tasks.append("音频分离任务")
             if running_dl:
                 tasks.append("模型下载任务（已下载进度将作为断点保留）")
+            if dirty_midi:
+                tasks.append("校谱试听台尚未保存的 MIDI 修改")
             reply = QMessageBox.question(
                 self,
                 "确认退出",
-                f"当前仍有{' 与 '.join(tasks)}正在运行，确定要停止并退出吗？",
+                f"当前仍有{' 与 '.join(tasks)}，确定要停止并退出吗？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
@@ -381,4 +416,5 @@ class MainWindow(QMainWindow):
 
         self.workspace_page.shutdown()
         self.model_page.shutdown()
+        self.midi_editor_page.shutdown()
         event.accept()

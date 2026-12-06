@@ -142,6 +142,7 @@ class WorkspacePage(QWidget):
 
     request_download_models = Signal(list, str)  # (model_ids, unlock_mode_id)
     request_open_model_center = Signal()
+    request_open_midi_editor = Signal(str, str)  # (midi_path, reference_audio_path)
     activity_changed = Signal(bool)
 
     def __init__(
@@ -792,6 +793,12 @@ class WorkspacePage(QWidget):
         btn_open_out.setObjectName("SecondaryButton")
         btn_open_out.clicked.connect(self._open_output_dir)
         out_row.addWidget(btn_open_out)
+
+        self.btn_open_midi_editor = QPushButton("校谱试听")
+        self.btn_open_midi_editor.setObjectName("SecondaryButton")
+        self.btn_open_midi_editor.setToolTip("打开 GPU 加速 MIDI 校谱试听台预览或快速修音")
+        self.btn_open_midi_editor.clicked.connect(self._open_last_midi_in_editor)
+        out_row.addWidget(self.btn_open_midi_editor)
         rc_layout.addLayout(out_row)
 
         cta_row = QHBoxLayout()
@@ -1433,6 +1440,14 @@ class WorkspacePage(QWidget):
         out_path.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_path)))
 
+    def _open_last_midi_in_editor(self) -> None:
+        last_mid = getattr(self, "_last_midi_path", None)
+        last_ref = getattr(self, "_last_midi_ref_audio", None)
+        if last_mid and Path(last_mid).is_file():
+            self.request_open_midi_editor.emit(str(last_mid), str(last_ref or ""))
+            return
+        self.request_open_midi_editor.emit("", "")
+
     # ================= 执行控制 =================
 
     def is_running(self) -> bool:
@@ -1619,14 +1634,48 @@ class WorkspacePage(QWidget):
             f"步骤 {prog.step_index}/{prog.total_steps}：{prog.stage_title}"
         )
 
-    def _on_batch_finished(self, ok: bool, summary: str, _results: list) -> None:
+    @staticmethod
+    def _pick_latest_midi_from_results(results: list) -> Tuple[Optional[Path], Optional[Path]]:
+        """从最近一批分离/转谱结果中挑选最适合预览的主 MIDI（优先总谱）及其原始参考音频。"""
+        for item in reversed(results or []):
+            gen = list(getattr(item, "generated_files", ()) or ())
+            midis = [Path(p) for p in gen if Path(p).suffix.lower() in (".mid", ".midi") and Path(p).is_file()]
+            if not midis:
+                continue
+            # 优先选取合并总谱，其次第一个生成的 MIDI
+            preferred = next(
+                (m for m in midis if "full" in m.stem.lower() or "总谱" in m.stem or "score" in m.stem.lower()),
+                midis[0],
+            )
+            src_audio = getattr(item, "input_file", None)
+            ref_path = Path(src_audio) if src_audio and Path(src_audio).is_file() else None
+            return preferred, ref_path
+        return None, None
+
+    def _on_batch_finished(self, ok: bool, summary: str, results: list) -> None:
         self._set_running_state(False)
         if ok:
             self.progress_bar.setAnimatedPercent(100)
             self.status_pct_label.setText("100%")
             self.status_label.setText(summary)
             fade_in_widget(self.status_label, duration=200)
-            QMessageBox.information(self, "成谱作业完成", summary)
+
+            midi_path, ref_audio = self._pick_latest_midi_from_results(results)
+            if midi_path is not None:
+                self._last_midi_path = midi_path
+                self._last_midi_ref_audio = ref_audio
+                msg = QMessageBox(self)
+                msg.setIcon(QMessageBox.Icon.Information)
+                msg.setWindowTitle("成谱作业完成")
+                msg.setText(summary)
+                msg.setInformativeText(f"已产出 MIDI：{midi_path.name}\n可立即在校谱试听台进行 A/B 原声对比与快速修音。")
+                btn_open_score = msg.addButton("打开校谱试听台", QMessageBox.ButtonRole.AcceptRole)
+                msg.addButton("稍后查看", QMessageBox.ButtonRole.RejectRole)
+                msg.exec()
+                if msg.clickedButton() == btn_open_score:
+                    self.request_open_midi_editor.emit(str(midi_path), str(ref_audio or ""))
+            else:
+                QMessageBox.information(self, "成谱作业完成", summary)
         else:
             if "中止" in summary:
                 self.status_label.setText("已停止，未完成曲目保留在曲单中")

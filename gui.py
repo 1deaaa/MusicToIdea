@@ -47,6 +47,18 @@ def main() -> int:
     configure_ffmpeg_env(BASE_DIR)
     auto_register_models(MODELS_DIR)
 
+    # 在非无头桌面模式下为 QtWebEngine 开启 GPU 硬件光栅化与 WebAudio 零阻力自动播放
+    if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+        existing_flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").strip()
+        gpu_flags = (
+            "--ignore-gpu-blocklist "
+            "--enable-gpu-rasterization "
+            "--enable-zero-copy "
+            "--autoplay-policy=no-user-gesture-required"
+        )
+        if not existing_flags:
+            os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = gpu_flags
+
     # 在创建 QApplication 前配置高 DPI 缩放策略，保证 125%/150% Windows 缩放下字体锐利
     QGuiApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough

@@ -702,7 +702,7 @@ class PySide6UITests(unittest.TestCase):
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
-                self.assertEqual(len(mp._group_cards), 8)  # 分离 3 张 + 转 MIDI 5 张
+                self.assertEqual(len(mp._group_cards), 9)  # 分离 3 张 + 转 MIDI 5 张 + 专业音源 1 张
                 mus_card = mp._group_cards["muscriptor_group"]
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
                 mus_card.select_variant("muscriptor_large")
@@ -1460,6 +1460,237 @@ class MidiAndHardwareTests(unittest.TestCase):
         # 复音能量补偿后，同等单弦力度的稀疏单音与 4 音和弦均值差应收敛在 12 以内且单音保持 >= 58
         self.assertGreaterEqual(v_solo_bass, 58)
         self.assertLess(abs(v_chord_avg - v_solo_bass), 12.0)
+
+
+class MidiEditorAndSoundFontTests(unittest.TestCase):
+    """验证跨平台 SoundFont 音源目录、MIDI 读写往返、COOP/COEP 本地桥接服务与校谱页集成。"""
+
+    @staticmethod
+    def _create_fake_sf(path: Path, payload_size: int = 8192) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = b"sfbk" + (b"\x00" * payload_size)
+        header = b"RIFF" + struct.pack("<I", len(body)) + body
+        path.write_bytes(header)
+        return path
+
+    def test_soundfont_validation_discovery_and_custom_import(self) -> None:
+        from core.downloader import import_custom_soundfont_file
+        from core.model_catalog import (
+            SOUNDFONT_MODEL_ORDER,
+            discover_soundfonts,
+            validate_soundfont_file,
+        )
+
+        self.assertIn("musescore_general_sf3", SOUNDFONT_MODEL_ORDER)
+        self.assertIn("generaluser_gs_sf2", SOUNDFONT_MODEL_ORDER)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+
+            bad_sf = root / "broken.sf3"
+            bad_sf.write_bytes(b"NOT_A_RIFF" * 1024)
+            ok_bad, _ = validate_soundfont_file(bad_sf, min_size_bytes=128)
+            self.assertFalse(ok_bad)
+
+            good_sf = self._create_fake_sf(root / "MyCustomPiano.sf2", payload_size=8192)
+            ok_good, _ = validate_soundfont_file(good_sf, min_size_bytes=1024)
+            self.assertTrue(ok_good)
+
+            dest = import_custom_soundfont_file(good_sf, mdir)
+            self.assertEqual(dest.parent, mdir / "soundfonts")
+            self.assertTrue(dest.is_file())
+
+            # 也放入一个内置首选名 MuseScore_General.sf3，应排在自定义音源之前
+            self._create_fake_sf(mdir / "soundfonts" / "MuseScore_General.sf3", payload_size=8192)
+            found = discover_soundfonts(mdir)
+            self.assertEqual(len(found), 2)
+            self.assertEqual(found[0]["id"], "musescore_general_sf3")
+            self.assertEqual(found[1]["filename"], "MyCustomPiano.sf2")
+
+    def test_midi_document_roundtrip_and_reference_audio_matching(self) -> None:
+        from core.midi.exporter import export_canonical_tracks_to_midi
+        from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
+        from core.midi_editor_service import (
+            find_matching_reference_audio,
+            load_midi_document,
+            save_midi_document,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            midi_dir = root / "song_a" / "midi"
+            midi_dir.mkdir(parents=True)
+            ref_wav = root / "song_a" / "demo_(Piano).wav"
+            ref_wav.write_bytes(b"RIFF" + b"\x00" * 64)
+            mid_path = midi_dir / "demo_(Piano)_midi.mid"
+
+            tracks = [
+                CanonicalTrack(
+                    name="Piano",
+                    program=0,
+                    is_drum=False,
+                    notes=[
+                        CanonicalNote(pitch=60, start=0.0, end=0.5, velocity=88),
+                        CanonicalNote(pitch=64, start=0.5, end=1.2, velocity=96),
+                    ],
+                    control_changes=[
+                        CanonicalCC(number=64, value=127, time=0.0),
+                        CanonicalCC(number=64, value=0, time=1.1),
+                    ],
+                ),
+                CanonicalTrack(
+                    name="Drums",
+                    program=0,
+                    is_drum=True,
+                    notes=[CanonicalNote(pitch=36, start=0.0, end=0.1, velocity=110)],
+                ),
+            ]
+            grid = MasterTempoGrid(bpm=128.0, beats_per_bar=4, steady=True, tempo_changes=((0.0, 128.0),))
+            export_canonical_tracks_to_midi(tracks, mid_path, tempo_grid=grid)
+
+            # 验证智能匹配上级目录同名分轨音频
+            matched = find_matching_reference_audio(mid_path)
+            self.assertEqual(matched, ref_wav)
+
+            # 验证 MIDI -> JSON -> 编辑 -> 保存 -> 重读无损往返
+            doc = load_midi_document(mid_path)
+            self.assertAlmostEqual(doc["tempo_grid"]["bpm"], 128.0, delta=0.2)
+            self.assertEqual(len(doc["tracks"]), 2)
+            self.assertFalse(doc["tracks"][0]["is_drum"])
+            self.assertTrue(doc["tracks"][1]["is_drum"])
+            self.assertEqual(len(doc["tracks"][0]["control_changes"]), 2)
+
+            # 模拟前端新增一个音符并修改 BPM 后原子保存
+            doc["tracks"][0]["notes"].append({"id": 999, "pitch": 67, "start": 1.25, "end": 1.8, "velocity": 102})
+            doc["tempo_grid"]["bpm"] = 132.0
+            doc["tempo_grid"]["tempo_changes"] = [[0.0, 132.0]]
+            out_mid = root / "edited.mid"
+            save_midi_document(doc, out_mid)
+
+            reloaded = load_midi_document(out_mid)
+            self.assertAlmostEqual(reloaded["tempo_grid"]["bpm"], 132.0, delta=0.2)
+            self.assertEqual(len(reloaded["tracks"][0]["notes"]), 3)
+            self.assertEqual(reloaded["tracks"][0]["notes"][-1]["pitch"], 67)
+            self.assertEqual(len(reloaded["tracks"][1]["notes"]), 1)
+
+    def test_http_bridge_server_headers_range_security_and_save(self) -> None:
+        import requests
+        from core.midi.exporter import export_canonical_tracks_to_midi
+        from core.midi.schema import CanonicalNote, CanonicalTrack
+        from core.midi_editor_service import MidiEditorHttpServer, MidiEditorSessionState
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            self._create_fake_sf(mdir / "soundfonts" / "MuseScore_General.sf3", payload_size=8192)
+            mid_path = root / "sample.mid"
+            export_canonical_tracks_to_midi(
+                [CanonicalTrack(name="Piano", program=0, notes=[CanonicalNote(pitch=60, start=0.2, end=0.8, velocity=90)])],
+                mid_path,
+            )
+            wav_path = root / "sample.wav"
+            wav_path.write_bytes(b"RIFF" + bytes(range(64)))
+
+            web_root = ROOT_DIR / "ui" / "midi_editor_web"
+            state = MidiEditorSessionState(models_dir=mdir, web_root=web_root)
+            state.open_midi(mid_path)
+            srv = MidiEditorHttpServer(state)
+            srv.start()
+            try:
+                base = srv.base_url
+                tok = state.token
+
+                # 1. 首页与离线 SpessaSynth 资源必须返回 200 且附带 COOP/COEP 安全头
+                r_home = requests.get(f"{base}/", timeout=5)
+                self.assertEqual(r_home.status_code, 200)
+                self.assertEqual(r_home.headers.get("Cross-Origin-Opener-Policy"), "same-origin")
+                self.assertEqual(r_home.headers.get("Cross-Origin-Embedder-Policy"), "require-corp")
+
+                r_vendor = requests.head(f"{base}/vendor/spessasynth_bundle.js", timeout=5)
+                self.assertEqual(r_vendor.status_code, 200)
+                r_proc = requests.head(f"{base}/vendor/spessasynth_processor.min.js", timeout=5)
+                self.assertEqual(r_proc.status_code, 200)
+
+                # 2. API 鉴权校验
+                r_unauth = requests.get(f"{base}/api/bootstrap?token=wrong", timeout=5)
+                self.assertEqual(r_unauth.status_code, 403)
+
+                r_boot = requests.get(f"{base}/api/bootstrap?token={tok}", timeout=5)
+                self.assertEqual(r_boot.status_code, 200)
+                boot_json = r_boot.json()
+                self.assertEqual(boot_json["document"]["file_name"], "sample.mid")
+                self.assertIsNotNone(boot_json["audio"])
+                self.assertEqual(len(boot_json["soundfonts"]), 1)
+
+                # 3. 参考音频 Range 请求返回 206
+                r_range = requests.get(
+                    f"{base}{boot_json['audio']['url']}",
+                    headers={"Range": "bytes=0-15"},
+                    timeout=5,
+                )
+                self.assertEqual(r_range.status_code, 206)
+                self.assertEqual(len(r_range.content), 16)
+
+                # 4. SoundFont 路径穿越防护与正常下载
+                r_trav = requests.get(f"{base}/api/soundfonts/..%2F..%2Fgui.py?token={tok}", timeout=5)
+                self.assertIn(r_trav.status_code, (400, 403, 404))
+                r_sf = requests.get(f"{base}{boot_json['soundfonts'][0]['url']}", timeout=5)
+                self.assertEqual(r_sf.status_code, 200)
+                self.assertTrue(r_sf.content.startswith(b"RIFF"))
+
+                # 5. POST /api/save 原子写回
+                doc = boot_json["document"]
+                doc["tracks"][0]["notes"].append({"id": 2, "pitch": 67, "start": 1.0, "end": 1.5, "velocity": 100})
+                r_save = requests.post(
+                    f"{base}/api/save?token={tok}",
+                    json={"document": doc},
+                    timeout=5,
+                )
+                self.assertEqual(r_save.status_code, 200)
+                self.assertTrue(r_save.json()["ok"])
+                self.assertEqual(len(state.open_midi(mid_path)["document"]["tracks"][0]["notes"]), 2)
+            finally:
+                srv.stop()
+
+    def test_mainwindow_three_tabs_and_midi_editor_integration(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from ui.main_window import MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            for mid in MODEL_ORDER:
+                (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
+
+            hw = HardwareInfo(
+                cuda_available=False,
+                gpu_name="CPU",
+                vram_gb=None,
+                cpu_count=8,
+                recommend_autocast=False,
+                recommend_low_vram=False,
+                summary_text="CPU 模式",
+            )
+            win = MainWindow(base_dir=ROOT_DIR, models_dir=mdir, hw_info=hw)
+            try:
+                self.assertEqual(win.stack.count(), 3)
+                win.switch_page(2)
+                app.processEvents()
+                self.assertEqual(win.stack.currentIndex(), 2)
+
+                # 下载馆应支持筛选至 Ⅲ. MIDI 音源分区
+                win.switch_page(1)
+                win.model_page.category_selector.set_current_value("soundfont", emit=True, animate=False)
+                app.processEvents()
+                self.assertTrue(win.model_page.sep_section.isHidden())
+                self.assertTrue(win.model_page.midi_section.isHidden())
+                self.assertFalse(win.model_page.soundfont_section.isHidden())
+            finally:
+                win.close()
 
 
 if __name__ == "__main__":

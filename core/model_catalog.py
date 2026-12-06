@@ -17,6 +17,7 @@ NETDISK_URL = "https://www.123865.com/s/fuDMjv-gp05d"
 # 模型大类标识
 CATEGORY_SEPARATION = "separation"
 CATEGORY_MIDI = "midi"
+CATEGORY_SOUNDFONT = "soundfont"
 
 # MuScriptor 各档位默认 config.json（用于网盘手动导入 .safetensors 时自动补齐）
 MUSCRIPTOR_CONFIG_JSONS: Dict[str, str] = {
@@ -525,6 +526,66 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         track_role="节拍 / 小节线对齐",
         usage_hint="避免国内网络直连境外 JKU 网盘超时；下载后即可为转写 MIDI 自动写入精准 Tempo Map。",
     ),
+    # ==================== III. 跨平台 MIDI 专业音源 (SoundFont) ====================
+    "musescore_general_sf3": ModelSpec(
+        model_id="musescore_general_sf3",
+        short_name="MuseScore General",
+        display_name="跨平台通用交响与原声乐器音源 (MuseScore General SF3)",
+        role_summary="取代 Windows 老旧内置波表的首选跨平台音源。Ogg 压缩 SF3 仅约 38 MB，覆盖全套 128 种 GM 乐器与鼓组，钢琴、弦乐、木管均衡耐听。",
+        filename="MuseScore_General.sf3",
+        yaml_filename="",
+        registration_name="MuseScore General SF3",
+        size_bytes=39_900_972,
+        min_size_bytes=30_000_000,
+        metrics_badge="MIDI 校谱首选 · 38 MB",
+        cn_urls=(
+            "https://hf-mirror.com/MuScriptor/assets/resolve/main/MuseScore_General.sf3",
+            "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3",
+        ),
+        global_urls=(
+            "https://huggingface.co/MuScriptor/assets/resolve/main/MuseScore_General.sf3",
+            "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3",
+        ),
+        upstream_repo="MuseScore / MuScriptor/assets (MIT)",
+        default_overlap=1,
+        category=CATEGORY_SOUNDFONT,
+        model_format="soundfont",
+        relative_subdir="soundfonts",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="开源协议：MIT（MuseScore General，基于 FluidR3 演进，可自由分发与商用创作）。",
+        track_role="跨平台标准全乐器音源 · 默认推荐",
+        usage_hint="下载后校谱试听台自动切换至 SpessaSynth 真实采样渲染；也支持直接拖入任意本地 .sf2 / .sf3 音色库。",
+    ),
+    "generaluser_gs_sf2": ModelSpec(
+        model_id="generaluser_gs_sf2",
+        short_name="GeneralUser GS 2.0",
+        display_name="流行/摇滚乐队与鼓组增强音源 (GeneralUser GS v2.0 SF2)",
+        role_summary="S. Christian Collins 经典 2.0 重制版，仅 31 MB 却具备丰富 SF2 调制器，电吉他、贝斯、鼓组与流行合成器质感尤为出色。",
+        filename="GeneralUser-GS.sf2",
+        yaml_filename="",
+        registration_name="GeneralUser GS v2.0",
+        size_bytes=32_319_396,
+        min_size_bytes=25_000_000,
+        metrics_badge="流行/乐队/鼓组强项 · 31 MB",
+        cn_urls=(
+            "https://gh-proxy.com/https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
+            "https://ghproxy.net/https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
+        ),
+        global_urls=(
+            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
+        ),
+        upstream_repo="S. Christian Collins / GeneralUser GS v2.0",
+        default_overlap=1,
+        category=CATEGORY_SOUNDFONT,
+        model_format="soundfont",
+        relative_subdir="soundfonts",
+        license_id="Free (GS 2.0)",
+        is_non_commercial=False,
+        license_notice="GeneralUser GS License v2.0：免费用于个人及商业音乐创作；由 SpessaSynth 完整还原其调制器与混响表现。",
+        track_role="流行 / 摇滚 / 鼓组增强音源",
+        usage_hint="与 MuseScore General 并存，在校谱试听台顶部音源下拉菜单中一键即时切换。",
+    ),
 }
 
 SEPARATION_MODEL_ORDER: Tuple[str, ...] = ("leap_xe", "sw_fixed", "karaoke_anvuew")
@@ -539,9 +600,14 @@ MIDI_MODEL_ORDER: Tuple[str, ...] = (
     "muscriptor_large",
     "beat_this",
 )
-# 保持既有 MODEL_ORDER 仅包含 3 个核心分离模型，确保现有测试与注册逻辑 100% 兼容
+SOUNDFONT_MODEL_ORDER: Tuple[str, ...] = (
+    "musescore_general_sf3",
+    "generaluser_gs_sf2",
+)
+# 保持既有 MODEL_ORDER 与 ALL_MODEL_ORDER 向后兼容（仅分离 + 转谱模型）
 MODEL_ORDER: Tuple[str, ...] = SEPARATION_MODEL_ORDER
 ALL_MODEL_ORDER: Tuple[str, ...] = SEPARATION_MODEL_ORDER + MIDI_MODEL_ORDER
+ALL_ASSET_ORDER: Tuple[str, ...] = ALL_MODEL_ORDER + SOUNDFONT_MODEL_ORDER
 
 # 下载馆卡片分组（同模型多档位尺寸合并为单卡片内部切换）
 SEPARATION_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
@@ -613,6 +679,20 @@ MIDI_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
         category=CATEGORY_MIDI,
         variant_ids=("beat_this",),
         default_variant_id="beat_this",
+    ),
+)
+
+SOUNDFONT_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
+    ModelCardGroup(
+        group_id="soundfont_group",
+        title="跨平台 MIDI 专业音源库 (SoundFont SF3 / SF2)",
+        category=CATEGORY_SOUNDFONT,
+        variant_ids=("musescore_general_sf3", "generaluser_gs_sf2"),
+        variant_labels=(
+            ("musescore_general_sf3", "MuseScore General · 38M（MIT · 均衡推荐）"),
+            ("generaluser_gs_sf2", "GeneralUser GS 2.0 · 31M（流行/乐队/鼓组）"),
+        ),
+        default_variant_id="musescore_general_sf3",
     ),
 )
 
@@ -863,6 +943,75 @@ def inspect_muscriptor_safetensors_variant(path: str | Path) -> Optional[str]:
     return None
 
 
+def validate_soundfont_file(path: str | Path, min_size_bytes: int = 1024) -> Tuple[bool, str]:
+    """快速 O(1) 校验 .sf2 / .sf3 / .dls 音源文件的体积与 RIFF 容器魔数头。"""
+    target = Path(path)
+    if not target.is_file():
+        return False, "音源文件不存在"
+
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return False, f"无法读取音源文件大小: {exc}"
+
+    if size < min_size_bytes:
+        return False, f"文件过小 ({size:,} 字节，预期至少 {min_size_bytes:,} 字节)，可能下载不完整"
+
+    try:
+        with open(target, "rb") as fh:
+            header = fh.read(12)
+        if len(header) < 12 or header[:4] != b"RIFF" or header[8:12] not in (b"sfbk", b"DLS "):
+            return False, "不是有效的 SoundFont (SF2/SF3) 或 DLS RIFF 容器"
+    except Exception as exc:
+        return False, f"音源文件头校验失败: {exc}"
+
+    return True, "校验通过"
+
+
+def discover_soundfonts(models_dir: str | Path) -> List[Dict[str, object]]:
+    """扫描 models/soundfonts 目录下的所有有效 SoundFont 文件（内置推荐优先排序）。"""
+    sf_dir = Path(models_dir) / "soundfonts"
+    if not sf_dir.is_dir():
+        return []
+
+    builtin_by_name = {
+        MODEL_SPECS[mid].filename.lower(): MODEL_SPECS[mid]
+        for mid in SOUNDFONT_MODEL_ORDER
+    }
+    found: List[Dict[str, object]] = []
+    for entry in sorted(sf_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in (".sf3", ".sf2", ".dls"):
+            continue
+        ok, _ = validate_soundfont_file(entry, min_size_bytes=4096)
+        if not ok:
+            continue
+        spec = builtin_by_name.get(entry.name.lower())
+        size_bytes = entry.stat().st_size
+        priority = 0
+        if spec is not None:
+            priority = 1 if spec.model_id == "musescore_general_sf3" else 2
+        else:
+            priority = 3
+        found.append(
+            {
+                "id": spec.model_id if spec else f"custom:{entry.name}",
+                "filename": entry.name,
+                "label": spec.short_name if spec else entry.stem,
+                "size_bytes": size_bytes,
+                "size_mb": round(size_bytes / (1024 * 1024), 1),
+                "path": str(entry),
+                "is_builtin": spec is not None,
+                "_priority": priority,
+            }
+        )
+    found.sort(key=lambda item: (int(item["_priority"]), str(item["filename"]).lower()))
+    for item in found:
+        item.pop("_priority", None)
+    return found
+
+
 def validate_onnx_file(
     path: str | Path,
     min_size_bytes: int = 1,
@@ -1029,6 +1178,32 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
             yaml_path=target_dir / "config.json",
         )
 
+    if spec.model_format == "soundfont":
+        ckpt_exists = ckpt_path.is_file()
+        ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
+        if not ckpt_exists:
+            return ModelStatus(
+                spec=spec,
+                ckpt_exists=False,
+                ckpt_valid=False,
+                yaml_exists=True,
+                ckpt_size=0,
+                reason=f"尚未下载音源 ({spec.size_mb_text})",
+                ckpt_path=ckpt_path,
+                yaml_path=yaml_path,
+            )
+        valid, reason = validate_soundfont_file(ckpt_path, min_size_bytes=spec.min_size_bytes)
+        return ModelStatus(
+            spec=spec,
+            ckpt_exists=True,
+            ckpt_valid=valid,
+            yaml_exists=True,
+            ckpt_size=ckpt_size,
+            reason="已就绪" if valid else reason,
+            ckpt_path=ckpt_path,
+            yaml_path=yaml_path,
+        )
+
     if spec.model_format == "onnx":
         ckpt_exists = ckpt_path.is_file()
         ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
@@ -1097,10 +1272,22 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
     )
 
 
-def get_all_model_statuses(models_dir: str | Path, *, include_midi: bool = False) -> Dict[str, ModelStatus]:
-    """获取目录内全部内置模型状态字典（默认返回分离模型，include_midi=True 时返回全部）。"""
-    order = ALL_MODEL_ORDER if include_midi else MODEL_ORDER
+def get_all_model_statuses(
+    models_dir: str | Path,
+    *,
+    include_midi: bool = False,
+    include_soundfonts: bool = False,
+) -> Dict[str, ModelStatus]:
+    """获取目录内全部内置模型状态字典（默认返回分离模型；按需包含转谱与音源）。"""
+    order: Tuple[str, ...] = ALL_MODEL_ORDER if include_midi else MODEL_ORDER
+    if include_soundfonts:
+        order = order + SOUNDFONT_MODEL_ORDER
     return {mid: get_model_status(mid, models_dir) for mid in order}
+
+
+def get_all_soundfont_statuses(models_dir: str | Path) -> Dict[str, ModelStatus]:
+    """获取全部内置跨平台 MIDI 音源的就绪状态字典。"""
+    return {mid: get_model_status(mid, models_dir) for mid in SOUNDFONT_MODEL_ORDER}
 
 
 def get_all_midi_model_statuses(models_dir: str | Path) -> Dict[str, ModelStatus]:

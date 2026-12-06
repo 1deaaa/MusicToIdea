@@ -15,5 +15,6 @@ requirements_processed.txt
 *.wav
 *.flac
 models/midi/
+models/soundfonts/
 promo_page/0
 .bench-params/

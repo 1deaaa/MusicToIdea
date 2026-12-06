@@ -38,6 +38,7 @@ class _MidiBridgeObject(QObject):
     open_audio_requested = Signal()
     reveal_file_requested = Signal()
     open_soundfont_downloader_requested = Signal()
+    quick_download_soundfont_requested = Signal()
     dirty_state_changed = Signal(bool)
 
     @Slot()
@@ -60,6 +61,10 @@ class _MidiBridgeObject(QObject):
     def requestOpenSoundFontDownloader(self) -> None:  # noqa: N802
         self.open_soundfont_downloader_requested.emit()
 
+    @Slot()
+    def requestQuickDownloadSoundFont(self) -> None:  # noqa: N802
+        self.quick_download_soundfont_requested.emit()
+
     @Slot(bool)
     def setDirtyState(self, dirty: bool) -> None:  # noqa: N802
         self.dirty_state_changed.emit(bool(dirty))
@@ -68,7 +73,8 @@ class _MidiBridgeObject(QObject):
 class MidiEditorPage(QWidget):
     """懒加载 GPU 加速 MIDI 预览与快速编辑工作台（不拖慢软件启动，零白屏闪烁）。"""
 
-    request_download_soundfont = Signal(str)  # model_id，如 "musescore_general_sf3"
+    request_download_soundfont = Signal(str)  # 跳转到音源下载馆定位指定音源
+    request_quick_download_soundfont = Signal(str)  # 直接在后台一键下载专业音源，不打断当前页面
     soundfonts_changed = Signal()
     log_message = Signal(str)
 
@@ -101,6 +107,7 @@ class MidiEditorPage(QWidget):
         self._bridge.open_audio_requested.connect(self._on_open_audio_dialog)
         self._bridge.reveal_file_requested.connect(self._on_reveal_current_file)
         self._bridge.open_soundfont_downloader_requested.connect(self._on_request_download_sf)
+        self._bridge.quick_download_soundfont_requested.connect(self._on_request_quick_download_sf)
         self._bridge.dirty_state_changed.connect(self._on_dirty_changed)
 
         self.setAcceptDrops(True)
@@ -249,6 +256,16 @@ class MidiEditorPage(QWidget):
             self._pending_reload = True
         return True
 
+    def set_output_dir(self, output_dir: str | Path) -> None:
+        """同步工作台当前输出目录并刷新校谱台「最近成谱」下拉列表。"""
+        self.session.set_output_dir(output_dir)
+        self.notify_workspace_midis_updated()
+
+    def notify_workspace_midis_updated(self) -> None:
+        """工作台新产出 MIDI 后通知前端刷新「最近成谱」快速切换列表。"""
+        if self._web_ready:
+            self._eval_js("window.__scoreStemEditor && window.__scoreStemEditor.refreshWorkspaceMidis();")
+
     def notify_soundfonts_updated(self) -> None:
         """在模型与下载馆下载/导入 SoundFont 后调用，让前端即时加载新音色库。"""
         if self._web_ready:
@@ -375,6 +392,9 @@ class MidiEditorPage(QWidget):
 
     def _on_request_download_sf(self) -> None:
         self.request_download_soundfont.emit("musescore_general_sf3")
+
+    def _on_request_quick_download_sf(self) -> None:
+        self.request_quick_download_soundfont.emit("musescore_general_sf3")
 
     def shutdown(self) -> None:
         """主窗口退出前停止试听并关闭本地微 HTTP 服务。"""

@@ -344,12 +344,81 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
     return dest
 
 
-class MidiEditorSessionState:
-    """维护当前校谱台打开的 MIDI 文档、关联参考音频与安全路径授权状态（线程安全）。"""
+def _friendly_midi_role_label(midi_path: Path) -> str:
+    """将 MIDI 文件名转化为面向音乐创作者的简洁轨道标签。"""
+    stem = midi_path.stem
+    low = stem.lower()
+    if "full_score" in low or "full score" in low or "总谱" in stem:
+        return "多轨总谱"
+    if "piano" in low or "钢琴" in stem:
+        return "钢琴"
+    if "drum" in low or "鼓" in stem:
+        return "鼓组"
+    if "lead" in low or "主唱" in stem:
+        return "主唱"
+    if "backing" in low or "和声" in stem:
+        return "和声"
+    if "vocal" in low or "人声" in stem:
+        return "人声"
+    if "guitar" in low or "吉他" in stem:
+        return "吉他"
+    if "bass" in low or "贝斯" in stem:
+        return "贝斯"
+    if "other" in low or "其他" in stem:
+        return "其他乐器"
+    return "乐谱"
 
-    def __init__(self, models_dir: Path, web_root: Path) -> None:
+
+def scan_workspace_midis(output_dir: str | Path, *, limit: int = 36) -> List[Dict[str, Any]]:
+    """扫描输出目录最近生成的 MIDI 乐谱列表，供工作台成果区与校谱台快速切换。"""
+    root = Path(output_dir)
+    if not root.is_dir():
+        return []
+
+    candidates: List[Tuple[float, Path]] = []
+    try:
+        for fp in root.rglob("*"):
+            if not fp.is_file():
+                continue
+            if fp.suffix.lower() not in (".mid", ".midi"):
+                continue
+            if fp.name.startswith("."):
+                continue
+            try:
+                mtime = fp.stat().st_mtime
+            except OSError:
+                continue
+            candidates.append((mtime, fp))
+    except OSError:
+        return []
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    items: List[Dict[str, Any]] = []
+    for mtime, fp in candidates[:limit]:
+        # 推断所属曲目名（跳过 midi 子目录层级）
+        folder = fp.parent.parent if fp.parent.name.lower() in ("midi", "midis", "scores") else fp.parent
+        song_name = folder.name if folder != root else fp.stem
+        role_label = _friendly_midi_role_label(fp)
+        items.append(
+            {
+                "path": str(fp.resolve()),
+                "name": fp.name,
+                "song": song_name,
+                "role": role_label,
+                "label": f"{song_name} · {role_label}",
+                "mtime": mtime,
+            }
+        )
+    return items
+
+
+class MidiEditorSessionState:
+    """维护当前校谱台打开的 MIDI 文档、关联参考音频、成果目录与安全路径授权状态（线程安全）。"""
+
+    def __init__(self, models_dir: Path, web_root: Path, output_dir: Optional[Path] = None) -> None:
         self.models_dir = Path(models_dir).resolve()
         self.web_root = Path(web_root).resolve()
+        self.output_dir = Path(output_dir).resolve() if output_dir else (self.models_dir.parent / "output").resolve()
         self.token: str = secrets.token_urlsafe(24)
         self._lock = threading.RLock()
         self._document: Dict[str, Any] = create_blank_document()
@@ -358,6 +427,55 @@ class MidiEditorSessionState:
         self._audio_version: int = 1
         self._revision: int = 1
         self._on_saved_cb: Optional[Callable[[Path], None]] = None
+        self._recent_entries: List[Dict[str, Any]] = []
+
+    def set_output_dir(self, output_dir: str | Path) -> None:
+        with self._lock:
+            self.output_dir = Path(output_dir).resolve()
+
+    def register_recent_midi(self, midi_path: str | Path, *, reference_audio: Optional[str | Path] = None) -> None:
+        """将刚生成或打开的 MIDI 记入会话置顶列表，方便校谱台内部秒切。"""
+        mp = Path(midi_path).resolve()
+        if not mp.is_file():
+            return
+        folder = mp.parent.parent if mp.parent.name.lower() in ("midi", "midis", "scores") else mp.parent
+        entry = {
+            "path": str(mp),
+            "name": mp.name,
+            "song": folder.name or mp.stem,
+            "role": _friendly_midi_role_label(mp),
+            "label": f"{folder.name or mp.stem} · {_friendly_midi_role_label(mp)}",
+            "ref_audio": str(Path(reference_audio).resolve()) if reference_audio and Path(reference_audio).is_file() else "",
+            "mtime": mp.stat().st_mtime,
+        }
+        with self._lock:
+            self._recent_entries = [e for e in self._recent_entries if e["path"] != entry["path"]]
+            self._recent_entries.insert(0, entry)
+            self._recent_entries = self._recent_entries[:24]
+
+    def list_workspace_midis(self) -> List[Dict[str, Any]]:
+        """合并当前会话置顶成果与输出目录扫描到的最近 MIDI 乐谱（去重）。"""
+        with self._lock:
+            recent = [e for e in self._recent_entries if Path(e["path"]).is_file()]
+            out_dir = self.output_dir
+        scanned = scan_workspace_midis(out_dir, limit=36)
+        merged: List[Dict[str, Any]] = []
+        seen = set()
+        for item in recent + scanned:
+            p = item["path"]
+            if p not in seen:
+                seen.add(p)
+                merged.append(item)
+        return merged[:36]
+
+    def open_workspace_midi(self, target_path_str: str) -> Dict[str, Any]:
+        """仅允许打开成果工作区白名单内的 MIDI 文件，保障本地安全。"""
+        target = Path(target_path_str).resolve()
+        allowed = {item["path"]: item for item in self.list_workspace_midis()}
+        if str(target) not in allowed:
+            raise PermissionError("目标文件不在当前成谱工作区列表内")
+        ref = allowed[str(target)].get("ref_audio") or None
+        return self.open_midi(target, reference_audio=ref)
 
     def set_on_saved_callback(self, cb: Optional[Callable[[Path], None]]) -> None:
         with self._lock:
@@ -382,7 +500,8 @@ class MidiEditorSessionState:
             self._audio_path = ref_path
             self._audio_version += 1
             self._revision += 1
-            return self.get_bootstrap_payload()
+        self.register_recent_midi(mp, reference_audio=ref_path)
+        return self.get_bootstrap_payload()
 
     def set_reference_audio(self, audio_path: Optional[str | Path]) -> Dict[str, Any]:
         """切换或清除当前关联的参考音频文件。"""
@@ -464,6 +583,7 @@ class MidiEditorSessionState:
                 "document": self._document,
                 "audio": audio_info,
                 "soundfonts": soundfonts,
+                "workspace_midis": self.list_workspace_midis(),
             }
 
 
@@ -618,6 +738,13 @@ class MidiEditorHttpServer:
                     self._send_json(HTTPStatus.OK, {"soundfonts": sfs})
                     return
 
+                if route == "/api/workspace_midis":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    self._send_json(HTTPStatus.OK, {"workspace_midis": state.list_workspace_midis()})
+                    return
+
                 if route.startswith("/api/soundfonts/"):
                     if not self._check_token(query):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
@@ -676,6 +803,21 @@ class MidiEditorHttpServer:
                         target = body.get("target_path") if isinstance(body, dict) else None
                         result = state.save_document(doc, target_path=target)
                         self._send_json(HTTPStatus.OK, result)
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+
+                if route == "/api/open_workspace_midi":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    try:
+                        content_len = int(self.headers.get("Content-Length", "0"))
+                        raw = self.rfile.read(max(0, min(content_len, 16384)))
+                        body = json.loads(raw.decode("utf-8"))
+                        target_path = str(body.get("path") or "")
+                        payload = state.open_workspace_midi(target_path)
+                        self._send_json(HTTPStatus.OK, {"ok": True, "bootstrap": payload})
                     except Exception as exc:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return

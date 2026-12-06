@@ -289,19 +289,18 @@ class ModelCardWidget(QFrame):
             var_row.addWidget(self.variant_selector, stretch=1)
             self._layout.addLayout(var_row)
 
-        # 第二行：权重文件、体积、定位与来源
-        self.meta_label = QLabel("")
-        self.meta_label.setObjectName("MutedHint")
-        self.meta_label.setFont(resolve_serif_font(8.9))
-        self.meta_label.setWordWrap(True)
-        self._layout.addWidget(self.meta_label)
-
-        # 第三行：核心职责与使用定位
+        # 第二行：简洁一句话用途（文件技术详情、上游仓库与完整协议说明收进悬停提示）
         self.role_label = QLabel("")
-        self.role_label.setFont(resolve_serif_font(9.1))
+        self.role_label.setFont(resolve_serif_font(9.0))
         self.role_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         self.role_label.setWordWrap(True)
         self._layout.addWidget(self.role_label)
+
+        # 保留紧凑技术注脚（仅显示体积，详情悬停查看）
+        self.meta_label = QLabel("")
+        self.meta_label.setObjectName("FaintHint")
+        self.meta_label.setFont(resolve_serif_font(8.4))
+        self._layout.addWidget(self.meta_label)
 
         # 第四行：下载进度区
         self.progress_wrap = QWidget()
@@ -385,16 +384,17 @@ class ModelCardWidget(QFrame):
         self.license_pill.setToolTip(spec.license_notice or f"开源协议：{spec.license_id}")
         repolish(self.license_pill)
 
-        cfg_note = f"配置：{spec.yaml_filename}  ·  " if spec.requires_yaml else ""
-        self.meta_label.setText(
-            f"权重：{spec.filename} ({spec.size_mb_text})  ·  {cfg_note}"
-            f"定位：{spec.track_role or spec.metrics_badge}  ·  来源：{spec.upstream_repo}"
+        cfg_note = f"\n配套配置：{spec.yaml_filename}" if spec.requires_yaml else ""
+        tech_tip = (
+            f"权重文件：{spec.filename} ({spec.size_mb_text}){cfg_note}\n"
+            f"定位：{spec.track_role or spec.metrics_badge}\n"
+            f"上游来源：{spec.upstream_repo}\n"
+            f"{spec.license_notice or f'开源协议：{spec.license_id}'}"
         )
-
-        desc_text = spec.role_summary
-        if spec.usage_hint:
-            desc_text = f"{spec.role_summary} {spec.usage_hint}"
-        self.role_label.setText(desc_text)
+        self.role_label.setText(spec.role_summary)
+        self.role_label.setToolTip(tech_tip)
+        self.meta_label.setText(f"体积：{spec.size_mb_text}  ·  {spec.filename}（悬停查看技术与来源说明）")
+        self.meta_label.setToolTip(tech_tip)
 
     def _on_hover_step(self, val: float) -> None:
         self._hover_t = float(val)
@@ -571,6 +571,7 @@ class ModelManagerPage(QWidget):
         self._active_model_id: Optional[str] = None
         self._is_busy = False
         self._pending_unlock_mode: Optional[str] = None
+        self._silent_finish = False
         self._thread: Optional[QThread] = None
         self._worker: Optional[_DownloadWorker] = None
         self._cancel_event = threading.Event()
@@ -614,10 +615,10 @@ class ModelManagerPage(QWidget):
 
         self.category_selector = SlidingSegmentedControl(
             [
-                ("all", "全部资源"),
-                ("separation", "Ⅰ. 音频分离"),
-                ("midi", "Ⅱ. 转 MIDI 乐谱"),
-                ("soundfont", "Ⅲ. MIDI 音源"),
+                ("all", "全部"),
+                ("separation", "分轨引擎"),
+                ("midi", "扒谱引擎"),
+                ("soundfont", "MIDI 音源"),
             ],
             initial_value="all",
             compact=True,
@@ -650,8 +651,9 @@ class ModelManagerPage(QWidget):
         nd_layout.setSpacing(10)
 
         nd_text = QLabel(
-            f"✉ <b>123 网盘导入：</b>{NETDISK_URL} · 直接拖入 .ckpt / .onnx / .safetensors / GAME .zip 或 .sf3 / .sf2 音源自动校验归位"
+            f"✉ <b>手动 / 网盘导入：</b>直接将下载好的权重包或 .sf3 / .sf2 音源拖到此处即可自动校验归位"
         )
+        nd_text.setToolTip(f"123 网盘分流地址：{NETDISK_URL}")
         nd_text.setObjectName("MutedHint")
         nd_text.setFont(resolve_serif_font(8.9))
         nd_text.setWordWrap(True)
@@ -835,10 +837,13 @@ class ModelManagerPage(QWidget):
         self,
         model_ids: List[str],
         unlock_mode_id: Optional[str] = None,
+        *,
+        silent_finish: bool = False,
     ) -> None:
         """启动后台线程按顺序断点下载指定模型列表。"""
         if self.is_downloading():
-            QMessageBox.information(self, "下载进行中", "当前已有模型下载任务正在运行，请等待完成或先暂停。")
+            if not silent_finish:
+                QMessageBox.information(self, "下载进行中", "当前已有下载任务正在运行，请等待完成或先暂停。")
             return
 
         statuses = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True)
@@ -850,6 +855,7 @@ class ModelManagerPage(QWidget):
             return
 
         self._pending_unlock_mode = unlock_mode_id
+        self._silent_finish = bool(silent_finish)
         self._cancel_event.clear()
         self._active_model_id = pending[0]
         self._is_busy = True
@@ -895,7 +901,9 @@ class ModelManagerPage(QWidget):
         self._is_busy = False
         self.activity_changed.emit(False)
         unlock_mode = self._pending_unlock_mode
+        silent_finish = self._silent_finish
         self._pending_unlock_mode = None
+        self._silent_finish = False
 
         self.refresh_all_statuses()
         self.models_changed.emit()
@@ -903,7 +911,7 @@ class ModelManagerPage(QWidget):
         if all_ok:
             if unlock_mode:
                 self.mode_unlocked_requested.emit(unlock_mode)
-            else:
+            elif not silent_finish:
                 QMessageBox.information(self, "下载完成", summary)
         else:
             if "暂停" in summary or "取消" in summary:

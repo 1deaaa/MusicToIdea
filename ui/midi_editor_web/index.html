@@ -5,67 +5,51 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ScoreStem Studio · 校谱试听台</title>
   <link rel="stylesheet" href="./style.css" />
-  <!-- Qt WebEngine 下自动加载官方 QWebChannel 脚本；独立浏览器打开时静默忽略 -->
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
 <body>
   <div id="app" class="studio-shell">
-    <!-- 顶部总谱操作与走带栏 -->
+    <!-- 第一行：成谱切换 · 核心走带 · 专业音源 -->
     <header class="topbar">
       <div class="topbar-group file-group">
-        <button id="btn-open-midi" class="btn btn-ink" title="打开本地 MIDI 文件">打开 MIDI</button>
-        <button id="btn-save" class="btn btn-secondary" title="保存修改 (Ctrl+S)">保存</button>
-        <button id="btn-save-as" class="btn btn-secondary" title="另存为新的 .mid 文件">另存为</button>
-        <button id="btn-reveal" class="btn btn-ghost" title="在资源管理器中定位当前文件">定位</button>
-        <div class="file-meta">
-          <span id="file-title" class="file-title">新建乐谱（空白草稿）</span>
-          <span id="dirty-dot" class="dirty-dot hidden" title="存在尚未保存的修改">● 未保存</span>
-        </div>
+        <select id="select-workspace-midi" class="workspace-select" title="快速切换本工作区刚生成的 MIDI 乐谱">
+          <option value="">最近成谱（空白草稿）</option>
+        </select>
+        <button id="btn-open-midi" class="btn btn-secondary" title="打开本地任意 .mid 文件">打开</button>
+        <button id="btn-save" class="btn btn-ink" title="保存修改 (Ctrl+S)">保存</button>
+        <span id="dirty-dot" class="dirty-dot hidden" title="有尚未保存的修改">●</span>
+        <span id="file-title" class="file-title sr-only">新建乐谱</span>
       </div>
 
       <div class="topbar-group transport-group">
         <button id="btn-rewind" class="btn-icon" title="回到起点 (Home)">⏮</button>
         <button id="btn-play" class="btn btn-ink btn-play" title="播放 / 暂停 (Space)">▶ 试听</button>
-        <button id="btn-loop" class="btn btn-toggle" title="开启 / 关闭 A-B 循环（在上方标尺按住 Shift 拖拽设定区间）">循环</button>
-        <div class="clock-readout">
+        <div class="clock-readout" title="小节.拍 / 时间">
           <span id="clock-bar">001.1</span>
           <span class="clock-sep">/</span>
           <span id="clock-time">00:00.0</span>
         </div>
-        <label class="inline-field" title="主节拍速度 BPM（导出时同步写入 MasterTempoGrid）">
-          <span>BPM</span>
-          <input id="input-bpm" type="number" min="20" max="300" step="0.5" value="120" />
-        </label>
-        <label class="inline-field" title="试听播放倍速（慢放适合精校快速乐句）">
-          <span>倍速</span>
-          <select id="select-rate">
-            <option value="0.5">0.5× 慢放</option>
-            <option value="0.75">0.75×</option>
-            <option value="1" selected>1.0×</option>
-            <option value="1.25">1.25×</option>
-          </select>
-        </label>
       </div>
 
       <div class="topbar-group soundfont-group">
         <span id="sf-status-dot" class="sf-dot fallback" title="音源状态"></span>
-        <select id="select-soundfont" class="sf-select" title="切换跨平台 SoundFont 音色库">
-          <option value="">内置基础合成音色（未装 SF3）</option>
+        <select id="select-soundfont" class="sf-select" title="切换跨平台 SoundFont 专业音源">
+          <option value="">内置基础音色</option>
         </select>
-        <button id="btn-download-sf" class="btn btn-brass" title="前往模型与下载馆一键获取 MuseScore General (38MB, MIT)">获取专业音源</button>
+        <button id="btn-download-sf" class="btn btn-brass" title="一键后台下载跨平台专业音源 MuseScore General (38 MB, MIT)">下专业音源</button>
       </div>
     </header>
 
-    <!-- 第二行：快速编辑工具栏 + 原声 A/B 混音校对条 -->
+    <!-- 第二行：高频修音工具 · 原声 A/B 对比 · 更多收纳菜单 -->
     <section class="toolbar">
       <div class="tool-section">
         <div class="seg-group" role="group" aria-label="编辑工具">
-          <button class="seg-btn active" data-tool="select" title="选择 / 拖拽移动 / 边缘拉伸 / 框选 (V)">选择 (V)</button>
-          <button class="seg-btn" data-tool="draw" title="画笔：按住拖拽绘制新音符 (B)">画笔 (B)</button>
-          <button class="seg-btn" data-tool="erase" title="橡皮擦：点击或划过快速删除错音 (E)">擦除 (E)</button>
+          <button class="seg-btn active" data-tool="select" title="选择 / 拖拽移调移时 / 拉伸 / 框选 (V)">选择</button>
+          <button class="seg-btn" data-tool="draw" title="画笔：按住拖拽补音 (B)">画笔</button>
+          <button class="seg-btn" data-tool="erase" title="擦除：点击或划过删错音 (E)">擦除</button>
         </div>
 
-        <label class="inline-field" title="吸附网格精度">
+        <label class="inline-field" title="吸附节拍网格">
           <span>吸附</span>
           <select id="select-snap">
             <option value="0">自由</option>
@@ -76,33 +60,67 @@
           </select>
         </label>
 
-        <button id="btn-quantize" class="btn btn-ghost" title="将当前选中音符起点对齐到吸附网格 (Q)">量化 (Q)</button>
-        <button id="btn-delete-sel" class="btn btn-ghost" title="删除选中音符 (Delete)">删除</button>
-        <span class="v-divider"></span>
         <button id="btn-undo" class="btn btn-ghost" title="撤销 (Ctrl+Z)" disabled>撤销</button>
         <button id="btn-redo" class="btn btn-ghost" title="重做 (Ctrl+Y)" disabled>重做</button>
-        <span class="v-divider"></span>
-        <button id="btn-toggle-ghost" class="btn btn-toggle active" title="透视显示其他轨道淡墨参考音符">透视他轨</button>
-        <button id="btn-toggle-wave" class="btn btn-toggle active" title="在谱面背景叠加淡墨原声波形水印">原声波形</button>
-        <button id="btn-toggle-metro" class="btn btn-toggle" title="试听时开启淡雅节拍器">节拍器</button>
+        <button id="btn-delete-sel" class="btn btn-ghost" title="删除选中音符 (Delete)">删音</button>
       </div>
 
       <div class="ab-mixer">
-        <button id="btn-link-audio" class="btn btn-secondary btn-xs" title="关联原曲或分轨 WAV/FLAC/MP3，实现 0 漂移 A/B 同步对比">关联原声</button>
-        <span id="audio-name" class="audio-name" title="当前关联的参考音频">未关联参考原声</span>
-        <div class="seg-group seg-xs" title="一键快速切换 A/B 听感比例">
+        <span id="audio-name" class="audio-name" title="当前关联的参考原声（拖入音频即可替换）">未关联原声</span>
+        <div class="seg-group seg-xs" title="一键切换 A/B 对比听感">
           <button class="seg-btn" data-ab="midi">仅 MIDI</button>
           <button class="seg-btn active" data-ab="mix">A/B 混合</button>
           <button class="seg-btn" data-ab="audio">仅原声</button>
         </div>
-        <label class="slider-field" title="MIDI 合成器音量">
+        <label class="slider-field" title="MIDI 音量">
           <span>MIDI</span>
           <input id="slider-midi-vol" type="range" min="0" max="150" value="100" />
         </label>
-        <label class="slider-field" title="参考原声音量">
+        <label class="slider-field" title="原声音量">
           <span>原声</span>
           <input id="slider-audio-vol" type="range" min="0" max="150" value="75" />
         </label>
+
+        <!-- 收纳低频专业项的「更多 ▾」弹层 -->
+        <div class="more-wrap">
+          <button id="btn-more-menu" class="btn btn-secondary btn-xs" title="展开更多高级校谱与文件选项">更多 ▾</button>
+          <div id="more-popover" class="more-popover hidden">
+            <div class="pop-section-title">播放与节拍</div>
+            <div class="pop-row">
+              <label class="inline-field">
+                <span>BPM</span>
+                <input id="input-bpm" type="number" min="20" max="300" step="0.5" value="120" />
+              </label>
+              <label class="inline-field">
+                <span>倍速</span>
+                <select id="select-rate">
+                  <option value="0.5">0.5× 慢放</option>
+                  <option value="0.75">0.75×</option>
+                  <option value="1" selected>1.0×</option>
+                  <option value="1.25">1.25×</option>
+                </select>
+              </label>
+            </div>
+            <div class="pop-row">
+              <button id="btn-loop" class="btn btn-toggle btn-xs" title="标尺 Shift+拖拽设定循环范围">A-B 循环</button>
+              <button id="btn-toggle-metro" class="btn btn-toggle btn-xs">节拍器</button>
+              <button id="btn-quantize" class="btn btn-secondary btn-xs" title="对齐选中音符到吸附网格 (Q)">一键量化 (Q)</button>
+            </div>
+
+            <div class="pop-section-title">视图显示</div>
+            <div class="pop-row">
+              <button id="btn-toggle-ghost" class="btn btn-toggle btn-xs active">透视其他轨</button>
+              <button id="btn-toggle-wave" class="btn btn-toggle btn-xs active">原声波形底图</button>
+            </div>
+
+            <div class="pop-section-title">文件与关联</div>
+            <div class="pop-row">
+              <button id="btn-link-audio" class="btn btn-secondary btn-xs">关联参考原声…</button>
+              <button id="btn-save-as" class="btn btn-secondary btn-xs">另存为…</button>
+              <button id="btn-reveal" class="btn btn-secondary btn-xs">打开文件夹</button>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -120,14 +138,12 @@
             <select id="select-program" class="program-select"></select>
             <label class="check-row">
               <input id="chk-is-drum" type="checkbox" />
-              <span>打击乐 / 鼓组通道 (Ch.10)</span>
+              <span>打击乐 / 鼓组 (Ch.10)</span>
             </label>
           </div>
           <div class="shortcut-hint">
             <div><b>双击空白</b> 补音 · <b>Delete</b> 删音</div>
-            <div><b>↑/↓</b> 半音 · <b>Shift+↑/↓</b> 八度</div>
-            <div><b>Ctrl+滚轮</b> 缩放时间 · <b>中键/空格拖</b> 平移</div>
-            <div><b>标尺 Shift+拖</b> 设 A-B 循环</div>
+            <div><b>↑/↓</b> 半音 · <b>Ctrl+滚轮</b> 缩放时间</div>
           </div>
         </div>
       </aside>
@@ -138,8 +154,8 @@
           <div id="empty-overlay" class="empty-overlay hidden">
             <div class="empty-card">
               <div class="empty-clef">𝄞</div>
-              <h3>拖入 .mid 乐谱或点击「打开 MIDI」开始校谱</h3>
-              <p>支持同时拖入原曲 / 分轨音频实现 0 漂移 A/B 试听对比，或切换至「画笔 (B)」直接谱写音符。</p>
+              <h3>拖入 .mid 乐谱，或从左上角切换刚转好的成谱</h3>
+              <p>同时拖入原曲或分轨音频即可 0 漂移 A/B 对比听音；双击空白处也能直接谱写音符。</p>
             </div>
           </div>
         </div>
@@ -151,7 +167,7 @@
               <button class="seg-btn active" data-lane="velocity">力度 Velocity</button>
               <button class="seg-btn" data-lane="cc64">延音踏板 CC64</button>
             </div>
-            <span id="lane-hint" class="lane-hint">在柱状区点击或划动即可精细调节音符力度</span>
+            <span id="lane-hint" class="lane-hint">点击或划动墨柱即可调节音符力度</span>
             <button id="btn-collapse-lane" class="btn btn-ghost btn-xs">收起泳道</button>
           </div>
           <div id="lane-canvas-wrap" class="lane-canvas-wrap">
@@ -161,10 +177,10 @@
       </section>
     </main>
 
-    <!-- 底部纤细状态印章栏 -->
+    <!-- 底部纤细状态栏 -->
     <footer class="statusbar">
       <div class="status-left">
-        <span id="status-message">就绪 · 可直接拖入 .mid、参考音频或 .sf3/.sf2 音源文件</span>
+        <span id="status-message">就绪 · 可直接拖入 .mid、参考原声或 .sf3/.sf2 音源</span>
       </div>
       <div class="status-right">
         <span id="status-selection">已选 0 音符</span>
@@ -176,7 +192,6 @@
     </footer>
   </div>
 
-  <!-- 轻提示 Toast -->
   <div id="toast" class="toast hidden"></div>
 
   <script type="module" src="./app.js"></script>

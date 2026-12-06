@@ -697,55 +697,49 @@ SOUNDFONT_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
 )
 
 
-# 五种分层工作流模式
+# 五种分层工作流模式（界面文案直白易懂，技术详情收纳于进阶设置）
 WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
     "vocal_inst": WorkflowModeSpec(
         mode_id="vocal_inst",
         title="人声与伴奏分离",
-        subtitle="输出：人声、伴奏（速度快，适合消音伴奏或干声提取）",
-        badge="2 轨 · 开源最强",
-        description="直接使用 Leap Xe 将整首歌曲拆分为纯净人声与完整伴奏两条音轨。",
+        subtitle="拆出纯净人声 + 完整伴奏，速度快",
+        badge="2 轨",
+        description="将混合歌曲拆分为人声干声与纯伴奏，适合翻唱消音、提取清唱或后续精修。",
         required_models=("leap_xe",),
     ),
     "six_stem_direct": WorkflowModeSpec(
         mode_id="six_stem_direct",
-        title="六轨分轨（单模型直出）",
-        subtitle="输出：人声、贝斯、鼓组、吉他、钢琴及其他（可选合并纯伴奏与转 MIDI）",
-        badge="6 轨 · 乐器开源最强",
-        description="单次推理同时分离出人声、贝斯、鼓组、吉他、钢琴和其他共 6 条音轨，支持自动合并纯伴奏。",
+        title="六轨全乐器分离（单模型快速）",
+        subtitle="拆出人声、钢琴、鼓、吉他、贝斯及其他",
+        badge="6 轨 · 快速",
+        description="单次推理同时拆出 6 条音轨，耗时更短；如需更干净的人声可在进阶设置切回高质量混合。",
         required_models=("sw_fixed",),
         supports_accompaniment_merge=True,
     ),
     "six_stem_hybrid": WorkflowModeSpec(
         mode_id="six_stem_hybrid",
-        title="六轨分轨（高质量混合）",
-        subtitle="组合输出：高纯度人声/伴奏 + 贝斯、鼓组、吉他、钢琴、其他",
-        badge="全 6 轨开源最强 · 推荐",
-        description=(
-            "以人声模型输出高质量人声与总伴奏，以六轨模型输出贝斯、鼓组、吉他、钢琴和其他共 5 轨乐器。"
-            "默认“并行取优”避免频谱空洞；若人声漏进乐器较多，可改选“先去人声再分轨”。"
-        ),
+        title="六轨全乐器分离",
+        subtitle="拆出人声、钢琴、鼓、吉他、贝斯、其他及纯伴奏",
+        badge="6 轨 · 推荐",
+        description="兼顾人声纯净度与全乐器分离度，拆出后可直接转写各乐器 MIDI 乐谱。",
         required_models=("leap_xe", "sw_fixed"),
         supports_hybrid_strategy=True,
     ),
     "lead_backing": WorkflowModeSpec(
         mode_id="lead_backing",
         title="主唱与和声分离",
-        subtitle="输出：总人声、主唱干声、和声伴唱、纯伴奏",
-        badge="人声细拆 · 开源最强",
-        description=(
-            "默认先从歌曲提取人声，再拆为主唱干声与和声/伴唱；"
-            "若输入文件本身已是纯人声，可勾选下方选项跳过伴奏提取直接拆。"
-        ),
+        subtitle="进一步把人声拆分为主唱干声与和声伴唱",
+        badge="人声细拆",
+        description="从歌曲中分离出主唱干声、和声与伴奏；若原文件已是纯人声，可在进阶设置勾选跳过伴奏提取。",
         required_models=("leap_xe", "karaoke_anvuew"),
         supports_pure_vocal_skip=True,
     ),
     "full_flagship": WorkflowModeSpec(
         mode_id="full_flagship",
         title="全音轨完整拆解",
-        subtitle="输出：总人声、主唱、和声、伴奏 + 贝斯、鼓组、吉他、钢琴、其他",
-        badge="9 轨全输出 · 开源最强",
-        description="一次运行全部 3 个模型，输出主唱、和声、总人声、伴奏与 5 种乐器共 9 条完整分轨，耗时最长，适合需要全部精细分轨时选用。",
+        subtitle="一次拆齐主唱、和声、伴奏及全部乐器共 9 轨",
+        badge="9 轨全套",
+        description="完整输出主唱、和声、总人声、伴奏及 5 种乐器分轨，适合深度扒谱与再编曲。",
         required_models=("leap_xe", "sw_fixed", "karaoke_anvuew"),
         supports_hybrid_strategy=True,
     ),
@@ -760,55 +754,55 @@ WORKFLOW_ORDER: Tuple[str, ...] = (
 )
 
 
-# 转 MIDI 目标乐器配置表（明确标出各音轨唯一最佳 SOTA 模型及全曲自动多模型编排）
+# 转 MIDI 目标乐器配置表（简洁面向音乐创作者；底层引擎名收于 engine_label 供进阶提示）
 MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
     "auto": MidiTargetSpec(
         target_id="auto",
-        title="全曲一键 SOTA（自动分轨 → 各轨专精路由）",
-        subtitle="自动先做高纯六轨分离，再按「人声→GAME · 钢琴→Transkun · 鼓→ADTOF · 吉他/贝斯→MuScriptor」各自最佳模型转写并合成总谱",
-        engine_label="3 专精 + 1 通用 SOTA 联合编排",
+        title="整首歌曲自动扒谱",
+        subtitle="自动先拆出人声、钢琴、鼓、吉他与贝斯，各自转成 MIDI 并合成多轨总谱",
+        engine_label="自动分轨 + 多专精引擎（Transkun / ADTOF / GAME / MuScriptor）",
         recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "game_medium", "muscriptor_medium"),
     ),
     "piano": MidiTargetSpec(
         target_id="piano",
-        title="钢琴单轨 · 最佳模型：Transkun V2",
-        subtitle="钢琴轨唯一最佳 SOTA · 保留动态力度与 CC64 延音踏板",
-        engine_label="Transkun V2 (钢琴最佳 · 内置)",
+        title="钢琴单轨扒谱",
+        subtitle="适合纯钢琴独奏或钢琴分轨，保留左右手和弦、力度与踏板（开箱即用）",
+        engine_label="Transkun V2（钢琴专精 · 内置）",
         recommended_models=("transkun_v2",),
     ),
     "drums": MidiTargetSpec(
         target_id="drums",
-        title="鼓组单轨 · 最佳模型：ADTOF Frame_RNN ONNX",
-        subtitle="鼓组轨唯一最佳 SOTA · 精准识别底鼓/军鼓/通鼓/踩镲/吊镲",
-        engine_label="ADTOF ONNX (鼓组最佳)",
+        title="鼓组单轨扒谱",
+        subtitle="识别底鼓、军鼓、通鼓、踩镲与吊镲节奏并写入标准鼓组轨道",
+        engine_label="ADTOF ONNX（鼓组专精）",
         recommended_models=("adtof_drums",),
     ),
     "vocals": MidiTargetSpec(
         target_id="vocals",
-        title="人声单轨 · 最佳模型：OpenVPI GAME v1.0.3 ONNX",
-        subtitle="人声轨唯一最佳 SOTA · 滑音/颤音与中粤日英多语种切分",
-        engine_label="GAME v1.0.3 ONNX (人声最佳)",
+        title="人声主旋律扒谱",
+        subtitle="提取演唱音高与节拍切分，支持中文、粤语、日语与英语人声",
+        engine_label="OpenVPI GAME v1.0.3 ONNX（人声专精）",
         recommended_models=("game_large", "game_medium", "game_small"),
     ),
     "guitar": MidiTargetSpec(
         target_id="guitar",
-        title="吉他单轨 · 最佳模型：MuScriptor (吉他锁定)",
-        subtitle="吉他轨最佳 SOTA · 锁定原声/清音/失真电吉他条件约束",
-        engine_label="MuScriptor (吉他最佳)",
+        title="吉他单轨扒谱",
+        subtitle="识别木吉他分解/扫弦与电吉他旋律和弦",
+        engine_label="MuScriptor（吉他模式）",
         recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
     ),
     "bass": MidiTargetSpec(
         target_id="bass",
-        title="贝斯单轨 · 最佳模型：MuScriptor (贝斯锁定)",
-        subtitle="贝斯轨最佳 SOTA · 锁定原声/电贝斯低频条件约束",
-        engine_label="MuScriptor (贝斯最佳)",
+        title="贝斯单轨扒谱",
+        subtitle="专注低频根音与贝斯律动线识别",
+        engine_label="MuScriptor（贝斯模式）",
         recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
     ),
     "other": MidiTargetSpec(
         target_id="other",
-        title="其他乐器 / 伴奏合集 · MuScriptor 通用多轨",
-        subtitle="弦乐/合成器/管乐最佳 · 仅用于杂项轨或全曲兜底",
-        engine_label="MuScriptor (通用多轨)",
+        title="其他乐器 / 伴奏扒谱",
+        subtitle="适合弦乐、合成器、管乐或综合伴奏轨道",
+        engine_label="MuScriptor（通用多轨）",
         recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
     ),
 }

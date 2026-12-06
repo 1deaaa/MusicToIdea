@@ -134,6 +134,10 @@ class _StampTrayWidget(QWidget):
 class MainWindow(QMainWindow):
     """ScoreStem Studio PySide6 古典乐谱纸风格主窗口。"""
 
+    TAB_WORKSPACE = 0
+    TAB_EDITOR = 1
+    TAB_MODELS = 2
+
     def __init__(
         self,
         *,
@@ -208,14 +212,14 @@ class MainWindow(QMainWindow):
         h_layout.addWidget(brand_plate)
         h_layout.addStretch()
 
-        # 滑动墨线导航尺（Fixed 水平策略保障窄屏文字不被略写）
+        # 滑动墨线导航尺：按「分轨扒谱 → 校谱试听 → 引擎与音源」真实创作动线排列
         self.nav_selector = SlidingSegmentedControl(
             [
-                (0, "Ⅰ. 分轨扒谱台"),
-                (1, "Ⅱ. 模型与下载馆"),
-                (2, "Ⅲ. 校谱试听台"),
+                (self.TAB_WORKSPACE, "Ⅰ. 分轨扒谱"),
+                (self.TAB_EDITOR, "Ⅱ. 校谱试听"),
+                (self.TAB_MODELS, "Ⅲ. 引擎与音源"),
             ],
-            initial_value=0,
+            initial_value=self.TAB_WORKSPACE,
             accent_style=False,
         )
         self.nav_selector.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -268,21 +272,22 @@ class MainWindow(QMainWindow):
             models_dir=self.models_dir,
             hw_info=self.hw_info,
         )
-        self.model_page = ModelManagerPage(models_dir=self.models_dir)
         self.midi_editor_page = MidiEditorPage(
             base_dir=self.base_dir,
             models_dir=self.models_dir,
         )
+        self.model_page = ModelManagerPage(models_dir=self.models_dir)
 
         self.stack.addWidget(self.workspace_page)
-        self.stack.addWidget(self.model_page)
         self.stack.addWidget(self.midi_editor_page)
+        self.stack.addWidget(self.model_page)
         root.addWidget(self.stack, stretch=1)
 
         # ---- 跨页面信号联动 ----
         self.workspace_page.request_download_models.connect(self._on_request_download_models)
-        self.workspace_page.request_open_model_center.connect(lambda: self.switch_page(1))
+        self.workspace_page.request_open_model_center.connect(lambda: self.switch_page(self.TAB_MODELS))
         self.workspace_page.request_open_midi_editor.connect(self._on_open_midi_in_editor)
+        self.workspace_page.output_dir_changed.connect(self.midi_editor_page.set_output_dir)
         self.workspace_page.activity_changed.connect(self._on_sep_activity)
 
         self.model_page.models_changed.connect(self._on_models_changed)
@@ -291,6 +296,7 @@ class MainWindow(QMainWindow):
         self.model_page.activity_changed.connect(self._on_dl_activity)
 
         self.midi_editor_page.request_download_soundfont.connect(self._on_request_download_soundfont)
+        self.midi_editor_page.request_quick_download_soundfont.connect(self._on_request_quick_download_soundfont)
         self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
         self.midi_editor_page.log_message.connect(self.workspace_page.append_log)
 
@@ -307,30 +313,39 @@ class MainWindow(QMainWindow):
         self.nav_selector.set_current_value(index, emit=False, animate=True)
         if self.stack.currentIndex() != index:
             self.stack.setCurrentIndexAnimated(index)
-        if index == 1:
+        if index == self.TAB_MODELS:
             QTimer.singleShot(250, self.model_page.refresh_all_statuses)
-        elif index == 2:
-            # 延后至翻页过渡动画之后再懒加载 Chromium GPU 视图，杜绝首帧卡顿
-            QTimer.singleShot(220, self.midi_editor_page.ensure_initialized)
+        elif index == self.TAB_EDITOR:
+            # 延后至翻页过渡动画之后再懒加载 Chromium GPU 视图并刷新最近成谱，杜绝首帧卡顿
+            def _activate_editor() -> None:
+                self.midi_editor_page.ensure_initialized()
+                self.midi_editor_page.notify_workspace_midis_updated()
+
+            QTimer.singleShot(220, _activate_editor)
 
     def _on_open_midi_in_editor(self, midi_path_str: str, ref_audio_str: str) -> None:
         """切换至校谱试听台并自动载入指定 MIDI 及对应参考原声。"""
-        self.switch_page(2)
+        self.switch_page(self.TAB_EDITOR)
         if midi_path_str:
             ref = Path(ref_audio_str) if ref_audio_str else None
             self.midi_editor_page.open_midi_file(Path(midi_path_str), reference_audio=ref)
         else:
             self.midi_editor_page.ensure_initialized()
+            self.midi_editor_page.notify_workspace_midis_updated()
 
     def _on_request_download_soundfont(self, model_id: str) -> None:
-        """从校谱试听台一键跳转至下载馆的 MIDI 音源分区并定位对应音源。"""
-        self.switch_page(1)
+        """从校谱试听台跳转至「引擎与音源」的 MIDI 音源分区并定位对应音源。"""
+        self.switch_page(self.TAB_MODELS)
         self.model_page.category_selector.set_current_value("soundfont", emit=True, animate=True)
         if model_id in self.model_page._cards:
             self.model_page._cards[model_id].select_variant(model_id)
 
+    def _on_request_quick_download_soundfont(self, model_id: str) -> None:
+        """在不切离校谱试听台的情况下，后台一键静默下载推荐专业音源并自动加载。"""
+        self.model_page.start_download_queue([model_id], unlock_mode_id=None, silent_finish=True)
+
     def _on_request_download_models(self, model_ids: List[str], unlock_mode_id: str) -> None:
-        self.switch_page(1)
+        self.switch_page(self.TAB_MODELS)
         self.model_page.start_download_queue(model_ids, unlock_mode_id=unlock_mode_id)
 
     def _on_models_changed(self) -> None:

@@ -678,27 +678,27 @@ class PySide6UITests(unittest.TestCase):
                 self.assertEqual(wp._segment_size_override, 512)
                 self.assertEqual(wp._overlap, 2)
 
-                # 切换至一键转 MIDI 模式，默认「全曲一键SOTA」应展示各轨最佳 SOTA 路由与分轨联动选项
+                # 切换至转 MIDI 乐谱模式：默认「整首歌」显示保留分轨选项，底层路由摘要收在进阶抽屉中
                 wp.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
                 self.app.processEvents()
                 self.assertFalse(wp.direct_midi_container.isHidden())
                 self.assertTrue(wp.sep_modes_container.isHidden())
-                self.assertFalse(wp.direct_sota_route_card.isHidden())
+                self.assertFalse(wp.chk_direct_keep_stems.isHidden())
                 self.assertIn("Transkun V2", wp.direct_sota_route_label.text())
                 self.assertIn("ADTOF", wp.direct_sota_route_label.text())
                 self.assertIn("GAME", wp.direct_sota_route_label.text())
                 self.assertIn("MuScriptor", wp.direct_sota_route_label.text())
                 self.assertIn("MIDI", wp.btn_start.text())
 
-                # 选择钢琴时因 transkun 随包内置应显示已就绪，且不再展示全曲路由卡片
+                # 选择钢琴时因 transkun 随包内置应显示已就绪，且隐藏整曲分轨选项
                 wp.direct_target_selector.set_current_value("piano", emit=True, animate=False)
                 self.app.processEvents()
-                self.assertTrue(wp.direct_sota_route_card.isHidden())
+                self.assertTrue(wp.chk_direct_keep_stems.isHidden())
                 self.assertIn("已就绪", wp.direct_profile_status.text())
-                self.assertIn("最佳模型：Transkun V2", wp.direct_profile_title.text())
+                self.assertIn("钢琴", wp.direct_profile_title.text())
 
-                # 模型馆分类筛选、单卡多尺寸切换（GAME / MuScriptor）与精简布局检查
-                win.switch_page(1)
+                # 引擎与音源页签（TAB_MODELS=2）分类筛选、单卡多尺寸切换与精简布局检查
+                win.switch_page(win.TAB_MODELS)
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
@@ -1678,17 +1678,35 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
             win = MainWindow(base_dir=ROOT_DIR, models_dir=mdir, hw_info=hw)
             try:
                 self.assertEqual(win.stack.count(), 3)
-                win.switch_page(2)
+                # 新导航顺序：0=分轨扒谱, 1=校谱试听, 2=引擎与音源
+                win.switch_page(win.TAB_EDITOR)
                 app.processEvents()
-                self.assertEqual(win.stack.currentIndex(), 2)
+                self.assertEqual(win.stack.currentIndex(), 1)
 
-                # 下载馆应支持筛选至 Ⅲ. MIDI 音源分区
-                win.switch_page(1)
+                # 引擎与音源页签支持筛选至 MIDI 音源分区
+                win.switch_page(win.TAB_MODELS)
                 win.model_page.category_selector.set_current_value("soundfont", emit=True, animate=False)
                 app.processEvents()
                 self.assertTrue(win.model_page.sep_section.isHidden())
                 self.assertTrue(win.model_page.midi_section.isHidden())
                 self.assertFalse(win.model_page.soundfont_section.isHidden())
+
+                # 验证工作台成果区记录与一键快捷预览提示横幅
+                from types import SimpleNamespace
+                from core.midi.exporter import export_canonical_tracks_to_midi
+                from core.midi.schema import CanonicalNote, CanonicalTrack
+
+                song_dir = root / "output" / "demo_song"
+                mid_file = song_dir / "demo_song_(Full_Score).mid"
+                export_canonical_tracks_to_midi(
+                    [CanonicalTrack(name="Piano", program=0, notes=[CanonicalNote(60, 0.0, 0.5, 90)])],
+                    mid_file,
+                )
+                fake_res = [SimpleNamespace(input_file=root / "demo_song.wav", output_dir=song_dir, generated_files=[mid_file])]
+                win.workspace_page._on_batch_finished(True, "完成 1 首", fake_res)
+                app.processEvents()
+                self.assertFalse(win.workspace_page.quick_preview_banner.isHidden())
+                self.assertEqual(win.workspace_page._last_midi_path, mid_file)
             finally:
                 win.close()
 

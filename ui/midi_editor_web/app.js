@@ -104,6 +104,7 @@ class ScoreEditorApp {
     window.__scoreStemEditor = {
       reloadBootstrap: () => this.fetchBootstrap({ preserveSoundFont: true }),
       refreshSoundFonts: () => this.refreshSoundFonts({ autoLoadFirst: true }),
+      refreshWorkspaceMidis: () => this.refreshWorkspaceMidis(),
       saveDocument: (targetPath = "") => this.saveDocument(targetPath),
       stopPlayback: () => this.stopPlayback(),
       getDirtyState: () => this.isDirty,
@@ -117,6 +118,7 @@ class ScoreEditorApp {
   _bindDomRefs() {
     const q = (id) => document.getElementById(id);
     this.el = {
+      selectWorkspaceMidi: q("select-workspace-midi"),
       btnOpenMidi: q("btn-open-midi"),
       btnSave: q("btn-save"),
       btnSaveAs: q("btn-save-as"),
@@ -149,6 +151,8 @@ class ScoreEditorApp {
       audioName: q("audio-name"),
       sliderMidiVol: q("slider-midi-vol"),
       sliderAudioVol: q("slider-audio-vol"),
+      btnMoreMenu: q("btn-more-menu"),
+      morePopover: q("more-popover"),
 
       btnAddTrack: q("btn-add-track"),
       trackList: q("track-list"),
@@ -314,29 +318,72 @@ class ScoreEditorApp {
       ro.observe(this.el.laneWrap);
     }
 
+    this.el.selectWorkspaceMidi.addEventListener("change", async () => {
+      const targetPath = this.el.selectWorkspaceMidi.value;
+      if (!targetPath || targetPath === this.doc?.file_path) return;
+      if (this.isDirty && !window.confirm("当前乐谱有未保存改动，确定放弃并切换另一份成谱吗？")) {
+        this.el.selectWorkspaceMidi.value = this.doc?.file_path || "";
+        return;
+      }
+      try {
+        const resp = await fetch(`/api/open_workspace_midi?token=${encodeURIComponent(this.token)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Editor-Token": this.token },
+          body: JSON.stringify({ path: targetPath }),
+        });
+        const res = await resp.json();
+        if (!resp.ok || !res.ok) throw new Error(res.error || `HTTP ${resp.status}`);
+        await this._applyBootstrapData(res.bootstrap, { preserveSoundFont: true });
+      } catch (err) {
+        this.showToast(`切换成谱失败：${err.message}`);
+      }
+    });
+
+    this.el.btnMoreMenu.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.el.morePopover.classList.toggle("hidden");
+    });
+
+    document.addEventListener("click", (e) => {
+      if (!this.el.morePopover.classList.contains("hidden")) {
+        if (!this.el.morePopover.contains(e.target) && e.target !== this.el.btnMoreMenu) {
+          this.el.morePopover.classList.add("hidden");
+        }
+      }
+    });
+
     this.el.btnOpenMidi.addEventListener("click", () => {
       if (this.bridge) this.bridge.requestOpenMidiDialog();
-      else this.showToast("请在桌面程序窗口内点击“打开 MIDI”");
+      else this.showToast("请在桌面程序窗口内点击“打开”");
     });
 
     this.el.btnSave.addEventListener("click", () => this.saveDocument(""));
     this.el.btnSaveAs.addEventListener("click", () => {
+      this.el.morePopover.classList.add("hidden");
       if (this.bridge) this.bridge.requestSaveAsDialog();
       else this.saveDocument("");
     });
 
     this.el.btnReveal.addEventListener("click", () => {
+      this.el.morePopover.classList.add("hidden");
       if (this.bridge) this.bridge.requestRevealCurrentFile();
     });
 
     this.el.btnLinkAudio.addEventListener("click", () => {
+      this.el.morePopover.classList.add("hidden");
       if (this.bridge) this.bridge.requestOpenAudioDialog();
       else this.showToast("请在桌面程序窗口内关联参考音频");
     });
 
     this.el.btnDownloadSf.addEventListener("click", () => {
-      if (this.bridge) this.bridge.requestOpenSoundFontDownloader();
-      else this.showToast("请在桌面端前往「模型与下载馆」下载专业音源");
+      if (this.bridge && typeof this.bridge.requestQuickDownloadSoundFont === "function" && this.soundfonts.length === 0) {
+        this.bridge.requestQuickDownloadSoundFont();
+        this.showToast("已开始后台下载专业音源 MuseScore General (38 MB)…");
+      } else if (this.bridge) {
+        this.bridge.requestOpenSoundFontDownloader();
+      } else {
+        this.showToast("请在桌面端前往「引擎与音源」获取专业音源");
+      }
     });
 
     this.el.btnRewind.addEventListener("click", () => {
@@ -583,56 +630,97 @@ class ScoreEditorApp {
       const resp = await fetch(`/api/bootstrap?token=${encodeURIComponent(this.token)}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-
-      this.stopPlayback();
-      this.doc = data.document;
-      this.audioMeta = data.audio;
-      this.activeTrackIndex = 0;
-      this.undoStack = [];
-      this.redoStack = [];
-      this.roll.selectedIds.clear();
-      this._markDirty(false);
-      this._syncNextNoteId();
-
-      // 更新文件与节拍显示
-      this.el.fileTitle.textContent = this.doc.file_name || "新建乐谱";
-      this.el.fileTitle.title = this.doc.file_path || "尚未保存的草稿";
-      this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
-      this.el.btnReveal.disabled = !this.doc.file_path;
-
-      // 关联参考音频
-      if (this.audioMeta && this.audioMeta.url) {
-        this.el.audioName.textContent = `♪ ${this.audioMeta.name}`;
-        this.el.audioName.title = this.audioMeta.path;
-        this.setStatus(`正在解码参考原声：${this.audioMeta.name}…`);
-        const ok = await this.audioEngine.loadReferenceAudio(this.audioMeta.url);
-        if (ok) {
-          this.setStatus(`已同步参考原声：${this.audioMeta.name}`);
-        } else {
-          this.setStatus(`参考音频格式暂不支持浏览器直解：${this.audioMeta.name}`);
-        }
-      } else {
-        this.el.audioName.textContent = "未关联参考原声";
-        this.el.audioName.title = "可点击左侧按钮或直接拖入 WAV/FLAC/MP3";
-        await this.audioEngine.loadReferenceAudio(null);
-      }
-
-      // 更新可用 SoundFont 列表并在未加载时自动启用最高优先级专业音源
-      await this._applySoundFontsList(data.soundfonts || [], {
-        autoLoadFirst: !preserveSoundFont || !this.audioEngine.sfLoaded,
-      });
-
-      this._renderTrackList();
-      this._syncTrackInspector();
-      this._updateCountsUi();
-      this._updateUndoRedoButtons();
-      this.roll.scrollX = 0;
-      this.roll.centerOnTrack(this._activeTrack());
-      this.roll.requestRender();
+      await this._applyBootstrapData(data, { preserveSoundFont });
     } catch (err) {
       console.error("[ScoreEditor] bootstrap 失败:", err);
       this.showToast(`载入校谱数据失败：${err.message}`);
     }
+  }
+
+  async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
+    this.stopPlayback();
+    this.doc = data.document;
+    this.audioMeta = data.audio;
+    this.activeTrackIndex = 0;
+    this.undoStack = [];
+    this.redoStack = [];
+    this.roll.selectedIds.clear();
+    this._markDirty(false);
+    this._syncNextNoteId();
+
+    this.el.fileTitle.textContent = this.doc.file_name || "新建乐谱";
+    this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    this.el.btnReveal.disabled = !this.doc.file_path;
+    this._renderWorkspaceMidiSelect(data.workspace_midis || []);
+
+    if (this.audioMeta && this.audioMeta.url) {
+      this.el.audioName.textContent = `♪ ${this.audioMeta.name}`;
+      this.el.audioName.title = this.audioMeta.path;
+      this.setStatus(`正在解码参考原声：${this.audioMeta.name}…`);
+      const ok = await this.audioEngine.loadReferenceAudio(this.audioMeta.url);
+      if (ok) {
+        this.setStatus(`已同步参考原声：${this.audioMeta.name}`);
+      } else {
+        this.setStatus(`参考音频格式暂不支持浏览器直解：${this.audioMeta.name}`);
+      }
+    } else {
+      this.el.audioName.textContent = "未关联原声";
+      this.el.audioName.title = "点击「更多 → 关联参考原声」或直接拖入音频";
+      await this.audioEngine.loadReferenceAudio(null);
+    }
+
+    await this._applySoundFontsList(data.soundfonts || [], {
+      autoLoadFirst: !preserveSoundFont || !this.audioEngine.sfLoaded,
+    });
+
+    this._renderTrackList();
+    this._syncTrackInspector();
+    this._updateCountsUi();
+    this._updateUndoRedoButtons();
+    this.roll.scrollX = 0;
+    this.roll.centerOnTrack(this._activeTrack());
+    this.roll.requestRender();
+  }
+
+  async refreshWorkspaceMidis() {
+    try {
+      const resp = await fetch(`/api/workspace_midis?token=${encodeURIComponent(this.token)}`);
+      if (!resp.ok) return;
+      const data = await resp.json();
+      this._renderWorkspaceMidiSelect(data.workspace_midis || []);
+    } catch (_err) {
+      // 忽略瞬时异常
+    }
+  }
+
+  _renderWorkspaceMidiSelect(items) {
+    const sel = this.el.selectWorkspaceMidi;
+    const curPath = this.doc?.file_path || "";
+    sel.innerHTML = "";
+
+    if (!curPath) {
+      const blankOpt = document.createElement("option");
+      blankOpt.value = "";
+      blankOpt.textContent = items.length > 0 ? `选择工作区成谱（共 ${items.length} 份）` : "空白草稿（拖入 .mid 开始）";
+      sel.appendChild(blankOpt);
+    }
+
+    let matched = false;
+    for (const item of items) {
+      const opt = document.createElement("option");
+      opt.value = item.path;
+      opt.textContent = item.label || item.name;
+      if (item.path === curPath) matched = true;
+      sel.appendChild(opt);
+    }
+
+    if (curPath && !matched) {
+      const curOpt = document.createElement("option");
+      curOpt.value = curPath;
+      curOpt.textContent = this.doc?.file_name || "当前 MIDI";
+      sel.insertBefore(curOpt, sel.firstChild);
+    }
+    sel.value = curPath;
   }
 
   async refreshSoundFonts({ autoLoadFirst = false } = {}) {
@@ -667,7 +755,9 @@ class ScoreEditorApp {
       sel.appendChild(opt);
     }
 
-    this.el.btnDownloadSf.textContent = this.soundfonts.length > 0 ? "管理 / 增配音源" : "获取专业音源";
+    this.el.btnDownloadSf.textContent = this.soundfonts.length > 0 ? "更多音源" : "下专业音源 (38M)";
+    this.el.btnDownloadSf.classList.toggle("btn-brass", this.soundfonts.length === 0);
+    this.el.btnDownloadSf.classList.toggle("btn-ghost", this.soundfonts.length > 0);
 
     if (prevVal && this.soundfonts.some((s) => s.id === prevVal)) {
       sel.value = prevVal;

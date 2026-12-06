@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="disc-brass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D2A95F"/>
+      <stop offset="100%" stop-color="#8F692C"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 左侧：完整成品唱片半圆切面（纯解析圆弧路径，无 clipPath，透明中孔兼容任意深浅底色与 QtSvg） -->
+  <path d="M 66.67 19.36 A 45 45 0 0 0 51.44 107.97 L 58.39 67.54 A 4.4 4.4 0 0 1 59.72 59.79 Z" fill="#1C1915"/>
+  <path d="M 64.98 29.23 A 35 35 0 0 0 53.14 98.11" stroke="#F6F1E5" stroke-width="1.35" stroke-opacity="0.34" stroke-linecap="butt"/>
+  <path d="M 63.28 39.10 A 25 25 0 0 0 54.84 88.23" stroke="#F6F1E5" stroke-width="1.35" stroke-opacity="0.50" stroke-linecap="butt"/>
+  <path d="M 61.15 51.50 A 12.5 12.5 0 0 0 56.97 75.83 L 58.39 67.54 A 4.4 4.4 0 0 1 59.72 59.79 Z" fill="url(#disc-brass)"/>
+
+  <!-- 黄金分割切缝光束 -->
+  <line x1="71.8" y1="16" x2="55.3" y2="112" stroke="url(#disc-brass)" stroke-width="2.8" stroke-linecap="round"/>
+
+  <!-- 右侧：解构后的 4 层精密多轨工程条 -->
+  <rect x="76" y="26" width="24" height="12" rx="6" fill="url(#disc-brass)"/>
+  <rect x="104" y="26" width="8.5" height="12" rx="4.25" fill="#474036"/>
+
+  <rect x="72" y="46" width="24" height="13" rx="6.5" fill="#1C1915"/>
+  <rect x="100" y="46" width="17" height="13" rx="6.5" fill="#1C1915"/>
+
+  <rect x="68.5" y="67" width="16" height="13" rx="6.5" fill="#1C1915"/>
+  <rect x="88.5" y="67" width="24.5" height="13" rx="6.5" fill="url(#disc-brass)"/>
+
+  <rect x="65" y="88" width="12" height="12" rx="6" fill="#1C1915"/>
+  <rect x="81" y="88" width="12" height="12" rx="6" fill="#474036"/>
+  <rect x="97" y="88" width="10" height="12" rx="5" fill="url(#disc-brass)"/>
+</svg>

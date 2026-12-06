@@ -31,6 +31,7 @@ def main() -> int:
     from core.pipeline import configure_ffmpeg_env, detect_hardware_info
     from ui.main_window import MainWindow
     from ui.theme import APP_STYLESHEET, PALETTE, configure_sheet_music_fonts, resolve_serif_font
+    from ui.widgets import build_svg_app_icon, resolve_app_logo_path
 
     # 校验配套模型配置文件存在（不在此阻塞下载 .ckpt，改为在界面中按需获取）
     missing_yamls = [
@@ -64,8 +65,20 @@ def main() -> int:
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
     )
 
+    # Windows 任务栏独立 AppUserModelID，确保任务栏显示自定义 SVG 图标而非默认 pythonw 图标
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ScoreStem.Studio.Desktop")
+        except Exception:
+            pass
+
     app = QApplication(sys.argv)
     app.setApplicationName("ScoreStem Studio")
+    app_icon = build_svg_app_icon(resolve_app_logo_path(BASE_DIR))
+    if not app_icon.isNull():
+        app.setWindowIcon(app_icon)
 
     # 配置古典乐谱纸全局调色板与衬线字体回退链，避免原生控件回退为黑体或暗色
     configure_sheet_music_fonts()

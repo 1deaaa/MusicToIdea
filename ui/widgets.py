@@ -32,6 +32,7 @@ from PySide6.QtGui import (
     QFocusEvent,
     QFont,
     QGuiApplication,
+    QIcon,
     QKeyEvent,
     QLinearGradient,
     QMouseEvent,
@@ -43,6 +44,7 @@ from PySide6.QtGui import (
     QRadialGradient,
     QRegion,
 )
+from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -484,6 +486,140 @@ class TrebleClefWidget(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(PALETTE["ink_deep"]))
         painter.drawEllipse(QPointF(11.5, 45.0), 2.2, 2.2)
+
+
+def resolve_app_logo_path(base_dir: Optional[Path] = None) -> Optional[Path]:
+    """定位根目录 SVG Logo 文件，优先读取 base_dir/logo.svg，缺省回退至源码仓库根目录。"""
+    candidates: List[Path] = []
+    if base_dir is not None:
+        candidates.append(Path(base_dir) / "logo.svg")
+    repo_root = Path(__file__).resolve().parent.parent
+    candidates.append(repo_root / "logo.svg")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def build_svg_app_icon(svg_path: Optional[Path]) -> QIcon:
+    """将 SVG Logo 光栅化为多尺寸清晰 QIcon，确保 Windows 标题栏、任务栏与高分屏锐利显示。"""
+    icon = QIcon()
+    if svg_path is None or not svg_path.is_file():
+        return icon
+
+    renderer = QSvgRenderer(str(svg_path))
+    if not renderer.isValid():
+        return icon
+
+    for px in (16, 20, 24, 32, 48, 64, 128, 256):
+        pix = QPixmap(px, px)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        renderer.render(painter, QRectF(0.0, 0.0, float(px), float(px)))
+        painter.end()
+        icon.addPixmap(pix)
+    return icon
+
+
+class BrandLogoWidget(QWidget):
+    """基于根目录 logo.svg 的高分屏缓存品牌徽标控件，支持与屏幕刷新率同步的悬停微倾动效。"""
+
+    def __init__(
+        self,
+        svg_path: Optional[Path] = None,
+        *,
+        size: int = 44,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._svg_path = svg_path
+        self._renderer: Optional[QSvgRenderer] = None
+        if svg_path is not None and svg_path.is_file():
+            r = QSvgRenderer(str(svg_path))
+            if r.isValid():
+                self._renderer = r
+        self.setFixedSize(size, size)
+        self._tilt = 0.0
+        self._target_tilt = 0.0
+        self._cache_pix: Optional[QPixmap] = None
+        self._cache_sz = QSize()
+        self._cache_dpr = 0.0
+
+    @property
+    def is_loaded(self) -> bool:
+        """返回 SVG 渲染器是否成功加载。"""
+        return self._renderer is not None and self._renderer.isValid()
+
+    def hideEvent(self, event) -> None:  # noqa: N802
+        _get_clock().unregister(self)
+        super().hideEvent(event)
+
+    def set_hovered(self, hovered: bool) -> None:
+        """触发徽标轻柔倾斜与微缩放交互动效。"""
+        self._target_tilt = 1.0 if hovered else 0.0
+        if self.isVisible():
+            _get_clock().register(self, self._step)
+
+    def _step(self, dt_ms: float, _now_ms: float) -> bool:
+        k = 1.0 - math.exp(-dt_ms / 85.0)
+        self._tilt += (self._target_tilt - self._tilt) * k
+        if abs(self._target_tilt - self._tilt) < 0.004:
+            self._tilt = self._target_tilt
+            self.update()
+            return False
+        self.update()
+        return True
+
+    def _ensure_pixmap(self) -> Optional[QPixmap]:
+        if not self.is_loaded or self._renderer is None:
+            return None
+        dpr = float(self.devicePixelRatioF() or 1.0)
+        sz = self.size()
+        if (
+            self._cache_pix is not None
+            and self._cache_sz == sz
+            and abs(self._cache_dpr - dpr) < 0.01
+        ):
+            return self._cache_pix
+
+        # 预留约 1.1x 超采样裕量，使悬停轻微旋转缩放时边缘依旧锐利
+        oversample = dpr * 1.15
+        pix_w = max(1, round(sz.width() * oversample))
+        pix_h = max(1, round(sz.height() * oversample))
+        pix = QPixmap(pix_w, pix_h)
+        pix.fill(Qt.GlobalColor.transparent)
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self._renderer.render(painter, QRectF(0.0, 0.0, float(pix_w), float(pix_h)))
+        painter.end()
+
+        self._cache_pix = pix
+        self._cache_sz = QSize(sz)
+        self._cache_dpr = dpr
+        return pix
+
+    def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
+        del event
+        pix = self._ensure_pixmap()
+        if pix is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+
+        w = float(self.width())
+        h = float(self.height())
+        if self._tilt > 0.001:
+            painter.translate(w * 0.5, h * 0.5)
+            painter.rotate(-3.5 * self._tilt)
+            scale = 1.0 + 0.04 * self._tilt
+            painter.scale(scale, scale)
+            painter.drawPixmap(QRectF(-w * 0.5, -h * 0.5, w, h), pix, QRectF(pix.rect()))
+        else:
+            painter.drawPixmap(QRectF(0.0, 0.0, w, h), pix, QRectF(pix.rect()))
 
 
 class ScoreHeaderFrame(QFrame):

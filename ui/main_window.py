@@ -34,10 +34,13 @@ from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
     AnimatedStackedWidget,
     AudioLevelMeter,
+    BrandLogoWidget,
     ScoreHeaderFrame,
     SlidingSegmentedControl,
     TrebleClefWidget,
+    build_svg_app_icon,
     repolish,
+    resolve_app_logo_path,
 )
 from ui.workspace_page import WorkspacePage
 
@@ -102,18 +105,22 @@ class _ScoreSheetCanvas(QWidget):
 
 
 class _BrandPlateWidget(QWidget):
-    """带高音谱号与总谱标题的扉页铭牌（轻衬底遮挡下方穿透五线谱，悬停谱号微倾）。"""
+    """带品牌矢量徽标与总谱标题的扉页铭牌（轻衬底遮挡下方穿透五线谱，悬停徽标微倾）。"""
 
-    def __init__(self, clef_widget: TrebleClefWidget, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        emblem_widget: BrandLogoWidget | TrebleClefWidget,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
-        self._clef = clef_widget
+        self._emblem = emblem_widget
 
     def enterEvent(self, event) -> None:  # noqa: N802
-        self._clef.set_hovered(True)
+        self._emblem.set_hovered(True)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802
-        self._clef.set_hovered(False)
+        self._emblem.set_hovered(False)
         super().leaveEvent(event)
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
@@ -157,6 +164,10 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("ScoreStem Studio — 音频分轨与智能扒谱工作台")
         self.setMinimumSize(880, 620)
+        self._logo_path = resolve_app_logo_path(self.base_dir)
+        app_icon = build_svg_app_icon(self._logo_path)
+        if not app_icon.isNull():
+            self.setWindowIcon(app_icon)
 
         self._build_ui()
         self._fit_window_to_screen()
@@ -194,12 +205,18 @@ class MainWindow(QMainWindow):
         h_layout.setContentsMargins(22, 8, 22, 10)
         h_layout.setSpacing(12)
 
-        clef = TrebleClefWidget()
-        brand_plate = _BrandPlateWidget(clef)
+        logo_emblem: BrandLogoWidget | TrebleClefWidget
+        brand_logo = BrandLogoWidget(self._logo_path, size=44)
+        if brand_logo.is_loaded:
+            logo_emblem = brand_logo
+        else:
+            logo_emblem = TrebleClefWidget()
+        self.brand_logo = logo_emblem
+        brand_plate = _BrandPlateWidget(logo_emblem)
         bp_layout = QHBoxLayout(brand_plate)
         bp_layout.setContentsMargins(4, 2, 14, 2)
         bp_layout.setSpacing(11)
-        bp_layout.addWidget(clef)
+        bp_layout.addWidget(logo_emblem)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)

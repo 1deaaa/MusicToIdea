@@ -1720,6 +1720,43 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
             finally:
                 win.close()
 
+    def test_root_svg_logo_loaded_as_pyside_app_and_header_logo(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        from ui.main_window import MainWindow
+        from ui.widgets import BrandLogoWidget, build_svg_app_icon, resolve_app_logo_path
+
+        logo_path = resolve_app_logo_path(ROOT_DIR)
+        self.assertIsNotNone(logo_path)
+        self.assertEqual(logo_path, ROOT_DIR / "logo.svg")
+
+        app = QApplication.instance() or QApplication([])
+        icon = build_svg_app_icon(logo_path)
+        self.assertFalse(icon.isNull())
+        self.assertFalse(icon.pixmap(32, 32).isNull())
+        self.assertFalse(icon.pixmap(128, 128).isNull())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = Path(tmp) / "models"
+            mdir.mkdir()
+            hw = HardwareInfo(
+                cuda_available=False,
+                gpu_name="CPU",
+                vram_gb=None,
+                cpu_count=8,
+                recommend_autocast=False,
+                recommend_low_vram=False,
+                summary_text="CPU 模式",
+            )
+            win = MainWindow(base_dir=ROOT_DIR, models_dir=mdir, hw_info=hw)
+            try:
+                self.assertFalse(win.windowIcon().isNull())
+                self.assertIsInstance(win.brand_logo, BrandLogoWidget)
+                self.assertTrue(win.brand_logo.is_loaded)
+                win.brand_logo.set_hovered(True)
+                app.processEvents()
+            finally:
+                win.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

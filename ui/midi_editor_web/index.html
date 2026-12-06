@@ -68,9 +68,19 @@
       </div>
 
       <div class="ab-mixer">
-        <label class="slider-field" title="MIDI 试听音量">
-          <span>音量</span>
+        <div class="seg-group seg-xs" title="切换试听声源（默认仅听 MIDI；已绑定原声时可边听原声边修音）">
+          <button class="seg-btn active" data-listen="midi">仅听 MIDI</button>
+          <button class="seg-btn" data-listen="both">MIDI + 原声</button>
+          <button class="seg-btn" data-listen="audio">仅听原声</button>
+        </div>
+        <button id="btn-bind-audio" class="btn btn-secondary btn-xs" title="想边听原声边修音？在「Ⅰ. 分轨扒谱」导出的乐谱会自动绑定原声；手动打开的 MIDI 可点此选择或直接拖入音频文件">绑定原声对照</button>
+        <label class="slider-field" title="MIDI 音量">
+          <span>MIDI</span>
           <input id="slider-midi-vol" type="range" min="0" max="150" value="100" />
+        </label>
+        <label id="audio-vol-wrap" class="slider-field hidden" title="原声对照音量">
+          <span>原声</span>
+          <input id="slider-audio-vol" type="range" min="0" max="150" value="75" />
         </label>
 
         <!-- 收纳低频专业项的「更多 ▾」弹层 -->
@@ -94,7 +104,7 @@
               </label>
             </div>
             <div class="pop-row">
-              <button id="btn-loop" class="btn btn-toggle btn-xs" title="标尺 Shift+拖拽设定循环范围">A-B 循环</button>
+              <button id="btn-loop" class="btn btn-toggle btn-xs" title="标尺 Shift+拖拽设定循环范围">区间循环</button>
               <button id="btn-toggle-metro" class="btn btn-toggle btn-xs">节拍器</button>
               <button id="btn-quantize" class="btn btn-secondary btn-xs" title="对齐选中音符到吸附网格 (Q)">一键量化 (Q)</button>
             </div>
@@ -102,6 +112,8 @@
             <div class="pop-section-title">视图与文件</div>
             <div class="pop-row">
               <button id="btn-toggle-ghost" class="btn btn-toggle btn-xs active">透视其他轨</button>
+              <button id="btn-toggle-wave" class="btn btn-toggle btn-xs active">原声波形底图</button>
+              <button id="btn-link-audio-more" class="btn btn-secondary btn-xs">更换原声…</button>
               <button id="btn-save-as" class="btn btn-secondary btn-xs">另存为…</button>
               <button id="btn-reveal" class="btn btn-secondary btn-xs">打开文件夹</button>
             </div>
@@ -168,7 +180,7 @@
     <!-- 底部纤细状态栏 -->
     <footer class="statusbar">
       <div class="status-left">
-        <span id="status-message">就绪 · 可直接拖入 .mid 乐谱或 .sf3 / .sf2 音源</span>
+        <span id="status-message">就绪 · 可直接拖入 .mid 乐谱、对照原声音频或 .sf3 / .sf2 音源</span>
       </div>
       <div class="status-right">
         <span id="status-selection">已选 0 音符</span>

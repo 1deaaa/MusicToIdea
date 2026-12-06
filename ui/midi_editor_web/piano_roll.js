@@ -77,6 +77,7 @@ export class PianoRollRenderer {
     this.tool = "select"; // "select" | "draw" | "erase"
     this.snapBeats = 0.25; // 默认 1/16 音符（0.25 拍），0 表示自由吸附
     this.showGhost = true;
+    this.showWaveform = true;
     this.laneMode = "velocity"; // "velocity" | "cc64"
     this.laneCollapsed = false;
 
@@ -101,6 +102,7 @@ export class PianoRollRenderer {
       getPlayheadTime: () => 0,
       isPlaying: () => false,
       getLoopState: () => ({ enabled: false, start: 0, end: 0 }),
+      getWaveformPeaks: () => ({ peaks: null, duration: 0 }),
       onSeek: () => {},
       onLoopChange: () => {},
       onSelectionChange: () => {},
@@ -793,7 +795,28 @@ export class PianoRollRenderer {
       ctx.stroke();
     }
 
-    // 3. 垂直小节线、拍线与细分吸附线
+    // 3. 原声波形淡墨水印底图（已绑定原声且开启时显示，帮助对齐音符起止点）
+    if (this.showWaveform) {
+      const { peaks, duration } = this.callbacks.getWaveformPeaks();
+      if (peaks && peaks.length > 0 && duration > 0) {
+        const midY = RH + (H - RH) * 0.5;
+        const maxAmpH = (H - RH) * 0.42;
+        ctx.fillStyle = "rgba(123, 99, 58, 0.11)";
+        const bucketDur = duration / peaks.length;
+        const startIdx = Math.max(0, Math.floor(minVisTime / bucketDur));
+        const endIdx = Math.min(peaks.length - 1, Math.ceil(maxVisTime / bucketDur));
+        const barW = Math.max(1.2, bucketDur * this.pxPerSec);
+        for (let i = startIdx; i <= endIdx; i++) {
+          const amp = peaks[i];
+          if (amp < 0.015) continue;
+          const bx = this.timeToX(i * bucketDur);
+          const bh = amp * maxAmpH;
+          ctx.fillRect(bx, midY - bh, barW, bh * 2);
+        }
+      }
+    }
+
+    // 4. 垂直小节线、拍线与细分吸附线
     const subDiv = this.snapBeats > 0 ? this.snapBeats : 0.5;
     const minSubPx = subDiv * secPerBeat * this.pxPerSec;
     const drawSub = minSubPx >= 10;

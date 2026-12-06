@@ -1,10 +1,10 @@
 /**
- * ScoreStem Studio · 跨平台纯 MIDI 音频合成引擎
+ * ScoreStem Studio · 跨平台双时钟 MIDI 与原声对照音频引擎
  *
  * 特性：
  * 1. 基于 SpessaSynth (WorkletSynthesizer, Apache-2.0) 在独立 AudioWorklet 线程渲染 SF3/SF2/DLS 音色。
  * 2. 尚未下载 SoundFont 时自动降级至内置分家族 WebAudio 合成器，保证随时可听。
- * 3. 支持 0.5x~1.25x 倍速、A-B 循环、木鱼节拍器与运行时实时切换乐器音色。
+ * 3. 与原声参考音频共享同一个 AudioContext 硬件时钟，默认「仅听 MIDI」，可一键切换「MIDI + 原声」或「仅听原声」边听边修。
  */
 
 import { WorkletSynthesizer } from "./vendor/spessasynth_bundle.js";
@@ -20,11 +20,20 @@ export class MidiAudioEngine {
     this._workletLoaded = false;
     this._initPromise = null;
 
-    // 主音量与节拍器节点
+    // 混音节点（默认仅听 MIDI）
     this.midiGain = null;
+    this.audioGain = null;
     this.metroGain = null;
     this.midiVolume = 1.0;
+    this.audioVolume = 0.75;
+    this.listenMode = "midi"; // "midi" | "both" | "audio"
     this.metronomeEnabled = false;
+
+    // 原声参考缓冲与轻量化波形包络
+    this.refAudioBuffer = null;
+    this.refWaveformPeaks = null;
+    this.refWaveformDuration = 0;
+    this.refSourceNode = null;
 
     // 播放状态与前瞻调度器
     this.isPlaying = false;
@@ -57,10 +66,12 @@ export class MidiAudioEngine {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx({ latencyHint: "interactive" });
       this.midiGain = this.ctx.createGain();
+      this.audioGain = this.ctx.createGain();
       this.metroGain = this.ctx.createGain();
       this.metroGain.gain.value = 0.28;
 
       this.midiGain.connect(this.ctx.destination);
+      this.audioGain.connect(this.ctx.destination);
       this.metroGain.connect(this.ctx.destination);
       this._applyMixerGains();
     }
@@ -161,15 +172,76 @@ export class MidiAudioEngine {
     }
   }
 
-  setMixer({ midiVolume, metronomeEnabled }) {
+  async loadReferenceAudio(audioUrl) {
+    this._stopReferenceAudioNode();
+    this.refAudioBuffer = null;
+    this.refWaveformPeaks = null;
+    this.refWaveformDuration = 0;
+
+    if (!audioUrl) return false;
+    try {
+      const ctx = await this.ensureContext();
+      const resp = await fetch(audioUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const rawBuf = await resp.arrayBuffer();
+      const decoded = await ctx.decodeAudioData(rawBuf);
+      this.refAudioBuffer = decoded;
+      this.refWaveformDuration = decoded.duration;
+      this.refWaveformPeaks = this._extractWaveformPeaks(decoded, 4000);
+      if (this.isPlaying) {
+        this._startReferenceAudioAt(this.getPlayheadTime());
+      }
+      return true;
+    } catch (err) {
+      console.warn("[AudioEngine] 原声参考解码失败:", err);
+      return false;
+    }
+  }
+
+  _extractWaveformPeaks(audioBuffer, maxBuckets) {
+    const ch0 = audioBuffer.getChannelData(0);
+    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : null;
+    const total = ch0.length;
+    const buckets = Math.min(maxBuckets, Math.max(200, Math.floor(audioBuffer.duration * 60)));
+    const peaks = new Float32Array(buckets);
+    const step = total / buckets;
+    let globalMax = 1e-4;
+
+    for (let i = 0; i < buckets; i++) {
+      const s = Math.floor(i * step);
+      const e = Math.min(total, Math.floor((i + 1) * step));
+      const stride = Math.max(1, Math.floor((e - s) / 32));
+      let peak = 0;
+      for (let j = s; j < e; j += stride) {
+        const v = ch1 ? 0.5 * (Math.abs(ch0[j]) + Math.abs(ch1[j])) : Math.abs(ch0[j]);
+        if (v > peak) peak = v;
+      }
+      peaks[i] = peak;
+      if (peak > globalMax) globalMax = peak;
+    }
+
+    const inv = 1 / globalMax;
+    for (let i = 0; i < buckets; i++) {
+      peaks[i] = Math.min(1, peaks[i] * inv);
+    }
+    return peaks;
+  }
+
+  setMixer({ midiVolume, audioVolume, listenMode, metronomeEnabled }) {
     if (typeof midiVolume === "number") this.midiVolume = midiVolume;
+    if (typeof audioVolume === "number") this.audioVolume = audioVolume;
+    if (typeof listenMode === "string") this.listenMode = listenMode;
     if (typeof metronomeEnabled === "boolean") this.metronomeEnabled = metronomeEnabled;
     this._applyMixerGains();
   }
 
   _applyMixerGains() {
-    if (!this.ctx || !this.midiGain) return;
-    this.midiGain.gain.setTargetAtTime(this.midiVolume, this.ctx.currentTime, 0.015);
+    if (!this.ctx || !this.midiGain || !this.audioGain) return;
+    const now = this.ctx.currentTime;
+    const midiTarget = this.listenMode === "audio" ? 0 : this.midiVolume;
+    const audioTarget = this.listenMode === "midi" ? 0 : this.audioVolume;
+    this.midiGain.gain.setTargetAtTime(midiTarget, now, 0.015);
+    this.audioGain.gain.setTargetAtTime(audioTarget, now, 0.015);
   }
 
   setPlaybackRate(rate) {
@@ -335,10 +407,41 @@ export class MidiAudioEngine {
       });
     }
 
+    this._startReferenceAudioAt(songTime);
     this._schedulerTick();
   }
 
+  _startReferenceAudioAt(songTime) {
+    this._stopReferenceAudioNode();
+    if (!this.refAudioBuffer || !this.ctx || !this.audioGain) return;
+    if (songTime >= this.refAudioBuffer.duration) return;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.refAudioBuffer;
+    src.playbackRate.value = this.playbackRate;
+    src.connect(this.audioGain);
+    try {
+      src.start(this._anchorCtxTime, Math.max(0, songTime));
+      this.refSourceNode = src;
+    } catch (_err) {
+      // 忽略越界 start
+    }
+  }
+
+  _stopReferenceAudioNode() {
+    if (this.refSourceNode) {
+      try {
+        this.refSourceNode.stop();
+        this.refSourceNode.disconnect();
+      } catch (_err) {
+        // 已停止
+      }
+      this.refSourceNode = null;
+    }
+  }
+
   _silenceAll() {
+    this._stopReferenceAudioNode();
     if (this.sfLoaded && this.synth) {
       try {
         this.synth.stopAll(true);
@@ -368,7 +471,7 @@ export class MidiAudioEngine {
     if (!doc) return;
 
     const curSong = this.getPlayheadTime();
-    const totalDur = Math.max(8.0, doc.duration || 8.0);
+    const totalDur = Math.max(8.0, doc.duration || 8.0, this.refWaveformDuration || 0);
 
     // 处理 A-B 循环
     if (this._loopEnabled && this._loopEnd > this._loopStart + 0.05 && curSong >= this._loopEnd) {

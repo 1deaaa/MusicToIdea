@@ -80,6 +80,8 @@ class ScoreEditorApp {
     this.token = new URLSearchParams(window.location.search).get("token") || "";
     this.bridge = null;
     this.doc = null;
+    this.audioMeta = null;
+    this.audioBound = false;
     this.soundfonts = [];
     this.activeTrackIndex = 0;
     this.isDirty = false;
@@ -164,9 +166,14 @@ class ScoreEditorApp {
       btnUndo: q("btn-undo"),
       btnRedo: q("btn-redo"),
       btnToggleGhost: q("btn-toggle-ghost"),
+      btnToggleWave: q("btn-toggle-wave"),
       btnToggleMetro: q("btn-toggle-metro"),
 
+      btnBindAudio: q("btn-bind-audio"),
+      btnLinkAudioMore: q("btn-link-audio-more"),
       sliderMidiVol: q("slider-midi-vol"),
+      audioVolWrap: q("audio-vol-wrap"),
+      sliderAudioVol: q("slider-audio-vol"),
       btnMoreMenu: q("btn-more-menu"),
       morePopover: q("more-popover"),
 
@@ -386,6 +393,10 @@ class ScoreEditorApp {
         start: this.loopStart,
         end: this.loopEnd,
       }),
+      getWaveformPeaks: () => ({
+        peaks: this.audioEngine.refWaveformPeaks,
+        duration: this.audioEngine.refWaveformDuration,
+      }),
       onSeek: (t) => {
         this.audioEngine.seek(t);
         this._updateClockUi();
@@ -604,14 +615,51 @@ class ScoreEditorApp {
       this.roll.requestRender();
     });
 
+    this.el.btnToggleWave.addEventListener("click", () => {
+      this.roll.showWaveform = !this.roll.showWaveform;
+      this.el.btnToggleWave.classList.toggle("active", this.roll.showWaveform);
+      this.roll.requestRender();
+    });
+
     this.el.btnToggleMetro.addEventListener("click", () => {
       const next = !this.audioEngine.metronomeEnabled;
       this.audioEngine.setMixer({ metronomeEnabled: next });
       this.el.btnToggleMetro.classList.toggle("active", next);
     });
 
+    const openBindAudioDialog = () => {
+      this.el.morePopover.classList.add("hidden");
+      if (this.bridge && typeof this.bridge.requestOpenAudioDialog === "function") {
+        this.bridge.requestOpenAudioDialog();
+      } else {
+        this.showToast("请在桌面程序窗口内点击“绑定原声对照”或直接拖入音频文件");
+      }
+    };
+    this.el.btnBindAudio.addEventListener("click", openBindAudioDialog);
+    this.el.btnLinkAudioMore.addEventListener("click", openBindAudioDialog);
+
+    // 听音模式切换：默认「仅听 MIDI」，切换含原声模式时若未绑定原声则给予温和清晰引导
+    document.querySelectorAll("[data-listen]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mode = btn.dataset.listen;
+        if (mode !== "midi" && !this.audioBound) {
+          this.showToast(
+            "尚未绑定原声：从「Ⅰ. 分轨扒谱」转出的乐谱会自动绑定原声；手动打开的 MIDI 请点右侧「绑定原声对照」或直接拖入音频文件。"
+          );
+          this.el.btnBindAudio.classList.add("btn-brass");
+          setTimeout(() => this.el.btnBindAudio.classList.remove("btn-brass"), 1800);
+          return;
+        }
+        this._setListenMode(mode);
+      });
+    });
+
     this.el.sliderMidiVol.addEventListener("input", () => {
       this.audioEngine.setMixer({ midiVolume: Number(this.el.sliderMidiVol.value) / 100 });
+    });
+
+    this.el.sliderAudioVol.addEventListener("input", () => {
+      this.audioEngine.setMixer({ audioVolume: Number(this.el.sliderAudioVol.value) / 100 });
     });
 
     // 点击「+ 添加乐器」直接弹出分类乐器选择器
@@ -787,9 +835,34 @@ class ScoreEditorApp {
     this.el.btnMaximize.classList.toggle("btn-secondary", !this.isMaximized);
   }
 
+  _setListenMode(mode) {
+    const clean = mode === "both" || mode === "audio" ? mode : "midi";
+    document.querySelectorAll("[data-listen]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.listen === clean);
+    });
+    this.audioEngine.setMixer({ listenMode: clean });
+  }
+
+  _updateAudioBindingUi() {
+    if (this.audioBound && this.audioMeta) {
+      const shortName = this.audioMeta.name.length > 16 ? `${this.audioMeta.name.slice(0, 15)}…` : this.audioMeta.name;
+      this.el.btnBindAudio.textContent = `♪ ${shortName}`;
+      this.el.btnBindAudio.title = `已绑定对照原声：${this.audioMeta.path}\n点击可更换其他音频，切至「MIDI + 原声」即可边听原声边修音`;
+      this.el.audioVolWrap.classList.remove("hidden");
+    } else {
+      this.el.btnBindAudio.textContent = "绑定原声对照";
+      this.el.btnBindAudio.title =
+        "尚未绑定原声：从「Ⅰ. 分轨扒谱」转出的乐谱会自动匹配对应原声；手动打开的 MIDI 可点此选择或直接拖入音频文件，实现边听原声边修音。";
+      this.el.audioVolWrap.classList.add("hidden");
+      this._setListenMode("midi");
+    }
+  }
+
   async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
     this.stopPlayback();
     this.doc = data.document;
+    this.audioMeta = data.audio || null;
+    this.audioBound = false;
     this.activeTrackIndex = 0;
     this.undoStack = [];
     this.redoStack = [];
@@ -801,6 +874,23 @@ class ScoreEditorApp {
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
     this.el.btnReveal.disabled = !this.doc.file_path;
     this._renderWorkspaceMidiSelect(data.workspace_midis || []);
+
+    // 默认保持「仅听 MIDI」；若存在自动/手动关联的原声，则后台解码就绪供随时切换对照
+    this._setListenMode("midi");
+    if (this.audioMeta && this.audioMeta.url) {
+      this.setStatus(`正在准备对照原声：${this.audioMeta.name}…`);
+      const ok = await this.audioEngine.loadReferenceAudio(this.audioMeta.url);
+      this.audioBound = Boolean(ok);
+      this._updateAudioBindingUi();
+      if (ok) {
+        this.setStatus(`已自动绑定原声「${this.audioMeta.name}」· 当前默认仅听 MIDI，切至「MIDI + 原声」可边听边修`);
+      } else {
+        this.setStatus(`原声音频格式暂不支持直接解码：${this.audioMeta.name}`);
+      }
+    } else {
+      await this.audioEngine.loadReferenceAudio(null);
+      this._updateAudioBindingUi();
+    }
 
     await this._applySoundFontsList(data.soundfonts || [], {
       autoLoadFirst: !preserveSoundFont || !this.audioEngine.sfLoaded,

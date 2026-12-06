@@ -51,6 +51,10 @@ class _MidiBridgeObject(QObject):
         self.save_as_requested.emit()
 
     @Slot()
+    def requestOpenAudioDialog(self) -> None:  # noqa: N802
+        self.open_audio_requested.emit()
+
+    @Slot()
     def requestRevealCurrentFile(self) -> None:  # noqa: N802
         self.reveal_file_requested.emit()
 
@@ -106,6 +110,7 @@ class MidiEditorPage(QWidget):
 
         self._bridge.open_midi_requested.connect(self._on_open_midi_dialog)
         self._bridge.save_as_requested.connect(self._on_save_as_dialog)
+        self._bridge.open_audio_requested.connect(self._on_open_audio_dialog)
         self._bridge.reveal_file_requested.connect(self._on_reveal_current_file)
         self._bridge.open_soundfont_downloader_requested.connect(self._on_request_download_sf)
         self._bridge.quick_download_soundfont_requested.connect(self._on_request_quick_download_sf)
@@ -228,15 +233,15 @@ class MidiEditorPage(QWidget):
         *,
         reference_audio: Optional[str | Path] = None,
     ) -> bool:
-        """在后端载入指定 MIDI 文件并通知前端热刷新（纯 MIDI 预览编辑模式）。"""
-        del reference_audio
+        """在后端载入指定 MIDI 文件（并自动匹配或使用传入的原声对照音频），通知前端热刷新。"""
         if not self._confirm_discard_if_dirty():
             return False
         try:
-            self.session.open_midi(midi_path, reference_audio=None)
+            payload = self.session.open_midi(midi_path, reference_audio=reference_audio)
             self._last_dir = Path(midi_path).resolve().parent
             self._is_dirty = False
-            self.log_message.emit(f"[校谱台] 已载入 {Path(midi_path).name}")
+            audio_desc = f"（已自动绑定原声 {payload['audio']['name']}）" if payload.get("audio") else ""
+            self.log_message.emit(f"[校谱台] 已载入 {Path(midi_path).name}{audio_desc}")
         except Exception as exc:
             QMessageBox.warning(self, "无法打开 MIDI 文件", f"解析 MIDI 失败：\n{exc}")
             return False
@@ -285,8 +290,9 @@ class MidiEditorPage(QWidget):
             self._eval_js("window.__scoreStemEditor && window.__scoreStemEditor.stopPlayback();")
 
     def handle_dropped_paths(self, paths: List[Path]) -> None:
-        """智能分派拖入校谱台的本地文件：.mid 打开、.sf3/.sf2 导入音源。"""
+        """智能分派拖入校谱台的本地文件：.mid 打开、音频绑定为原声对照、.sf3/.sf2 导入音源。"""
         midi_file: Optional[Path] = None
+        audio_file: Optional[Path] = None
         sf_files: List[Path] = []
 
         for p in paths:
@@ -295,6 +301,8 @@ class MidiEditorPage(QWidget):
             ext = p.suffix.lower()
             if ext in _MIDI_EXTS and midi_file is None:
                 midi_file = p
+            elif ext in SUPPORTED_AUDIO_EXTENSIONS and audio_file is None:
+                audio_file = p
             elif ext in _SF_EXTS:
                 sf_files.append(p)
 
@@ -308,7 +316,9 @@ class MidiEditorPage(QWidget):
                 QMessageBox.warning(self, "音源导入失败", f"{sf_path.name}：{exc}")
 
         if midi_file is not None:
-            self.open_midi_file(midi_file)
+            self.open_midi_file(midi_file, reference_audio=audio_file)
+        elif audio_file is not None:
+            self.link_reference_audio(audio_file)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
         if _accept_url_drag_event(event):

@@ -246,6 +246,62 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         track_role="主唱 / 和声 · SOTA",
         usage_hint="主唱干声可直接交给 GAME 精扒主旋律 MIDI，大幅降低和声叠音干扰。",
     ),
+    "bowed_strings": ModelSpec(
+        model_id="bowed_strings",
+        short_name="Bowed Strings V2",
+        display_name="弓弦乐专精分离模型 (Bowed Strings V2)",
+        role_summary="专精提取小提琴、中提琴、大提琴、低音提琴及弦乐齐奏，Fullness 丰满度领先闭源榜首。",
+        filename="gilliaan_bsroformer_bowedstrings_v2.ckpt",
+        yaml_filename="gilliaan_bsroformer_bowedstrings_v2.yaml",
+        registration_name="Roformer Model: BS-Roformer-BowedStrings-V2",
+        size_bytes=303_413_749,
+        min_size_bytes=260_000_000,
+        metrics_badge="弓弦乐 · 开源 #1 (4.70 dB)",
+        cn_urls=(
+            "https://hf-mirror.com/gilliaan/Stem-Separation-Models/resolve/main/BowedStrings/BandSplitRoformer/gilliaan_bsroformer_bowedstrings_v2.ckpt",
+            "https://hf-mirror.com/noblebarkrr/mvsepless_resources/resolve/main/bs_roformer/bs_bowed_str2_gilliaaan.ckpt",
+        ),
+        global_urls=(
+            "https://huggingface.co/gilliaan/Stem-Separation-Models/resolve/main/BowedStrings/BandSplitRoformer/gilliaan_bsroformer_bowedstrings_v2.ckpt",
+            "https://huggingface.co/noblebarkrr/mvsepless_resources/resolve/main/bs_roformer/bs_bowed_str2_gilliaaan.ckpt",
+        ),
+        upstream_repo="gilliaan/Stem-Separation-Models (BowedStrings V2)",
+        default_overlap=4,
+        category=CATEGORY_SEPARATION,
+        model_format="ckpt",
+        license_id="CC BY-NC-SA 4.0",
+        is_non_commercial=True,
+        license_notice="权重协议 CC BY-NC-SA 4.0（来源 gilliaan/Stem-Separation-Models）：禁止售卖模型权重或打包为商业收费服务。",
+        track_role="弓弦乐总轨 · 开源 SOTA",
+        usage_hint="配合复数谱 Wiener 软投影锁回 Other 轨，面向交响/配乐/流行无损拆出独立弦乐轨与精准弦乐 MIDI。",
+    ),
+    "wind_mega53": ModelSpec(
+        model_id="wind_mega53",
+        short_name="Wind Mega-53",
+        display_name="管乐总轨分离模型 (Wind Mega-53)",
+        role_summary="专精提取铜管（小号/长号/圆号/大号）与木管（长笛/萨克斯/单簧管/双簧管/巴松），体积仅 74 MB。",
+        filename="bs_mega_53stem_wind_mvsep.ckpt",
+        yaml_filename="bs_roformer_mega_53stem_wind_mvsep_config.yaml",
+        registration_name="Roformer Model: BS-Roformer-Wind-Mega53",
+        size_bytes=77_616_219,
+        min_size_bytes=65_000_000,
+        metrics_badge="管乐(铜/木管) · 开源 #1 (8.63 dB)",
+        cn_urls=(
+            "https://hf-mirror.com/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/main/v1/bs_mega_53stem_wind_mvsep.ckpt",
+        ),
+        global_urls=(
+            "https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/main/v1/bs_mega_53stem_wind_mvsep.ckpt",
+        ),
+        upstream_repo="ZFTurbo MSST v1.0.21 / noblebarkrr single-stem repack",
+        default_overlap=4,
+        category=CATEGORY_SEPARATION,
+        model_format="ckpt",
+        license_id="MIT",
+        is_non_commercial=False,
+        license_notice="源自 ZFTurbo/Music-Source-Separation-Training (MIT) 开源 Mega-53 模型的单目标管乐裁剪权重。",
+        track_role="管乐总轨（铜管+木管）· 开源 SOTA",
+        usage_hint="MVSEP Wind 盲测榜开源第 1（总榜第 2），与弓弦乐模型协同将 Other 细分为弦乐、管乐与合成器/杂项。",
+    ),
     # ==================== II. 转 MIDI 乐谱模型 ====================
     "transkun_v2": ModelSpec(
         model_id="transkun_v2",
@@ -588,7 +644,15 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
     ),
 }
 
-SEPARATION_MODEL_ORDER: Tuple[str, ...] = ("leap_xe", "sw_fixed", "karaoke_anvuew")
+SEPARATION_MODEL_ORDER: Tuple[str, ...] = (
+    "leap_xe",
+    "sw_fixed",
+    "karaoke_anvuew",
+    "bowed_strings",
+    "wind_mega53",
+)
+OTHER_REFINE_MODEL_IDS: Tuple[str, ...] = ("bowed_strings", "wind_mega53")
+OTHER_REFINE_SUPPORTED_MODES: Tuple[str, ...] = ("six_stem_hybrid", "six_stem_direct", "full_flagship")
 MIDI_MODEL_ORDER: Tuple[str, ...] = (
     "transkun_v2",
     "adtof_drums",
@@ -631,6 +695,20 @@ SEPARATION_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
         category=CATEGORY_SEPARATION,
         variant_ids=("karaoke_anvuew",),
         default_variant_id="karaoke_anvuew",
+    ),
+    ModelCardGroup(
+        group_id="bowed_strings",
+        title="弓弦乐专精分离模型 (Bowed Strings V2)",
+        category=CATEGORY_SEPARATION,
+        variant_ids=("bowed_strings",),
+        default_variant_id="bowed_strings",
+    ),
+    ModelCardGroup(
+        group_id="wind_mega53",
+        title="管乐总轨分离模型 (Wind Mega-53)",
+        category=CATEGORY_SEPARATION,
+        variant_ids=("wind_mega53",),
+        default_variant_id="wind_mega53",
     ),
 )
 
@@ -798,17 +876,31 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         engine_label="MuScriptor（贝斯模式）",
         recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
     ),
+    "strings": MidiTargetSpec(
+        target_id="strings",
+        title="弓弦乐单轨扒谱",
+        subtitle="锁定小/中/大/低音提琴与弦乐合奏音色，适合交响弦乐与流行弦乐铺底",
+        engine_label="MuScriptor（弓弦乐组）",
+        recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    ),
+    "wind": MidiTargetSpec(
+        target_id="wind",
+        title="管乐单轨扒谱",
+        subtitle="锁定铜管（小号/长号/圆号/大号）与木管（长笛/萨克斯/单簧管/双簧管/巴松）",
+        engine_label="MuScriptor（铜管+木管组）",
+        recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    ),
     "other": MidiTargetSpec(
         target_id="other",
-        title="其他乐器 / 伴奏扒谱",
-        subtitle="适合弦乐、合成器、管乐或综合伴奏轨道",
-        engine_label="MuScriptor（通用多轨）",
+        title="合成器 / 杂项伴奏扒谱",
+        subtitle="适合合成器、风琴、竖琴、管弦打击乐或未细拆的其他伴奏轨道",
+        engine_label="MuScriptor（合成器/杂项多轨）",
         recommended_models=("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
     ),
 }
 
-MIDI_DIRECT_TARGET_ORDER: Tuple[str, ...] = ("auto", "piano", "drums", "vocals", "guitar", "bass")
-MIDI_STEM_EXPORT_ORDER: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other")
+MIDI_DIRECT_TARGET_ORDER: Tuple[str, ...] = ("auto", "piano", "drums", "vocals", "guitar", "bass", "strings", "wind")
+MIDI_STEM_EXPORT_ORDER: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "strings", "wind", "other")
 
 
 def get_model_target_dir(spec: ModelSpec, models_dir: str | Path) -> Path:
@@ -1316,20 +1408,43 @@ def get_best_available_muscriptor_model(
     return None
 
 
-def get_required_model_ids(mode_id: str, skip_vocal_extract: bool = False) -> Tuple[str, ...]:
-    """根据工作流模式和纯人声开关计算实际需要的分离模型 ID 列表。"""
+def get_required_model_ids(
+    mode_id: str,
+    skip_vocal_extract: bool = False,
+    refine_other_stems: bool = False,
+) -> Tuple[str, ...]:
+    """根据工作流模式、纯人声开关与 Other 轨细拆开关计算实际需要的分离模型 ID 列表。"""
     if mode_id == "lead_backing" and skip_vocal_extract:
-        return ("karaoke_anvuew",)
-    return WORKFLOW_MODES[mode_id].required_models
+        base: Tuple[str, ...] = ("karaoke_anvuew",)
+    else:
+        base = WORKFLOW_MODES[mode_id].required_models
+    if refine_other_stems and mode_id in OTHER_REFINE_SUPPORTED_MODES:
+        extra = tuple(mid for mid in OTHER_REFINE_MODEL_IDS if mid not in base)
+        return base + extra
+    return base
+
+
+def get_missing_models_for_other_refine(models_dir: str | Path) -> List[ModelSpec]:
+    """返回开启「Other 细拆为弦乐/管乐/合成器」所缺失的专精分离模型清单。"""
+    missing: List[ModelSpec] = []
+    for mid in OTHER_REFINE_MODEL_IDS:
+        if not get_model_status(mid, models_dir).is_ready:
+            missing.append(MODEL_SPECS[mid])
+    return missing
 
 
 def get_missing_models_for_mode(
     mode_id: str,
     models_dir: str | Path,
     skip_vocal_extract: bool = False,
+    refine_other_stems: bool = False,
 ) -> List[ModelSpec]:
     """返回指定分离工作流在当前环境下尚未就绪的模型清单。"""
-    required_ids = get_required_model_ids(mode_id, skip_vocal_extract=skip_vocal_extract)
+    required_ids = get_required_model_ids(
+        mode_id,
+        skip_vocal_extract=skip_vocal_extract,
+        refine_other_stems=refine_other_stems,
+    )
     missing: List[ModelSpec] = []
     for mid in required_ids:
         status = get_model_status(mid, models_dir)
@@ -1384,18 +1499,24 @@ def get_missing_models_for_direct_midi(
     models_dir: str | Path,
     *,
     skip_separation: bool = False,
+    refine_other_stems: bool = False,
     muscriptor_variant: str = "auto",
     recommended_muscriptor: str = "muscriptor_medium",
 ) -> List[ModelSpec]:
     """校验「一键转 MIDI」模式所需全套模型：
-    - 全曲自动模式（默认 skip_separation=False）：需分轨(Leap Xe + SW-Fixed) + 全部各轨最佳 SOTA(Transkun/ADTOF/GAME/MuScriptor)；
+    - 全曲自动模式（默认 skip_separation=False）：需分轨(Leap Xe + SW-Fixed，开启细拆时加 Bowed Strings V2 + Wind Mega-53)
+      + 全部各轨最佳 SOTA(Transkun/ADTOF/GAME/MuScriptor)；
     - 仅单模型兜底或单乐器单轨模式：仅检查目标对应的 SOTA 模型。
     """
     profile = (target_profile or "auto").lower()
     if profile == "auto" and not skip_separation:
         missing_specs: List[ModelSpec] = []
         seen = set()
-        for spec in get_missing_models_for_mode("six_stem_hybrid", models_dir):
+        for spec in get_missing_models_for_mode(
+            "six_stem_hybrid",
+            models_dir,
+            refine_other_stems=refine_other_stems,
+        ):
             if spec.model_id not in seen:
                 seen.add(spec.model_id)
                 missing_specs.append(spec)

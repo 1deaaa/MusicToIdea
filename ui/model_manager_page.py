@@ -634,7 +634,9 @@ class ModelManagerPage(QWidget):
         sep_col = QVBoxLayout(self.sep_section)
         sep_col.setContentsMargins(0, 0, 0, 0)
         sep_col.setSpacing(7)
-        sep_col.addLayout(build_folio_header("Ⅰ. 音频分离模型（RoFormer SOTA）", "人声伴奏 · 6 轨全乐器 · 主唱和声"))
+        sep_col.addLayout(
+            build_folio_header("Ⅰ. 音频分离模型（RoFormer SOTA）", "人声伴奏 · 6 轨全乐器 · 主唱和声 · 弓弦与管乐细拆")
+        )
         for grp in SEPARATION_CARD_GROUPS:
             _register_group_card(grp, sep_col)
         cards_layout.addWidget(self.sep_section)
@@ -729,7 +731,8 @@ class ModelManagerPage(QWidget):
         else:
             self.btn_download_missing.set_running_visual(False)
             if not missing_sep:
-                self.btn_download_missing.setText("✓ 分离模型已备齐 (3/3)")
+                total_sep = len(SEPARATION_MODEL_ORDER)
+                self.btn_download_missing.setText(f"✓ 分离模型已备齐 ({total_sep}/{total_sep})")
                 self.btn_download_missing.setEnabled(False)
             else:
                 total_mb = sum(m.size_bytes for m in missing_sep) / (1024 * 1024)

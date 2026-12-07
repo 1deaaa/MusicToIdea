@@ -24,6 +24,7 @@ from core.midi_pipeline import (
 )
 from core.model_catalog import (
     MODEL_SPECS,
+    OTHER_REFINE_SUPPORTED_MODES,
     WORKFLOW_MODES,
     auto_register_models,
     get_best_available_game_model,
@@ -103,18 +104,21 @@ class SeparationConfig:
     precision: str = "BF16"  # "BF16" | "FP16" | "FP32"
     segment_size_override: int = 0  # 0 = 原生大窗, 1024 = 均衡, 512 = 省显存
     enable_midi: bool = False
-    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other")
+    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "strings", "wind", "other")
     midi_merge_score: bool = True
     muscriptor_variant: str = "auto"  # "auto" | "small" | "medium" | "large"
     game_language: str = "auto"  # "auto" | "zh" | "yue" | "ja" | "en"
     piano_pedal_mode: str = PIANO_PEDAL_BAKE  # "bake" | "preserve_cc64"
+    refine_other_stems: bool = False  # 是否将 Other 轨进一步细拆为 Strings / Wind / Synth_Misc
+    other_refine_tta: bool = False  # 弦乐/管乐推理是否启用声道翻转+反相 TTA 测试时增强
+    symphonic_merge_bass: bool = False  # 交响/无电贝斯模式：将 Bass 与 Other 合并投影，避免大提琴/低音提琴分裂
 
 
 @dataclass(frozen=True)
 class DirectMidiConfig:
     """一键转 MIDI 作业参数：全曲默认先高纯六轨分离再路由各轨 SOTA，单轨目标直通对应 SOTA。"""
 
-    target_profile: str  # "auto" | "piano" | "drums" | "vocals" | "guitar" | "bass"
+    target_profile: str  # "auto" | "piano" | "drums" | "vocals" | "guitar" | "bass" | "strings" | "wind"
     input_files: Tuple[Path, ...]
     output_dir: Path
     precision: str = "BF16"
@@ -126,6 +130,9 @@ class DirectMidiConfig:
     overlap: int = 4
     segment_size_override: int = 0
     use_autocast: bool = True
+    refine_other_stems: bool = False  # 全曲自动扒谱时是否先将 Other 细拆为弦乐/管乐/合成器
+    other_refine_tta: bool = False
+    symphonic_merge_bass: bool = False
 
 
 @dataclass(frozen=True)
@@ -392,11 +399,12 @@ def estimate_peak_vram(
     workflow_kind: str = "separate",  # "separate" | "midi_only"
     mode_id: Optional[str] = "six_stem_hybrid",
     skip_vocal_extract: bool = False,
+    refine_other_stems: bool = False,
     overlap: int = 4,
     precision: str = "BF16",
     segment_size_override: int = 0,
     enable_midi: bool = False,
-    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "other"),
+    midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "strings", "wind", "other"),
     direct_midi_profile: str = "auto",
     direct_skip_separation: bool = False,
     muscriptor_variant: str = "auto",
@@ -436,11 +444,14 @@ def estimate_peak_vram(
         req_models = get_required_model_ids(
             effective_sep_mode,
             skip_vocal_extract=(skip_vocal_extract if workflow_kind == "separate" else False),
+            refine_other_stems=refine_other_stems,
         )
         model_bases = {
             "leap_xe": (0.45, 1876, 1.55),  # (权重GB, 原生dim_t, 原生半精度激活GB)
             "sw_fixed": (0.78, 1101, 1.45),
             "karaoke_anvuew": (0.38, 1251, 1.15),
+            "bowed_strings": (0.38, 1251, 1.35),
+            "wind_mega53": (0.22, 1101, 1.05),
         }
         ov_extra = 0.18 if overlap >= 8 else (0.06 if overlap >= 4 else 0.0)
         for mid in req_models:
@@ -468,7 +479,9 @@ def estimate_peak_vram(
         if any(t in targets for t in ("vocals", "lead_vocals", "backing_vocals")):
             midi_peak = max(midi_peak, 0.65 if hw_info.onnx_cuda_available else 0.25)
 
-        uses_muscriptor = any(t in ("auto", "full_mix", "guitar", "bass", "other") for t in targets)
+        uses_muscriptor = any(
+            t in ("auto", "full_mix", "guitar", "bass", "strings", "wind", "synth_misc", "other") for t in targets
+        )
         if uses_muscriptor:
             eff_var = muscriptor_variant
             if eff_var == "auto":
@@ -551,9 +564,138 @@ def describe_pipeline_steps(config: SeparationConfig) -> List[str]:
     else:
         raise ValueError(f"不支持的工作流模式: {mode}")
 
+    if config.refine_other_stems and mode in OTHER_REFINE_SUPPORTED_MODES:
+        steps.append("细拆 Other：提取弓弦乐 (Bowed Strings V2)")
+        steps.append("细拆 Other：提取管乐并执行复数谱投影 (Wind + Synth/Misc)")
+
     if config.enable_midi:
         steps.append("各轨专精转写 MIDI 乐谱")
     return steps
+
+
+def project_other_stems_wiener(
+    other_audio,
+    strings_raw,
+    wind_raw,
+    *,
+    power: float = 1.8,
+    n_fft: int = 2048,
+    hop_length: int = 512,
+):
+    """将 In-Domain 满血推理出的弦乐/管乐候选轨，通过复数谱 Wiener 软掩码严格投影到 Other 母轨。
+
+    性质：
+    1. 彻底阻断已归属 Guitar/Piano/Drums/Vocals 的串音；
+    2. 严格逐采样点相位守恒：strings_out + wind_out + synth_misc == other_audio。
+    """
+    import numpy as np
+    from scipy.signal import istft, stft
+
+    def _to_2d(arr) -> np.ndarray:
+        a = np.asarray(arr, dtype=np.float32)
+        if a.ndim == 1:
+            return a[:, None]
+        return a
+
+    other = _to_2d(other_audio)
+    n_samples, n_ch = other.shape
+
+    def _align(arr) -> np.ndarray:
+        a = _to_2d(arr)
+        if a.shape[1] == 1 and n_ch > 1:
+            a = np.repeat(a, n_ch, axis=1)
+        elif a.shape[1] > n_ch:
+            a = a[:, :n_ch]
+        if a.shape[0] < n_samples:
+            a = np.pad(a, ((0, n_samples - a.shape[0]), (0, 0)), mode="constant")
+        elif a.shape[0] > n_samples:
+            a = a[:n_samples, :]
+        return a
+
+    s_raw = _align(strings_raw)
+    w_raw = _align(wind_raw)
+
+    # 若母轨近乎全静音，直接返回零数组避免数值噪声放大
+    if n_samples == 0 or float(np.max(np.abs(other))) < 1e-6:
+        zeros = np.zeros_like(other, dtype=np.float32)
+        return zeros, zeros.copy(), other.copy()
+
+    nperseg = min(int(n_fft), max(64, n_samples))
+    noverlap = min(nperseg - 1, max(nperseg // 2, nperseg - int(hop_length)))
+    eps = np.float32(1e-10)
+    p = float(power)
+
+    strings_out = np.zeros_like(other, dtype=np.float32)
+    wind_out = np.zeros_like(other, dtype=np.float32)
+
+    for ch in range(n_ch):
+        _, _, z_o = stft(other[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+        _, _, z_s = stft(s_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+        _, _, z_w = stft(w_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+
+        a_o = np.abs(z_o).astype(np.float32)
+        a_s = np.abs(z_s).astype(np.float32)
+        a_w = np.abs(z_w).astype(np.float32)
+        a_r = np.maximum(a_o - a_s - a_w, 0.0)
+
+        p_s = np.power(a_s, p)
+        p_w = np.power(a_w, p)
+        p_r = np.power(a_r, p)
+        denom = p_s + p_w + p_r + eps
+
+        m_s = p_s / denom
+        m_w = p_w / denom
+
+        _, rec_s = istft(z_o * m_s, nperseg=nperseg, noverlap=noverlap, window="hann")
+        _, rec_w = istft(z_o * m_w, nperseg=nperseg, noverlap=noverlap, window="hann")
+
+        strings_out[:, ch] = rec_s[:n_samples].astype(np.float32)
+        wind_out[:, ch] = rec_w[:n_samples].astype(np.float32)
+
+    # 时域精确残差：保证 strings_out + wind_out + synth_misc == other_audio
+    synth_misc = (other - strings_out - wind_out).astype(np.float32)
+    return strings_out, wind_out, synth_misc
+
+
+def _read_stereo_audio_for_projection(path: Path, base_dir: Path):
+    """读取分轨音频为 float32 [samples, channels] 及采样率（优先 soundfile，回退 ffmpeg）。"""
+    import numpy as np
+    import soundfile as sf
+
+    try:
+        data, sr = sf.read(str(path), dtype="float32", always_2d=True)
+        return np.asarray(data, dtype=np.float32), int(sr)
+    except Exception:
+        ffmpeg_exe = configure_ffmpeg_env(base_dir)
+        if ffmpeg_exe is None:
+            raise
+        tmp_wav = path.with_suffix(".proj_tmp.wav")
+        try:
+            subprocess.run(
+                [str(ffmpeg_exe), "-y", "-i", str(path), "-ac", "2", "-ar", "44100", "-codec:a", "pcm_f32le", str(tmp_wav)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                check=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            data, sr = sf.read(str(tmp_wav), dtype="float32", always_2d=True)
+            return np.asarray(data, dtype=np.float32), int(sr)
+        finally:
+            tmp_wav.unlink(missing_ok=True)
+
+
+def _write_lossless_wav(path: Path, audio, sr: int) -> Path:
+    """将 float32 数组写为无损 24-bit WAV（自动防止峰值溢出削波）。"""
+    import numpy as np
+    import soundfile as sf
+
+    arr = np.asarray(audio, dtype=np.float32)
+    peak = float(np.max(np.abs(arr))) if arr.size else 0.0
+    if peak > 0.999:
+        arr = arr * (0.999 / peak)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(path), arr, int(sr), subtype="PCM_24")
+    return path
 
 
 def _resolve_cli_entrypoint() -> List[str]:
@@ -577,6 +719,7 @@ def build_separator_command(
     low_vram_mode: bool,
     segment_size_override: int = 0,
     custom_output_names: Optional[Dict[str, str]] = None,
+    single_stem: Optional[str] = None,
 ) -> List[str]:
     """构造传递给 audio-separator CLI 的标准化命令行参数列表。"""
     cmd = _resolve_cli_entrypoint() + [
@@ -599,6 +742,9 @@ def build_separator_command(
     eff_seg = int(segment_size_override) if segment_size_override > 0 else (512 if low_vram_mode else 0)
     if eff_seg > 0:
         cmd.extend(["--mdxc_override_model_segment_size", "--mdxc_segment_size", str(eff_seg)])
+
+    if single_stem:
+        cmd.extend(["--single_stem", str(single_stem)])
 
     if custom_output_names:
         cmd.extend(["--custom_output_names", json.dumps(custom_output_names, ensure_ascii=False)])
@@ -648,6 +794,7 @@ class SeparationRunner:
         segment_size_override: int,
         custom_output_names: Dict[str, str],
         log_cb: LogFn,
+        single_stem: Optional[str] = None,
     ) -> Dict[str, Path]:
         """执行单次模型分离并返回 {custom_basename: actual_output_path} 映射。"""
         self._check_cancelled()
@@ -665,6 +812,7 @@ class SeparationRunner:
             low_vram_mode=low_vram_mode,
             segment_size_override=segment_size_override,
             custom_output_names=custom_output_names,
+            single_stem=single_stem,
         )
 
         log_cb(f"    启动模型：{spec.short_name} ({spec.filename})")
@@ -881,9 +1029,11 @@ class SeparationRunner:
         track_dir: Path,
         config: SeparationConfig,
         log_cb: LogFn,
-    ) -> List[Path]:
-        """执行 SW-Fixed 并提取 5 条乐器分轨，按设置决定是否保留残余调试人声。"""
+    ) -> Tuple[List[Path], Optional[Path], Optional[Path]]:
+        """执行 SW-Fixed 并提取 5 条乐器分轨；若启用 Other 细拆则保留无损 Other（及可选 Bass）供投影。"""
         ext = config.output_format.lower()
+        refine = config.refine_other_stems and config.mode_id in OTHER_REFINE_SUPPORTED_MODES
+        stage_fmt = "WAV" if (refine and config.output_format == "MP3") else config.output_format
         names = {
             "vocals": f"{song_stem}_(Vocals_SW_Debug)",
             "bass": f"{song_stem}_(Bass)",
@@ -896,7 +1046,7 @@ class SeparationRunner:
             model_id="sw_fixed",
             input_file=input_file,
             target_dir=stage_dir,
-            output_format=config.output_format,
+            output_format=stage_fmt,
             overlap=config.overlap,
             use_autocast=config.use_autocast,
             low_vram_mode=config.low_vram_mode,
@@ -906,21 +1056,210 @@ class SeparationRunner:
         )
 
         generated: List[Path] = []
+        other_stage_path: Optional[Path] = None
+        bass_stage_path: Optional[Path] = None
+
         for stem_label in ("Bass", "Drums", "Guitar", "Piano", "Other"):
             key = f"{song_stem}_({stem_label})"
-            if key in out_map and out_map[key].is_file():
-                dst = track_dir / out_map[key].name
-                shutil.move(str(out_map[key]), str(dst))
-                generated.append(dst)
+            if key not in out_map or not out_map[key].is_file():
+                continue
+            src_path = out_map[key]
+            if refine and stem_label == "Other":
+                other_stage_path = src_path
+                continue
+            if refine and config.symphonic_merge_bass and stem_label == "Bass":
+                bass_stage_path = src_path
+                continue
+            dst = self._export_final_audio(
+                src_path,
+                track_dir / f"{song_stem}_({stem_label}).{ext}",
+                config.output_format,
+            )
+            generated.append(dst)
 
         debug_key = f"{song_stem}_(Vocals_SW_Debug)"
         if config.keep_debug_stems and debug_key in out_map and out_map[debug_key].is_file():
             debug_suffix = "残余人声对照" if config.hybrid_strategy == "cascade" else "SW人声参考"
-            dst = track_dir / f"{song_stem}_({debug_suffix}).{ext}"
-            shutil.move(str(out_map[debug_key]), str(dst))
+            dst = self._export_final_audio(
+                out_map[debug_key],
+                track_dir / f"{song_stem}_({debug_suffix}).{ext}",
+                config.output_format,
+            )
             generated.append(dst)
 
-        return generated
+        return generated, other_stage_path, bass_stage_path
+
+    def _run_single_stem_with_optional_tta(
+        self,
+        *,
+        model_id: str,
+        primary_stem: str,
+        output_basename: str,
+        input_file: Path,
+        stage_dir: Path,
+        overlap: int,
+        use_autocast: bool,
+        low_vram_mode: bool,
+        segment_size_override: int,
+        use_tta: bool,
+        log_cb: LogFn,
+    ) -> Path:
+        """运行单目标分离模型（如 Bowed Strings V2 / Wind Mega-53），可选声道互换+反相 TTA 平均。"""
+        pass1_dir = stage_dir / f"_{model_id}_p1"
+        out1 = self._run_model_step(
+            model_id=model_id,
+            input_file=input_file,
+            target_dir=pass1_dir,
+            output_format="WAV",
+            overlap=overlap,
+            use_autocast=use_autocast,
+            low_vram_mode=low_vram_mode,
+            segment_size_override=segment_size_override,
+            custom_output_names={primary_stem: output_basename},
+            single_stem=primary_stem,
+            log_cb=log_cb,
+        )
+        p1_path = out1.get(output_basename)
+        if p1_path is None or not p1_path.is_file():
+            raise RuntimeError(f"模型 {MODEL_SPECS[model_id].short_name} 未生成预期音轨：{output_basename}")
+
+        if not use_tta:
+            return p1_path
+
+        self._check_cancelled()
+        log_cb(f"    [TTA] {MODEL_SPECS[model_id].short_name} 启用声道翻转 + 反相二次推理平均...")
+        orig_audio, orig_sr = _read_stereo_audio_for_projection(input_file, self.base_dir)
+        tta_in_audio = -orig_audio[:, ::-1] if orig_audio.shape[1] >= 2 else -orig_audio
+        tta_in_path = stage_dir / f"_{model_id}_tta_input.wav"
+        _write_lossless_wav(tta_in_path, tta_in_audio, orig_sr)
+
+        pass2_dir = stage_dir / f"_{model_id}_p2"
+        out2 = self._run_model_step(
+            model_id=model_id,
+            input_file=tta_in_path,
+            target_dir=pass2_dir,
+            output_format="WAV",
+            overlap=overlap,
+            use_autocast=use_autocast,
+            low_vram_mode=low_vram_mode,
+            segment_size_override=segment_size_override,
+            custom_output_names={primary_stem: output_basename},
+            single_stem=primary_stem,
+            log_cb=log_cb,
+        )
+        p2_path = out2.get(output_basename)
+        if p2_path is None or not p2_path.is_file():
+            return p1_path
+
+        a1, sr1 = _read_stereo_audio_for_projection(p1_path, self.base_dir)
+        a2, _ = _read_stereo_audio_for_projection(p2_path, self.base_dir)
+        a2_restored = -a2[:, ::-1] if a2.shape[1] >= 2 else -a2
+        n_min = min(a1.shape[0], a2_restored.shape[0])
+        avg = 0.5 * (a1[:n_min] + a2_restored[:n_min])
+        avg_path = stage_dir / f"{output_basename}_tta.wav"
+        return _write_lossless_wav(avg_path, avg, sr1)
+
+    def _run_other_refinement_stage(
+        self,
+        *,
+        song_stem: str,
+        in_domain_input: Path,
+        other_stage_path: Path,
+        bass_stage_path: Optional[Path],
+        stage_dir: Path,
+        track_dir: Path,
+        output_format: str,
+        overlap: int,
+        use_autocast: bool,
+        low_vram_mode: bool,
+        segment_size_override: int,
+        use_tta: bool,
+        symphonic_merge_bass: bool,
+        log_cb: LogFn,
+        on_strings_step: Optional[Callable[[], None]] = None,
+        on_wind_step: Optional[Callable[[], None]] = None,
+    ) -> Dict[str, Path]:
+        """在完整伴奏（In-Domain）上提取弓弦乐与管乐，经复数谱 Wiener 软投影锁回 Other 母轨。"""
+        if on_strings_step:
+            on_strings_step()
+        log_cb("    [Other 细拆 1/2] 在纯净伴奏上满血提取弓弦乐 (Bowed Strings V2)...")
+        strings_raw_path = self._run_single_stem_with_optional_tta(
+            model_id="bowed_strings",
+            primary_stem="strings",
+            output_basename=f"{song_stem}_(Strings_Raw)",
+            input_file=in_domain_input,
+            stage_dir=stage_dir,
+            overlap=overlap,
+            use_autocast=use_autocast,
+            low_vram_mode=low_vram_mode,
+            segment_size_override=segment_size_override,
+            use_tta=use_tta,
+            log_cb=log_cb,
+        )
+
+        if on_wind_step:
+            on_wind_step()
+        log_cb("    [Other 细拆 2/2] 在纯净伴奏上满血提取管乐总轨 (Wind Mega-53)...")
+        wind_raw_path = self._run_single_stem_with_optional_tta(
+            model_id="wind_mega53",
+            primary_stem="wind",
+            output_basename=f"{song_stem}_(Wind_Raw)",
+            input_file=in_domain_input,
+            stage_dir=stage_dir,
+            overlap=overlap,
+            use_autocast=use_autocast,
+            low_vram_mode=low_vram_mode,
+            segment_size_override=segment_size_override,
+            use_tta=use_tta,
+            log_cb=log_cb,
+        )
+
+        self._check_cancelled()
+        log_cb("    [相位投影] 执行复数谱 Wiener 软掩码投影：Strings + Wind + Synth_Misc ≡ Other")
+        other_audio, sr = _read_stereo_audio_for_projection(other_stage_path, self.base_dir)
+        if symphonic_merge_bass and bass_stage_path is not None and bass_stage_path.is_file():
+            import numpy as np
+
+            bass_audio, _ = _read_stereo_audio_for_projection(bass_stage_path, self.base_dir)
+            n_max = max(other_audio.shape[0], bass_audio.shape[0])
+            if other_audio.shape[0] < n_max:
+                other_audio = np.pad(other_audio, ((0, n_max - other_audio.shape[0]), (0, 0)))
+            if bass_audio.shape[0] < n_max:
+                bass_audio = np.pad(bass_audio, ((0, n_max - bass_audio.shape[0]), (0, 0)))
+            if bass_audio.shape[1] != other_audio.shape[1]:
+                bass_audio = np.repeat(bass_audio[:, :1], other_audio.shape[1], axis=1)
+            other_audio = other_audio + bass_audio
+            log_cb("    [交响模式] 已将 Bass 与 Other 合并投影，低音弦乐（大提琴/低音提琴）将完整归入 Strings。")
+
+        strings_raw, _ = _read_stereo_audio_for_projection(strings_raw_path, self.base_dir)
+        wind_raw, _ = _read_stereo_audio_for_projection(wind_raw_path, self.base_dir)
+
+        strings_out, wind_out, synth_misc_out = project_other_stems_wiener(
+            other_audio,
+            strings_raw,
+            wind_raw,
+            power=1.8,
+            n_fft=2048,
+            hop_length=512,
+        )
+
+        ext = output_format.lower()
+        exported: Dict[str, Path] = {}
+        for key, label, arr in (
+            ("strings", "Strings", strings_out),
+            ("wind", "Wind", wind_out),
+            ("synth_misc", "Synth_Misc", synth_misc_out),
+        ):
+            tmp_wav = _write_lossless_wav(stage_dir / f"{song_stem}_({label})_proj.wav", arr, sr)
+            final_path = self._export_final_audio(
+                tmp_wav,
+                track_dir / f"{song_stem}_({label}).{ext}",
+                output_format,
+            )
+            exported[key] = final_path
+            log_cb(f"    [+] 已输出细拆音轨：{final_path.name}")
+
+        return exported
 
     def _run_midi_transcription_stage(
         self,
@@ -948,8 +1287,18 @@ class SeparationRunner:
             if role == "vocals" and has_split_vocals:
                 continue
             # 检查是否匹配用户勾选的目标类别
-            match_key = "vocals" if role in ("vocals", "lead_vocals", "backing_vocals") else (
-                "other" if role == "full_mix" and "other" in targets and "piano" not in roles_present else role
+            match_key = (
+                "vocals"
+                if role in ("vocals", "lead_vocals", "backing_vocals")
+                else (
+                    "other"
+                    if role == "synth_misc"
+                    else (
+                        "other"
+                        if role == "full_mix" and "other" in targets and "piano" not in roles_present
+                        else role
+                    )
+                )
             )
             if role == "full_mix" and config.mode_id == "vocal_inst" and "other" in targets:
                 match_key = "other"
@@ -1022,6 +1371,7 @@ class SeparationRunner:
             config.mode_id,
             self.models_dir,
             skip_vocal_extract=config.skip_vocal_extract,
+            refine_other_stems=config.refine_other_stems,
         )
         if missing:
             missing_names = "、".join(m.filename for m in missing)
@@ -1045,6 +1395,8 @@ class SeparationRunner:
         log_cb(
             f"输出格式：{config.output_format} | Overlap：{config.overlap} | "
             f"精度：{config.precision} ({'混合精度开' if config.use_autocast else 'FP32'}) | {seg_text}"
+            + (" | Other 细拆(弦/管/合成器)：开" if (config.refine_other_stems and config.mode_id in OTHER_REFINE_SUPPORTED_MODES) else "")
+            + (" | TTA：开" if (config.refine_other_stems and config.other_refine_tta) else "")
             + (" | 联动转 MIDI：开" if config.enable_midi else "")
         )
 
@@ -1094,6 +1446,9 @@ class SeparationRunner:
 
                 elif config.mode_id == "six_stem_direct":
                     emit_step(1)
+                    refine_direct = config.refine_other_stems
+                    sw_target_dir = stage_dir if refine_direct else track_dir
+                    sw_stage_fmt = "WAV" if (refine_direct and config.output_format == "MP3") else config.output_format
                     names = {
                         "vocals": f"{song_stem}_(Vocals)",
                         "bass": f"{song_stem}_(Bass)",
@@ -1105,8 +1460,8 @@ class SeparationRunner:
                     out_map = self._run_model_step(
                         model_id="sw_fixed",
                         input_file=input_path,
-                        target_dir=track_dir,
-                        output_format=config.output_format,
+                        target_dir=sw_target_dir,
+                        output_format=sw_stage_fmt,
                         overlap=config.overlap,
                         use_autocast=config.use_autocast,
                         low_vram_mode=config.low_vram_mode,
@@ -1114,29 +1469,88 @@ class SeparationRunner:
                         custom_output_names=names,
                         log_cb=log_cb,
                     )
-                    generated.extend(out_map.values())
 
-                    if config.merge_accompaniment:
-                        emit_step(2)
-                        inst_sources = [
-                            out_map[k]
-                            for k in (
-                                f"{song_stem}_(Bass)",
-                                f"{song_stem}_(Drums)",
-                                f"{song_stem}_(Guitar)",
-                                f"{song_stem}_(Piano)",
-                                f"{song_stem}_(Other)",
-                            )
-                            if k in out_map
-                        ]
-                        merged = self._merge_accompaniment(
+                    inst_sources = [
+                        out_map[k]
+                        for k in (
+                            f"{song_stem}_(Bass)",
+                            f"{song_stem}_(Drums)",
+                            f"{song_stem}_(Guitar)",
+                            f"{song_stem}_(Piano)",
+                            f"{song_stem}_(Other)",
+                        )
+                        if k in out_map
+                    ]
+
+                    if refine_direct:
+                        stage_dir.mkdir(parents=True, exist_ok=True)
+                        # 先用 5 条乐器轨合成无损纯伴奏作为弦乐/管乐 In-Domain 满血推理输入
+                        in_domain_wav = self._merge_accompaniment(
                             inst_sources,
-                            track_dir / f"{song_stem}_(Instrumental_Merged).{ext}",
-                            config.output_format,
+                            stage_dir / f"{song_stem}_(Instrumental_Stage).wav",
+                            "WAV",
                             log_cb=log_cb,
                         )
-                        if merged:
-                            generated.append(merged)
+                        step_cursor = 1
+                        if config.merge_accompaniment:
+                            step_cursor += 1
+                            emit_step(step_cursor)
+                            if in_domain_wav is not None and in_domain_wav.is_file():
+                                merged_dst = track_dir / f"{song_stem}_(Instrumental_Merged).{ext}"
+                                if config.output_format.upper() == "WAV":
+                                    shutil.copy2(str(in_domain_wav), str(merged_dst))
+                                else:
+                                    self._export_final_audio(in_domain_wav, merged_dst, config.output_format)
+                                generated.append(merged_dst)
+
+                        for stem_label in ("Vocals", "Bass", "Drums", "Guitar", "Piano"):
+                            key = f"{song_stem}_({stem_label})"
+                            if key not in out_map or not out_map[key].is_file():
+                                continue
+                            if config.symphonic_merge_bass and stem_label == "Bass":
+                                continue
+                            generated.append(
+                                self._export_final_audio(
+                                    out_map[key],
+                                    track_dir / f"{song_stem}_({stem_label}).{ext}",
+                                    config.output_format,
+                                )
+                            )
+
+                        other_p = out_map.get(f"{song_stem}_(Other)")
+                        bass_p = out_map.get(f"{song_stem}_(Bass)") if config.symphonic_merge_bass else None
+                        if other_p is not None and other_p.is_file():
+                            refined = self._run_other_refinement_stage(
+                                song_stem=song_stem,
+                                in_domain_input=in_domain_wav or input_path,
+                                other_stage_path=other_p,
+                                bass_stage_path=bass_p,
+                                stage_dir=stage_dir,
+                                track_dir=track_dir,
+                                output_format=config.output_format,
+                                overlap=config.overlap,
+                                use_autocast=config.use_autocast,
+                                low_vram_mode=config.low_vram_mode,
+                                segment_size_override=config.segment_size_override,
+                                use_tta=config.other_refine_tta,
+                                symphonic_merge_bass=config.symphonic_merge_bass,
+                                log_cb=log_cb,
+                                on_strings_step=lambda sc=step_cursor + 1: emit_step(sc),
+                                on_wind_step=lambda sc=step_cursor + 2: emit_step(sc),
+                            )
+                            generated.extend(refined.values())
+                    else:
+                        generated.extend(out_map.values())
+                        if config.merge_accompaniment:
+                            emit_step(2)
+                            merged = self._merge_accompaniment(
+                                inst_sources,
+                                track_dir / f"{song_stem}_(Instrumental_Merged).{ext}",
+                                config.output_format,
+                                log_cb=log_cb,
+                            )
+                            if merged:
+                                generated.append(merged)
 
                 elif config.mode_id == "six_stem_hybrid":
                     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -1149,23 +1563,43 @@ class SeparationRunner:
                         track_dir=track_dir,
                         config=config,
                         vocal_tag="Vocals",
-                        lossless_stage=is_cascade,
+                        lossless_stage=(is_cascade or config.refine_other_stems),
                         log_cb=log_cb,
                     )
                     generated.extend(exported)
 
                     emit_step(2)
                     sw_input = inst_stage if is_cascade else input_path
-                    generated.extend(
-                        self._run_sw_instruments_stage(
+                    sw_gen, other_stage, bass_stage = self._run_sw_instruments_stage(
+                        song_stem=song_stem,
+                        input_file=sw_input,
+                        stage_dir=stage_dir,
+                        track_dir=track_dir,
+                        config=config,
+                        log_cb=log_cb,
+                    )
+                    generated.extend(sw_gen)
+
+                    if config.refine_other_stems and other_stage is not None and other_stage.is_file():
+                        refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
-                            input_file=sw_input,
+                            in_domain_input=inst_stage,
+                            other_stage_path=other_stage,
+                            bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
                             track_dir=track_dir,
-                            config=config,
+                            output_format=config.output_format,
+                            overlap=config.overlap,
+                            use_autocast=config.use_autocast,
+                            low_vram_mode=config.low_vram_mode,
+                            segment_size_override=config.segment_size_override,
+                            use_tta=config.other_refine_tta,
+                            symphonic_merge_bass=config.symphonic_merge_bass,
                             log_cb=log_cb,
+                            on_strings_step=lambda: emit_step(3),
+                            on_wind_step=lambda: emit_step(4),
                         )
-                    )
+                        generated.extend(refined.values())
 
                 elif config.mode_id == "lead_backing":
                     if config.skip_vocal_extract:
@@ -1233,16 +1667,36 @@ class SeparationRunner:
 
                     emit_step(3)
                     sw_input = inst_stage if config.hybrid_strategy == "cascade" else input_path
-                    generated.extend(
-                        self._run_sw_instruments_stage(
+                    sw_gen, other_stage, bass_stage = self._run_sw_instruments_stage(
+                        song_stem=song_stem,
+                        input_file=sw_input,
+                        stage_dir=stage_dir,
+                        track_dir=track_dir,
+                        config=config,
+                        log_cb=log_cb,
+                    )
+                    generated.extend(sw_gen)
+
+                    if config.refine_other_stems and other_stage is not None and other_stage.is_file():
+                        refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
-                            input_file=sw_input,
+                            in_domain_input=inst_stage,
+                            other_stage_path=other_stage,
+                            bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
                             track_dir=track_dir,
-                            config=config,
+                            output_format=config.output_format,
+                            overlap=config.overlap,
+                            use_autocast=config.use_autocast,
+                            low_vram_mode=config.low_vram_mode,
+                            segment_size_override=config.segment_size_override,
+                            use_tta=config.other_refine_tta,
+                            symphonic_merge_bass=config.symphonic_merge_bass,
                             log_cb=log_cb,
+                            on_strings_step=lambda: emit_step(4),
+                            on_wind_step=lambda: emit_step(5),
                         )
-                    )
+                        generated.extend(refined.values())
 
                 else:
                     raise ValueError(f"未知的工作流模式: {config.mode_id}")
@@ -1311,6 +1765,7 @@ class SeparationRunner:
             config.target_profile,
             self.models_dir,
             skip_separation=config.skip_separation,
+            refine_other_stems=config.refine_other_stems,
             muscriptor_variant=config.muscriptor_variant,
         )
         if missing:
@@ -1327,13 +1782,20 @@ class SeparationRunner:
 
         if auto_sota_mode:
             auto_register_models(self.models_dir)
+            refine_desc = "8 轨全曲风（含弦乐/管乐细拆）" if config.refine_other_stems else "高纯六轨分离"
             log_cb(
-                f"开始执行「全曲一键 SOTA 转 MIDI」（高纯六轨分离 → 各轨最佳专精路由）| "
+                f"开始执行「全曲一键 SOTA 转 MIDI」（{refine_desc} → 各轨最佳专精路由）| "
                 f"精度：{config.precision} | 共 {total} 个音频文件"
             )
-            log_cb(
-                "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · 吉他/贝斯/其他→MuScriptor"
-            )
+            if config.refine_other_stems:
+                log_cb(
+                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · "
+                    "吉他/贝斯/弓弦乐/管乐/合成器杂项→MuScriptor 分组锁白名单"
+                )
+            else:
+                log_cb(
+                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · 吉他/贝斯/其他→MuScriptor"
+                )
         else:
             mode_note = "全曲跳过分轨·MuScriptor 兜底直出" if config.target_profile == "auto" else f"单轨专精直转({config.target_profile})"
             log_cb(
@@ -1353,9 +1815,10 @@ class SeparationRunner:
             log_cb(f"=== [{idx}/{total}] 转写音频：{input_path.name} ===")
 
             if auto_sota_mode:
-                total_steps = 3
+                total_steps = 5 if config.refine_other_stems else 3
                 stems_dir = (track_dir / "stems") if config.keep_separated_stems else (track_dir / "_tmp_sep")
                 stems_dir.mkdir(parents=True, exist_ok=True)
+                refine_stage_dir = stems_dir / "_tmp_other_refine"
                 low_vram_flag = config.segment_size_override == 512
 
                 def _emit_auto_step(step_no: int, title: str) -> None:
@@ -1375,8 +1838,8 @@ class SeparationRunner:
                         )
 
                 try:
-                    # 第 1 步：Leap Xe 提取纯净人声（并可选保留总伴奏）
-                    _emit_auto_step(1, "第 1 步：Leap Xe 提取高纯度人声")
+                    # 第 1 步：Leap Xe 提取纯净人声（并保留总伴奏用于满血细拆）
+                    _emit_auto_step(1, "第 1 步：Leap Xe 提取高纯度人声与伴奏")
                     leap_out = self._run_model_step(
                         model_id="leap_xe",
                         input_file=input_path,
@@ -1415,16 +1878,59 @@ class SeparationRunner:
                         log_cb=log_cb,
                     )
 
-                    # 第 3 步：按轨道路由各自唯一最佳 SOTA 转 MIDI
-                    _emit_auto_step(3, "第 3 步：各轨分别路由至专属 SOTA 模型转写 MIDI")
                     stem_route_list: List[Tuple[str, Optional[Path], str]] = [
                         ("vocals", leap_out.get(f"{song_stem}_(Vocals)"), "Vocals_GAME"),
                         ("piano", sw_out.get(f"{song_stem}_(Piano)"), "Piano_Transkun"),
                         ("drums", sw_out.get(f"{song_stem}_(Drums)"), "Drums_ADTOF"),
                         ("guitar", sw_out.get(f"{song_stem}_(Guitar)"), "Guitar_MuScriptor"),
-                        ("bass", sw_out.get(f"{song_stem}_(Bass)"), "Bass_MuScriptor"),
-                        ("other", sw_out.get(f"{song_stem}_(Other)"), "Other_MuScriptor"),
                     ]
+
+                    if config.refine_other_stems and sw_out.get(f"{song_stem}_(Other)") is not None:
+                        refine_stage_dir.mkdir(parents=True, exist_ok=True)
+                        inst_for_refine = leap_out.get(f"{song_stem}_(Instrumental)") or input_path
+                        other_wav = sw_out[f"{song_stem}_(Other)"]
+                        bass_wav = sw_out.get(f"{song_stem}_(Bass)")
+                        if not config.symphonic_merge_bass:
+                            stem_route_list.append(("bass", bass_wav, "Bass_MuScriptor"))
+                        refined_map = self._run_other_refinement_stage(
+                            song_stem=song_stem,
+                            in_domain_input=inst_for_refine,
+                            other_stage_path=other_wav,
+                            bass_stage_path=(bass_wav if config.symphonic_merge_bass else None),
+                            stage_dir=refine_stage_dir,
+                            track_dir=stems_dir,
+                            output_format="WAV",
+                            overlap=config.overlap,
+                            use_autocast=config.use_autocast,
+                            low_vram_mode=low_vram_flag,
+                            segment_size_override=config.segment_size_override,
+                            use_tta=config.other_refine_tta,
+                            symphonic_merge_bass=config.symphonic_merge_bass,
+                            log_cb=log_cb,
+                            on_strings_step=lambda: _emit_auto_step(3, "第 3 步：Bowed Strings V2 提取弓弦乐"),
+                            on_wind_step=lambda: _emit_auto_step(4, "第 4 步：Wind Mega-53 提取管乐并复数谱投影"),
+                        )
+                        stem_route_list.extend(
+                            [
+                                ("strings", refined_map.get("strings"), "Strings_MuScriptor"),
+                                ("wind", refined_map.get("wind"), "Wind_MuScriptor"),
+                                ("synth_misc", refined_map.get("synth_misc"), "Synth_Misc_MuScriptor"),
+                            ]
+                        )
+                        # 细拆模式下删除未细拆的冗余 Other（及已归并的 Bass）避免用户保留分轨时重复叠加
+                        other_wav.unlink(missing_ok=True)
+                        if config.symphonic_merge_bass and bass_wav is not None:
+                            bass_wav.unlink(missing_ok=True)
+                        shutil.rmtree(refine_stage_dir, ignore_errors=True)
+                        _emit_auto_step(5, "第 5 步：各轨分别路由至专属 SOTA 模型转写 MIDI")
+                    else:
+                        stem_route_list.extend(
+                            [
+                                ("bass", sw_out.get(f"{song_stem}_(Bass)"), "Bass_MuScriptor"),
+                                ("other", sw_out.get(f"{song_stem}_(Other)"), "Other_MuScriptor"),
+                            ]
+                        )
+                        _emit_auto_step(3, "第 3 步：各轨分别路由至专属 SOTA 模型转写 MIDI")
 
                     debug_sw = sw_out.get(f"{song_stem}_(Vocals_SW_Debug)")
                     if debug_sw is not None and debug_sw.is_file():

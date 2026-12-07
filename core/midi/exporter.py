@@ -297,7 +297,7 @@ def merge_midi_files(
     for stem_label, midi_path in valid_pairs:
         try:
             sub_tracks = read_midi_to_canonical_tracks(midi_path, default_label=stem_label)
-            merged_tracks.extend(sub_tracks)
+            merged_tracks.extend(tr for tr in sub_tracks if tr.notes)
             if chosen_grid is None:
                 cand_grid = _extract_tempo_grid_from_midi(midi_path)
                 if cand_grid is not None and abs(cand_grid.bpm - 120.0) > 1e-2:

@@ -430,7 +430,7 @@ class PySide6UITests(unittest.TestCase):
             try:
                 self.assertFalse(win.workspace_page.empty_model_banner.isHidden())
                 self.assertIsNone(win.workspace_page._selected_mode_id)
-                self.assertIn("0/3", win.header_model_pill.text())
+                self.assertIn("0/5", win.header_model_pill.text())
                 for card in win.workspace_page._mode_cards.values():
                     self.assertTrue(card.property("locked"))
             finally:
@@ -466,7 +466,7 @@ class PySide6UITests(unittest.TestCase):
                 try:
                     self.assertTrue(win.workspace_page.empty_model_banner.isHidden())
                     self.assertEqual(win.workspace_page._selected_mode_id, "six_stem_direct")
-                    self.assertIn("1/3", win.header_model_pill.text())
+                    self.assertIn("1/5", win.header_model_pill.text())
 
                     # 测试页面切换
                     win.switch_page(1)
@@ -702,7 +702,7 @@ class PySide6UITests(unittest.TestCase):
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
-                self.assertEqual(len(mp._group_cards), 9)  # 分离 3 张 + 转 MIDI 5 张 + 专业音源 1 张
+                self.assertEqual(len(mp._group_cards), 11)  # 分离 5 张 + 转 MIDI 5 张 + 专业音源 1 张
                 mus_card = mp._group_cards["muscriptor_group"]
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
                 mus_card.select_variant("muscriptor_large")
@@ -1756,6 +1756,197 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
                 app.processEvents()
             finally:
                 win.close()
+
+
+class OtherRefinementTests(unittest.TestCase):
+    """验证 Other 轨细拆（弓弦乐 + 管乐 + 合成器杂项）复数谱投影、管线编排、MIDI 分组与 UI 联动。"""
+
+    def test_wiener_projection_phase_conservation_and_separation(self) -> None:
+        import numpy as np
+        from core.pipeline import project_other_stems_wiener
+
+        sr = 44100
+        t = np.linspace(0.0, 0.5, sr // 2, endpoint=False, dtype=np.float32)
+        # 构造 3 个互不重叠的正弦声源：弦乐 440Hz、管乐 880Hz、合成器 1760Hz
+        sig_str = np.stack([0.30 * np.sin(2 * np.pi * 440.0 * t), 0.25 * np.sin(2 * np.pi * 440.0 * t)], axis=1)
+        sig_wind = np.stack([0.25 * np.sin(2 * np.pi * 880.0 * t), 0.30 * np.sin(2 * np.pi * 880.0 * t)], axis=1)
+        sig_synth = np.stack([0.20 * np.sin(2 * np.pi * 1760.0 * t), 0.20 * np.sin(2 * np.pi * 1760.0 * t)], axis=1)
+        other_mix = sig_str + sig_wind + sig_synth
+
+        # 模拟候选模型带吉他 220Hz 串音（该频点在 Other 中不存在，应被投影彻底挡掉）
+        guitar_bleed = np.stack([0.40 * np.sin(2 * np.pi * 220.0 * t), 0.40 * np.sin(2 * np.pi * 220.0 * t)], axis=1)
+        s_out, w_out, m_out = project_other_stems_wiener(
+            other_mix,
+            sig_str + guitar_bleed,
+            sig_wind,
+            power=1.8,
+        )
+
+        # 1. 严格逐采样相位守恒：Strings + Wind + Synth_Misc == Other
+        recon_err = float(np.max(np.abs((s_out + w_out + m_out) - other_mix)))
+        self.assertLess(recon_err, 1e-5)
+
+        # 2. 各成分高相关性分离且吉他串音被完全拦截
+        corr_s = float(np.corrcoef(s_out[:, 0], sig_str[:, 0])[0, 1])
+        corr_w = float(np.corrcoef(w_out[:, 0], sig_wind[:, 0])[0, 1])
+        corr_m = float(np.corrcoef(m_out[:, 0], sig_synth[:, 0])[0, 1])
+        self.assertGreater(corr_s, 0.98)
+        self.assertGreater(corr_w, 0.98)
+        self.assertGreater(corr_m, 0.98)
+
+    def test_other_refine_pipeline_and_midi_groups(self) -> None:
+        import numpy as np
+        import soundfile as sf
+        from core.midi_editor_service import _friendly_midi_role_label
+        from core.midi_pipeline import MUSCRIPTOR_INSTRUMENT_GROUPS, classify_stem_role
+
+        self.assertEqual(classify_stem_role("sym_(Strings).wav"), "strings")
+        self.assertEqual(classify_stem_role("sym_(Wind).wav"), "wind")
+        self.assertEqual(classify_stem_role("sym_(Synth_Misc).wav"), "synth_misc")
+        self.assertEqual(_friendly_midi_role_label(Path("sym_(Strings).mid")), "弓弦乐")
+        self.assertEqual(_friendly_midi_role_label(Path("sym_(Wind).mid")), "管乐")
+        self.assertEqual(_friendly_midi_role_label(Path("sym_(Synth_Misc).mid")), "合成器/杂项")
+        self.assertIn("violin", MUSCRIPTOR_INSTRUMENT_GROUPS["strings"])
+        self.assertIn("french_horn", MUSCRIPTOR_INSTRUMENT_GROUPS["wind"])
+        self.assertIn("flutes", MUSCRIPTOR_INSTRUMENT_GROUPS["wind"])
+        self.assertIn("english_horn", MUSCRIPTOR_INSTRUMENT_GROUPS["wind"])
+        self.assertIn("tuba", MUSCRIPTOR_INSTRUMENT_GROUPS["wind"])
+        self.assertIn("synth_pad", MUSCRIPTOR_INSTRUMENT_GROUPS["synth_misc"])
+        self.assertNotIn("violin", MUSCRIPTOR_INSTRUMENT_GROUPS["synth_misc"])
+
+        # 验证空轨/纯底噪静音门控能直接跳过 MuScriptor 推理，不产生幻觉音符
+        with tempfile.TemporaryDirectory() as sil_tmp:
+            sil_wav = Path(sil_tmp) / "bleed_guitar.wav"
+            rng = np.random.default_rng(42)
+            # -60 dBFS 极低残余底噪
+            noise = (rng.standard_normal((44100 * 2, 2)).astype(np.float32)) * 1e-3
+            sf.write(str(sil_wav), noise, 44100)
+            out_sil_mid = Path(sil_tmp) / "bleed_guitar.mid"
+            from core.midi_pipeline import transcribe_muscriptor
+
+            fake_st = mock.MagicMock()
+            fake_st.spec.short_name = "MuScriptor-Mock"
+            fake_st.ckpt_path = Path(sil_tmp) / "fake.safetensors"
+            with (
+                mock.patch("core.midi_pipeline.get_best_available_muscriptor_model", return_value=fake_st),
+                mock.patch("muscriptor.TranscriptionModel.load_model", side_effect=AssertionError("空轨不应加载模型")),
+            ):
+                transcribe_muscriptor(
+                    sil_wav,
+                    out_sil_mid,
+                    models_dir=Path(sil_tmp),
+                    target_profile="guitar",
+                )
+            import pretty_midi
+
+            pm_sil = pretty_midi.PrettyMIDI(str(out_sil_mid))
+            self.assertEqual(sum(len(inst.notes) for inst in pm_sil.instruments), 0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            sr = 44100
+            t = np.linspace(0.0, 0.2, sr // 5, endpoint=False, dtype=np.float32)
+            tone = np.stack([0.2 * np.sin(2 * np.pi * 440.0 * t), 0.2 * np.sin(2 * np.pi * 440.0 * t)], axis=1)
+            song = root / "symphony.wav"
+            sf.write(str(song), tone, sr)
+            out_dir = root / "output"
+
+            calls = []
+
+            def fake_step(*, model_id, input_file, target_dir, output_format, custom_output_names, single_stem=None, **kwargs):
+                calls.append((model_id, Path(input_file).name, single_stem))
+                target_dir.mkdir(parents=True, exist_ok=True)
+                res = {}
+                for stem_base in custom_output_names.values():
+                    p = target_dir / f"{stem_base}.{output_format.lower()}"
+                    sf.write(str(p), tone, sr)
+                    res[stem_base] = p
+                return res
+
+            called_midi_roles = []
+
+            def fake_transcribe(*, audio_path, stem_role, out_midi_path, **kwargs):
+                import pretty_midi
+
+                called_midi_roles.append(stem_role)
+                pm = pretty_midi.PrettyMIDI()
+                inst = pretty_midi.Instrument(program=48, is_drum=False, name=stem_role)
+                inst.notes.append(pretty_midi.Note(80, 60, 0.0, 0.2))
+                pm.instruments.append(inst)
+                out_midi_path.parent.mkdir(parents=True, exist_ok=True)
+                pm.write(str(out_midi_path))
+                return Path(out_midi_path)
+
+            runner = SeparationRunner(root, mdir)
+            cfg = SeparationConfig(
+                mode_id="six_stem_hybrid",
+                input_files=(song,),
+                output_dir=out_dir,
+                output_format="WAV",
+                refine_other_stems=True,
+                other_refine_tta=True,
+                symphonic_merge_bass=False,
+                enable_midi=True,
+                midi_targets=("strings", "wind", "other"),
+                midi_merge_score=True,
+            )
+            self.assertEqual(len(describe_pipeline_steps(cfg)), 5)
+
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_mode", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_step),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                results = runner.run_batch(cfg, log_cb=lambda _m: None)
+
+            # TTA 开启时 bowed_strings 和 wind_mega53 各调用 2 次（原图 + 翻转反相）
+            self.assertEqual([c[0] for c in calls], ["leap_xe", "sw_fixed", "bowed_strings", "bowed_strings", "wind_mega53", "wind_mega53"])
+            self.assertEqual(calls[2][1], "symphony_(Instrumental).wav")
+            self.assertEqual(calls[2][2], "strings")
+            self.assertEqual(calls[4][2], "wind")
+
+            gen_names = {p.name for p in results[0].generated_files}
+            self.assertIn("symphony_(Strings).wav", gen_names)
+            self.assertIn("symphony_(Wind).wav", gen_names)
+            self.assertIn("symphony_(Synth_Misc).wav", gen_names)
+            self.assertNotIn("symphony_(Other).wav", gen_names)
+            self.assertEqual(set(called_midi_roles), {"strings", "wind", "synth_misc"})
+            self.assertIn("symphony_(Full_Score).mid", gen_names)
+
+            # 测试「一键转 MIDI (auto)」开启 8 轨细拆 + 交响低音归并
+            calls.clear()
+            called_midi_roles.clear()
+            auto_cfg = DirectMidiConfig(
+                target_profile="auto",
+                input_files=(song,),
+                output_dir=out_dir / "direct_sym",
+                refine_other_stems=True,
+                symphonic_merge_bass=True,
+                keep_separated_stems=True,
+            )
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_direct_midi", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_step),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+            ):
+                auto_res = runner.run_direct_midi_batch(auto_cfg, log_cb=lambda _m: None)
+
+            self.assertEqual([c[0] for c in calls], ["leap_xe", "sw_fixed", "bowed_strings", "wind_mega53"])
+            self.assertEqual(
+                set(called_midi_roles),
+                {"vocals", "piano", "drums", "guitar", "strings", "wind", "synth_misc"},
+            )
+            auto_names = {p.name for p in auto_res[0].generated_files}
+            self.assertIn("symphony_(Strings_MuScriptor).mid", auto_names)
+            self.assertIn("symphony_(Wind_MuScriptor).mid", auto_names)
+            self.assertIn("symphony_(Synth_Misc_MuScriptor).mid", auto_names)
+            self.assertIn("symphony_(Full_Score_SOTA).mid", auto_names)
 
 
 if __name__ == "__main__":

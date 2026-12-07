@@ -32,10 +32,12 @@ from core.model_catalog import (
     MIDI_STEM_EXPORT_ORDER,
     MIDI_TARGET_PROFILES,
     MODEL_SPECS,
+    OTHER_REFINE_SUPPORTED_MODES,
     WORKFLOW_MODES,
     get_missing_models_for_direct_midi,
     get_missing_models_for_midi_targets,
     get_missing_models_for_mode,
+    get_missing_models_for_other_refine,
     get_model_status,
     get_stem_sota_routing_table,
 )
@@ -391,6 +393,36 @@ class WorkspacePage(QWidget):
             card.clicked.connect(self._on_mode_card_clicked)
             self._mode_cards[mode_id] = card
             sm_layout.addWidget(card)
+
+        # Other 轨交响/全曲风细拆扩展条（正交叠在 6 轨 / 全音轨模式之上）
+        self.other_refine_box = QFrame()
+        self.other_refine_box.setObjectName("VramBanner")
+        orb_lay = QVBoxLayout(self.other_refine_box)
+        orb_lay.setContentsMargins(10, 7, 10, 7)
+        orb_lay.setSpacing(3)
+
+        orb_top = QHBoxLayout()
+        orb_top.setSpacing(6)
+        self.chk_refine_other = QCheckBox("细拆「其他轨」→ 弓弦乐 / 管乐 / 合成器")
+        self.chk_refine_other.setFont(resolve_serif_font(9.1, bold=True))
+        self.chk_refine_other.toggled.connect(self._on_refine_other_toggled)
+        orb_top.addWidget(self.chk_refine_other, stretch=1)
+
+        self.other_refine_badge = QLabel("未下载")
+        self.other_refine_badge.setObjectName("BadgeMuted")
+        self.other_refine_badge.setFont(resolve_serif_font(8.1, bold=True))
+        self.other_refine_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        orb_top.addWidget(self.other_refine_badge)
+        orb_lay.addLayout(orb_top)
+
+        orb_hint = QLabel("在纯净伴奏上满血提取弓弦与管乐，复数谱 Wiener 投影锁回 Other 严格保相位（通吃交响与全曲风）。")
+        orb_hint.setObjectName("MutedHint")
+        orb_hint.setFont(resolve_serif_font(8.3))
+        orb_hint.setWordWrap(True)
+        orb_lay.addWidget(orb_hint)
+
+        self.other_refine_box.setVisible(False)
+        sm_layout.addWidget(self.other_refine_box)
         mc_layout.addWidget(self.sep_modes_container)
 
         # B. 简洁直转 MIDI 面板
@@ -402,12 +434,14 @@ class WorkspacePage(QWidget):
 
         self.direct_target_selector = SlidingSegmentedControl(
             [
-                ("auto", "整首歌"),
+                ("auto", "整曲"),
                 ("piano", "钢琴"),
                 ("drums", "鼓组"),
                 ("vocals", "人声"),
                 ("guitar", "吉他"),
                 ("bass", "贝斯"),
+                ("strings", "弦乐"),
+                ("wind", "管乐"),
             ],
             initial_value="auto",
             compact=True,
@@ -434,6 +468,12 @@ class WorkspacePage(QWidget):
         self.direct_profile_desc.setFont(resolve_serif_font(8.9))
         self.direct_profile_desc.setWordWrap(True)
         dm_layout.addWidget(self.direct_profile_desc)
+
+        self.chk_direct_refine_other = QCheckBox("同步细拆弓弦乐与管乐后再扒谱（交响/全曲风更精准）")
+        self.chk_direct_refine_other.setChecked(False)
+        self.chk_direct_refine_other.setFont(resolve_serif_font(9.0))
+        self.chk_direct_refine_other.toggled.connect(self._on_direct_refine_other_toggled)
+        dm_layout.addWidget(self.chk_direct_refine_other)
 
         self.chk_direct_keep_stems = QCheckBox("同时保留分离出的音频分轨")
         self.chk_direct_keep_stems.setChecked(False)
@@ -498,7 +538,9 @@ class WorkspacePage(QWidget):
             "drums": "鼓组",
             "guitar": "吉他",
             "bass": "贝斯",
-            "other": "其他伴奏",
+            "strings": "弓弦乐",
+            "wind": "管乐",
+            "other": "合成器/其他",
         }
         for tid in MIDI_STEM_EXPORT_ORDER:
             chk = QCheckBox(target_labels[tid])
@@ -657,6 +699,14 @@ class WorkspacePage(QWidget):
         self.chk_skip_vocal = QCheckBox("主唱与和声模式：输入已是纯人声（跳过伴奏提取）")
         self.chk_skip_vocal.toggled.connect(self._on_skip_vocal_toggled)
         adv_layout.addWidget(self.chk_skip_vocal)
+
+        self.chk_other_tta = QCheckBox("弦乐/管乐启用 TTA 测试时增强（声道翻转+反相平均，音质极限但耗时 ×2）")
+        self.chk_other_tta.setChecked(False)
+        adv_layout.addWidget(self.chk_other_tta)
+
+        self.chk_symphonic_bass_merge = QCheckBox("交响/无电贝斯模式：将 Bass 与 Other 合并投影（避免低音弦乐分裂）")
+        self.chk_symphonic_bass_merge.setChecked(False)
+        adv_layout.addWidget(self.chk_symphonic_bass_merge)
 
         # 4) 扒谱引擎进阶参数
         mus_wrap = QWidget()
@@ -1071,15 +1121,101 @@ class WorkspacePage(QWidget):
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
 
+    def _refresh_other_refine_controls(self) -> None:
+        """根据当前选中模式与模型就绪度更新「Other 细拆为弦乐/管乐/合成器」开关区。"""
+        supports_refine = self._selected_mode_id in OTHER_REFINE_SUPPORTED_MODES
+        self.other_refine_box.setVisible(supports_refine)
+        missing_ref = get_missing_models_for_other_refine(self.models_dir)
+        if not missing_ref:
+            self.other_refine_badge.setText("✓ 弦/管引擎就绪")
+            self.other_refine_badge.setObjectName("BadgeReady")
+        else:
+            self.other_refine_badge.setText(
+                f"需下载 {missing_ref[0].short_name}" if len(missing_ref) == 1 else f"需下载 {len(missing_ref)} 项 (363MB)"
+            )
+            self.other_refine_badge.setObjectName("BadgeMissing")
+            if self.chk_refine_other.isChecked():
+                self.chk_refine_other.blockSignals(True)
+                self.chk_refine_other.setChecked(False)
+                self.chk_refine_other.blockSignals(False)
+            if self.chk_direct_refine_other.isChecked():
+                self.chk_direct_refine_other.blockSignals(True)
+                self.chk_direct_refine_other.setChecked(False)
+                self.chk_direct_refine_other.blockSignals(False)
+        repolish(self.other_refine_badge)
+
+        refine_active = supports_refine and self.chk_refine_other.isChecked()
+        for tid in ("strings", "wind"):
+            chk = self._midi_target_checks.get(tid)
+            if chk is not None:
+                chk.setEnabled(refine_active)
+                chk.setToolTip("" if refine_active else "开启上方「细拆其他轨」后可用")
+
+    def _prompt_missing_other_refine_models(self, unlock_key: str) -> None:
+        missing = get_missing_models_for_other_refine(self.models_dir)
+        if not missing:
+            return
+        dlg = MissingModelsDialog(
+            mode_spec=None,
+            custom_title="Other 轨细拆（弓弦乐 / 管乐 / 合成器）",
+            missing_models=missing,
+            parent=self,
+        )
+        choice = dlg.exec()
+        if choice == MissingModelsDialog.ACTION_DOWNLOAD:
+            self.request_download_models.emit([m.model_id for m in missing], unlock_key)
+        elif choice == MissingModelsDialog.ACTION_OPEN_CENTER:
+            self.request_open_model_center.emit()
+
+    def _on_refine_other_toggled(self, checked: bool) -> None:
+        if checked:
+            missing = get_missing_models_for_other_refine(self.models_dir)
+            if missing:
+                self.chk_refine_other.blockSignals(True)
+                self.chk_refine_other.setChecked(False)
+                self.chk_refine_other.blockSignals(False)
+                self._prompt_missing_other_refine_models("other_refine:separate")
+                return
+            # 开启细拆时自动帮忙勾选弓弦乐与管乐 MIDI 目标，降低创作者漏勾概率
+            for tid in ("strings", "wind"):
+                chk = self._midi_target_checks.get(tid)
+                if chk is not None:
+                    chk.setEnabled(True)
+                    chk.blockSignals(True)
+                    chk.setChecked(True)
+                    chk.blockSignals(False)
+        self._refresh_other_refine_controls()
+        self._refresh_midi_readiness_hint()
+        self._update_vram_estimate()
+
+    def _on_direct_refine_other_toggled(self, checked: bool) -> None:
+        if checked:
+            missing = get_missing_models_for_other_refine(self.models_dir)
+            if missing:
+                self.chk_direct_refine_other.blockSignals(True)
+                self.chk_direct_refine_other.setChecked(False)
+                self.chk_direct_refine_other.blockSignals(False)
+                self._prompt_missing_other_refine_models("other_refine:midi_direct")
+                return
+        self._refresh_direct_midi_status()
+        self._update_vram_estimate()
+
     def _refresh_direct_midi_status(self) -> None:
         prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
         is_auto = self._direct_midi_profile == "auto"
         skip_sep = self.chk_direct_skip_sep.isChecked() if is_auto else False
+        refine_other = self.chk_direct_refine_other.isChecked() if (is_auto and not skip_sep) else False
+        self.chk_direct_refine_other.setVisible(is_auto and not skip_sep)
         self.chk_direct_keep_stems.setVisible(is_auto and not skip_sep)
 
         if is_auto and skip_sep:
             self.direct_profile_title.setText("整首快速直扒（跳过分轨）")
             self.direct_profile_desc.setText("直接用多乐器单模型识别整首歌曲，速度更快；如需更高精度请在进阶设置关闭跳过分轨。")
+        elif is_auto and refine_other:
+            self.direct_profile_title.setText("整首歌曲 8 轨深度扒谱（含弓弦乐 & 管乐）")
+            self.direct_profile_desc.setText(
+                "自动拆出人声、钢琴、鼓、吉他、贝斯、弓弦乐、管乐与合成器杂项共 8 轨，各轨锁白名单转写并合成总谱。"
+            )
         else:
             self.direct_profile_title.setText(prof.title)
             self.direct_profile_desc.setText(prof.subtitle)
@@ -1096,6 +1232,7 @@ class WorkspacePage(QWidget):
             self._direct_midi_profile,
             self.models_dir,
             skip_separation=skip_sep,
+            refine_other_stems=refine_other,
             muscriptor_variant=self._muscriptor_variant,
             recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
         )
@@ -1122,6 +1259,9 @@ class WorkspacePage(QWidget):
             allowed = {"vocals"} if self.chk_skip_vocal.isChecked() else {"vocals", "other"}
             filtered = selected & allowed
             return tuple(tid for tid in MIDI_STEM_EXPORT_ORDER if tid in filtered)
+        refine_active = self._selected_mode_id in OTHER_REFINE_SUPPORTED_MODES and self.chk_refine_other.isChecked()
+        if not refine_active:
+            selected -= {"strings", "wind"}
         return tuple(tid for tid in MIDI_STEM_EXPORT_ORDER if tid in selected)
 
     def _on_export_midi_toggled(self, checked: bool) -> None:
@@ -1224,11 +1364,21 @@ class WorkspacePage(QWidget):
             self.btn_start.setText("开始拆分音轨")
 
     def _update_vram_estimate(self) -> None:
+        refine_flag = (
+            self.chk_refine_other.isChecked()
+            if self._workflow_kind == "separate"
+            else (
+                self.chk_direct_refine_other.isChecked()
+                and self._direct_midi_profile == "auto"
+                and not self.chk_direct_skip_sep.isChecked()
+            )
+        )
         est = estimate_peak_vram(
             self.hw_info,
             workflow_kind=self._workflow_kind,
             mode_id=self._selected_mode_id,
             skip_vocal_extract=self.chk_skip_vocal.isChecked(),
+            refine_other_stems=refine_flag,
             overlap=self._overlap,
             precision=self._precision,
             segment_size_override=self._segment_size_override,
@@ -1289,12 +1439,28 @@ class WorkspacePage(QWidget):
             )
 
         self.empty_model_banner.setVisible(len(ready_modes) == 0 and self._workflow_kind == "separate")
+        self._refresh_other_refine_controls()
         self._refresh_midi_readiness_hint()
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
 
     def try_select_unlocked_mode(self, mode_id: str) -> None:
         """在下载完成后自动校验并高亮选中目标模式。"""
+        if mode_id == "other_refine:separate":
+            self.refresh_model_readiness(auto_pick_if_needed=False)
+            if not get_missing_models_for_other_refine(self.models_dir):
+                self.workflow_kind_selector.set_current_value("separate", emit=True, animate=False)
+                self.chk_refine_other.setChecked(True)
+                self.append_log("[工作台] 弓弦乐与管乐细拆引擎已就绪，已自动开启「细拆其他轨」。")
+            return
+        if mode_id == "other_refine:midi_direct":
+            self.refresh_model_readiness(auto_pick_if_needed=False)
+            if not get_missing_models_for_other_refine(self.models_dir):
+                self.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
+                self.direct_target_selector.set_current_value("auto", emit=True, animate=False)
+                self.chk_direct_refine_other.setChecked(True)
+                self.append_log("[工作台] 弓弦乐与管乐细拆引擎已就绪，已自动开启 8 轨深度扒谱。")
+            return
         if mode_id.startswith("midi_direct:"):
             profile = mode_id.split(":", 1)[1]
             self.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
@@ -1499,10 +1665,16 @@ class WorkspacePage(QWidget):
 
         if self._workflow_kind == "midi_only":
             skip_sep = self.chk_direct_skip_sep.isChecked() if self._direct_midi_profile == "auto" else False
+            direct_refine = (
+                self.chk_direct_refine_other.isChecked()
+                if (self._direct_midi_profile == "auto" and not skip_sep)
+                else False
+            )
             missing_midi = get_missing_models_for_direct_midi(
                 self._direct_midi_profile,
                 self.models_dir,
                 skip_separation=skip_sep,
+                refine_other_stems=direct_refine,
                 muscriptor_variant=self._muscriptor_variant,
                 recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
             )
@@ -1536,6 +1708,9 @@ class WorkspacePage(QWidget):
                 overlap=self._overlap,
                 segment_size_override=self._segment_size_override,
                 use_autocast=(self._precision in ("BF16", "FP16")) and self.hw_info.cuda_available,
+                refine_other_stems=direct_refine,
+                other_refine_tta=self.chk_other_tta.isChecked(),
+                symphonic_merge_bass=self.chk_symphonic_bass_merge.isChecked(),
             )
             self._launch_worker(_DirectMidiWorker, direct_cfg, "正在加载扒谱引擎...")
             return
@@ -1549,10 +1724,14 @@ class WorkspacePage(QWidget):
             return
 
         skip_vocal = self.chk_skip_vocal.isChecked() and self._selected_mode_id == "lead_backing"
+        refine_other = (
+            self.chk_refine_other.isChecked() and self._selected_mode_id in OTHER_REFINE_SUPPORTED_MODES
+        )
         missing = get_missing_models_for_mode(
             self._selected_mode_id,
             self.models_dir,
             skip_vocal_extract=skip_vocal,
+            refine_other_stems=refine_other,
         )
         if missing:
             self.refresh_model_readiness(auto_pick_if_needed=False)
@@ -1560,9 +1739,9 @@ class WorkspacePage(QWidget):
             return
 
         enable_midi = self.chk_export_midi.isChecked()
-        midi_targets = self._selected_midi_targets()
+        midi_targets = self._effective_midi_targets_for_mode()
         if enable_midi:
-            effective_targets = self._effective_midi_targets_for_mode()
+            effective_targets = midi_targets
             if not effective_targets:
                 QMessageBox.information(
                     self,
@@ -1612,6 +1791,9 @@ class WorkspacePage(QWidget):
             muscriptor_variant=self._muscriptor_variant,
             game_language=self._game_language,
             piano_pedal_mode=self._piano_pedal_mode,
+            refine_other_stems=refine_other,
+            other_refine_tta=self.chk_other_tta.isChecked(),
+            symphonic_merge_bass=self.chk_symphonic_bass_merge.isChecked(),
         )
         self._launch_worker(_SeparationWorker, config, "正在准备推理环境...")
 

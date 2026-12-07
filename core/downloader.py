@@ -46,6 +46,9 @@ ROUTE_LABELS = {
 # 手动导入时可自动识别的文件名别名（全部小写比较）
 IMPORT_FILENAME_ALIASES = {
     "bs_roformer_karaoke_anvuew.ckpt": "karaoke_anvuew",
+    "bs_bowed_str2_gilliaaan.ckpt": "bowed_strings",
+    "gilliaan_bsroformer_bowedstrings_v2.ckpt": "bowed_strings",
+    "bs_mega_53stem_wind_mvsep.ckpt": "wind_mega53",
     "final0.ckpt": "beat_this",
     "beat_this-final0.ckpt": "beat_this",
     "adtof_frame_rnn.onnx": "adtof_drums",

@@ -56,7 +56,7 @@ LogFn = Callable[[str], None]
 ADTOF_DRUM_LABELS: Tuple[int, ...] = (35, 38, 47, 42, 49)  # Kick, Snare, Tom, Hi-Hat, Cymbal/Ride
 ADTOF_DEFAULT_THRESHOLDS: Tuple[float, ...] = (0.22, 0.24, 0.32, 0.22, 0.30)
 
-# MuScriptor 乐器条件预设映射
+# MuScriptor 乐器条件预设映射（严格对应 MT3_FULL_PLUS_GROUP_NAMES 35 组词表）
 MUSCRIPTOR_INSTRUMENT_GROUPS: Dict[str, Optional[List[str]]] = {
     "auto": None,
     "full_mix": None,
@@ -64,6 +64,32 @@ MUSCRIPTOR_INSTRUMENT_GROUPS: Dict[str, Optional[List[str]]] = {
     "guitar": ["acoustic_guitar", "clean_electric_guitar", "distorted_electric_guitar"],
     "bass": ["acoustic_bass", "electric_bass"],
     "piano": ["acoustic_piano", "electric_piano"],
+    "strings": ["violin", "viola", "cello", "contrabass", "string_ensemble"],
+    "wind": [
+        "trumpet",
+        "trombone",
+        "tuba",
+        "french_horn",
+        "brass_section",
+        "soprano_and_alto_sax",
+        "tenor_sax",
+        "baritone_sax",
+        "oboe",
+        "english_horn",
+        "bassoon",
+        "clarinet",
+        "flutes",
+    ],
+    "synth_misc": [
+        "synth_lead",
+        "synth_pad",
+        "synth_strings",
+        "organ",
+        "orchestral_harp",
+        "timpani",
+        "chromatic_percussion",
+        "orchestra_hit",
+    ],
     "vocals": ["voice"],
     "lead_vocals": ["voice"],
     "backing_vocals": ["voice"],
@@ -79,6 +105,9 @@ STEM_MIDI_META: Dict[str, Tuple[str, int, bool]] = {
     "drums": ("Drums", 0, True),
     "guitar": ("Guitar", 25, False),
     "bass": ("Bass", 33, False),
+    "strings": ("Strings", 48, False),
+    "wind": ("Wind", 61, False),
+    "synth_misc": ("Synth & Misc", 81, False),
     "other": ("Other Instruments", 48, False),
     "full_mix": ("Full Mix", 0, False),
 }
@@ -1000,7 +1029,26 @@ def transcribe_muscriptor(
 
     # 先转为 16kHz mono float32 tensor，确保 mp3/m4a/aac/opus/flac 均可靠解码
     wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
-    if wave_16k.size == 0 or float(np.max(np.abs(wave_16k))) < 1e-5:
+    is_silent_stem = wave_16k.size == 0 or float(np.max(np.abs(wave_16k))) < 1e-5
+    if not is_silent_stem:
+        rms_db = float(20.0 * np.log10(np.sqrt(np.mean(wave_16k.astype(np.float64) ** 2)) + 1e-12))
+        win_len = 8000  # 0.5 秒滑窗统计活跃帧 P95，避免纯分轨残余底噪触发幻觉音符
+        if wave_16k.size >= win_len:
+            n_win = wave_16k.size // win_len
+            frames = wave_16k[: n_win * win_len].reshape(n_win, win_len)
+            frms_db = 20.0 * np.log10(np.sqrt(np.mean(frames.astype(np.float64) ** 2, axis=1)) + 1e-12)
+            p95_db = float(np.percentile(frms_db, 95))
+        else:
+            p95_db = rms_db
+        if rms_db < -50.0 and p95_db < -46.0:
+            is_silent_stem = True
+            if log_cb:
+                log_cb(
+                    f"    [MuScriptor 跳过] 音轨能量低于有效乐器阈值（RMS {rms_db:.1f} dBFS / P95 {p95_db:.1f} dBFS），"
+                    "判定为空轨/残余串音，跳过转写以避免幻觉音符。"
+                )
+
+    if is_silent_stem:
         empty_track = CanonicalTrack(
             name="MuScriptor (Empty)",
             program=0,
@@ -1027,10 +1075,27 @@ def transcribe_muscriptor(
 
         audio_tensor = torch.from_numpy(wave_16k).unsqueeze(0)
 
+        # 多声部高密度管弦/合奏轨禁用跨块 prelude_forcing，彻底阻断偶发未吐 EOS 引发的跨块滚雪球退化，
+        # 同时在 CUDA 显存充裕时开启并发 batch 推理提速 3~5 倍。
+        is_multi_inst_group = target_profile.lower() in ("wind", "strings", "synth_misc", "other", "auto", "full_mix")
+        use_prelude_forcing = not is_multi_inst_group
+        batch_size = 1
+        if not use_prelude_forcing and device == "cuda":
+            try:
+                total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                batch_size = 4 if total_vram_gb >= 12.0 else (2 if total_vram_gb >= 7.5 else 1)
+            except Exception:
+                batch_size = 2
+
         # 直接采集音频零点对齐（t=0.0s）的纯净 NoteStart/NoteEnd 事件流
         open_notes: Dict[int, Tuple[int, bool, str, int, float]] = {}
         grouped: Dict[Tuple[int, bool], CanonicalTrack] = {}
-        for ev in model.transcribe((audio_tensor, 16000), instruments=instruments):
+        for ev in model.transcribe(
+            (audio_tensor, 16000),
+            instruments=instruments,
+            prelude_forcing=use_prelude_forcing,
+            batch_size=batch_size,
+        ):
             if isinstance(ev, ProgressEvent):
                 continue
             if isinstance(ev, NoteStartEvent):
@@ -1043,7 +1108,9 @@ def transcribe_muscriptor(
                 if started is None:
                     continue
                 program, is_drum, name, pitch, start_s = started
-                end_s = max(start_s + 0.025, float(ev.end_time))
+                if not is_drum and (pitch < 21 or pitch > 108):
+                    continue
+                end_s = max(start_s + 0.025, min(float(ev.end_time), start_s + 16.0))
                 key = (program, is_drum)
                 if key not in grouped:
                     grouped[key] = CanonicalTrack(
@@ -1056,8 +1123,10 @@ def transcribe_muscriptor(
                     )
                 grouped[key].notes.append(CanonicalNote(pitch=pitch, start=start_s, end=end_s, velocity=80))
 
-        # 优雅收口曲尾未闭合音符
+        # 优雅收口曲尾或异常未闭合音符（封顶最长 4.0s，防止丢 EOS 产生百秒长滞留音）
         for program, is_drum, name, pitch, start_s in open_notes.values():
+            if not is_drum and (pitch < 21 or pitch > 108):
+                continue
             key = (program, is_drum)
             if key not in grouped:
                 grouped[key] = CanonicalTrack(
@@ -1068,8 +1137,9 @@ def transcribe_muscriptor(
                     source_engine="muscriptor",
                     role=target_profile,
                 )
+            capped_end = min(total_dur_s, start_s + 4.0)
             grouped[key].notes.append(
-                CanonicalNote(pitch=pitch, start=start_s, end=max(start_s + 0.08, total_dur_s), velocity=80)
+                CanonicalNote(pitch=pitch, start=start_s, end=max(start_s + 0.08, capped_end), velocity=80)
             )
     finally:
         if model is not None:
@@ -1131,6 +1201,12 @@ def classify_stem_role(stem_filename: str) -> str:
         return "guitar"
     if "_(bass)" in lower:
         return "bass"
+    if "_(strings)" in lower:
+        return "strings"
+    if "_(wind)" in lower:
+        return "wind"
+    if "_(synth_misc)" in lower:
+        return "synth_misc"
     if "_(other)" in lower:
         return "other"
     if "_(instrumental" in lower:

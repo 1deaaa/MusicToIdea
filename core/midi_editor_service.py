@@ -364,6 +364,12 @@ def _friendly_midi_role_label(midi_path: Path) -> str:
         return "吉他"
     if "bass" in low or "贝斯" in stem:
         return "贝斯"
+    if "strings" in low or "弦乐" in stem:
+        return "弓弦乐"
+    if "wind" in low or "管乐" in stem:
+        return "管乐"
+    if "synth_misc" in low or "合成器" in stem:
+        return "合成器/杂项"
     if "other" in low or "其他" in stem:
         return "其他乐器"
     return "乐谱"

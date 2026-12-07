@@ -957,6 +957,17 @@ class ScoreEditorApp {
     this._syncTrackInspector();
     this._updateCountsUi();
     this._updateUndoRedoButtons();
+    this.audioEngine.syncTrackMuteSolo({ force: true });
+    // 默认聚焦第一条未静音的主奏轨，若存在智能静音的辅助轨给予温和提示
+    const firstActiveIdx = (this.doc?.tracks || []).findIndex((t) => !t.muted);
+    if (firstActiveIdx > 0) {
+      this.activeTrackIndex = firstActiveIdx;
+      this._renderTrackList();
+    }
+    const auxMutedCount = (this.doc?.tracks || []).filter((t) => Boolean(t.is_aux && t.muted)).length;
+    if (auxMutedCount > 0) {
+      this.setStatus(`已智能静音 ${auxMutedCount} 条残余/泛音辅助轨以贴近原曲听感（左侧点击 M 可随时开启）`);
+    }
     this.roll.scrollX = 0;
     this.roll.centerOnTrack(this._activeTrack());
     this.roll.requestRender();
@@ -1108,11 +1119,15 @@ class ScoreEditorApp {
       item.style.setProperty("--tr-tint-active", pal.tintActive);
       item.style.setProperty("--tr-glow", pal.glow);
 
+      const auxBadgeHtml = tr.is_aux
+        ? `<span class="track-aux-badge" title="${escapeHtml(tr.aux_reason || "残余/辅助轨，默认静音，点击 M 可随时开启")}">辅助</span>`
+        : "";
       item.innerHTML = `
         <div class="track-play-glow"></div>
         <div class="track-top">
           <span class="track-swatch" style="background:${pal.fill}"></span>
           <span class="track-name" title="${escapeHtml(tr.name)}">${escapeHtml(tr.name)}</span>
+          ${auxBadgeHtml}
           <span class="track-count">${tr.notes.length}</span>
           <button class="track-del-btn" data-act="delete" title="删除此乐器轨 (可 Ctrl+Z 撤销)">×</button>
         </div>

@@ -42,6 +42,8 @@ class CanonicalTrack:
     has_native_velocity: bool = False
     source_engine: str = ""
     role: str = "other"
+    default_muted: bool = False
+    aux_reason: str = ""
 
 
 @dataclass(frozen=True)

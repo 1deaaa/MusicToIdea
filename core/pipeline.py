@@ -1322,6 +1322,7 @@ class SeparationRunner:
         )
 
         exported_midis: List[Tuple[str, Path]] = []
+        stem_audio_map: Dict[str, Path] = {}
         for role, stem_path in role_candidates:
             self._check_cancelled()
             out_mid = midi_dir / f"{stem_path.stem}.mid"
@@ -1340,6 +1341,7 @@ class SeparationRunner:
                     log_cb=log_cb,
                 )
                 exported_midis.append((role, written))
+                stem_audio_map[role] = stem_path
                 log_cb(f"    [MIDI +] 已导出乐谱：{written.name}")
             except FileNotFoundError as exc:
                 log_cb(f"    [MIDI 跳过] {stem_path.name}: {exc}")
@@ -1347,7 +1349,13 @@ class SeparationRunner:
         out_files = [p for _, p in exported_midis]
         if config.midi_merge_score and len(exported_midis) >= 2:
             merged_path = midi_dir / f"{song_stem}_(Full_Score).mid"
-            merged = merge_midi_files(exported_midis, merged_path, tempo_grid=master_tempo)
+            merged = merge_midi_files(
+                exported_midis,
+                merged_path,
+                tempo_grid=master_tempo,
+                stem_audio_paths=stem_audio_map,
+                mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
+            )
             if merged is not None:
                 out_files.append(merged)
                 log_cb(f"    [MIDI +] 已合成多轨总谱：{merged.name}")
@@ -1953,6 +1961,7 @@ class SeparationRunner:
                     )
 
                     exported_midis: List[Tuple[str, Path]] = []
+                    stem_audio_map: Dict[str, Path] = {}
                     for role, stem_wav, tag_name in stem_route_list:
                         self._check_cancelled()
                         if stem_wav is None or not stem_wav.is_file():
@@ -1973,6 +1982,7 @@ class SeparationRunner:
                                 log_cb=log_cb,
                             )
                             exported_midis.append((role, written))
+                            stem_audio_map[role] = stem_wav
                             generated.append(written)
                             log_cb(f"    [MIDI +] {role} -> {written.name}")
                         except MidiCancelledError as exc:
@@ -1980,7 +1990,13 @@ class SeparationRunner:
 
                     if len(exported_midis) >= 2:
                         merged_path = track_dir / f"{song_stem}_(Full_Score_SOTA).mid"
-                        merged = merge_midi_files(exported_midis, merged_path, tempo_grid=master_tempo)
+                        merged = merge_midi_files(
+                            exported_midis,
+                            merged_path,
+                            tempo_grid=master_tempo,
+                            stem_audio_paths=stem_audio_map,
+                            mix_audio_path=input_path,
+                        )
                         if merged is not None:
                             generated.append(merged)
                             log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")

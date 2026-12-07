@@ -12,16 +12,19 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from urllib.parse import quote, unquote
 
 import mido
 import numpy as np
 import pretty_midi
 
+from core.midi.postprocess import apply_multistem_mix_intelligence
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 
 
 _BAR_OFFSET_PREFIX = "muscriptor:bar_offset="
+_AUX_MUTED_PREFIX = "scorestem:aux_muted="
 
 
 class _PiecewiseTimeMapper:
@@ -132,6 +135,10 @@ def export_canonical_tracks_to_midi(
             program = int(max(0, min(127, tr_data.program)))
 
         tr.append(mido.MetaMessage("track_name", name=str(tr_data.name or "Track"), time=0))
+        if tr_data.default_muted:
+            reason_clean = str(tr_data.aux_reason or "辅助轨（默认静音）").replace("\n", " ").strip()
+            encoded_reason = quote(reason_clean, safe="")
+            tr.append(mido.MetaMessage("text", text=f"{_AUX_MUTED_PREFIX}1|{encoded_reason}", time=0))
         tr.append(mido.Message("program_change", program=program, channel=channel, time=0))
 
         # 事件排序优先级：同 Tick 下 0=note_off -> 1=control_change -> 2=note_on
@@ -234,6 +241,30 @@ def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
         return None
 
 
+def _extract_aux_muted_flags(midi_path: Path) -> List[Tuple[bool, str]]:
+    """读取每条有效乐器轨道写入的 scorestem:aux_muted 标准文本元事件（DAW 完全兼容）。"""
+    flags: List[Tuple[bool, str]] = []
+    try:
+        mf = mido.MidiFile(str(midi_path))
+        for tr in mf.tracks:
+            has_content = any(msg.type in ("note_on", "control_change") for msg in tr)
+            if not has_content:
+                continue
+            muted_flag = False
+            reason = ""
+            for msg in tr:
+                if msg.type == "text" and str(msg.text).startswith(_AUX_MUTED_PREFIX):
+                    payload = str(msg.text)[len(_AUX_MUTED_PREFIX) :]
+                    parts = payload.split("|", 1)
+                    muted_flag = parts[0].strip() in ("1", "true", "True")
+                    reason = unquote(parts[1].strip()) if len(parts) > 1 else ""
+                    break
+            flags.append((muted_flag, reason))
+    except Exception:
+        return []
+    return flags
+
+
 def read_midi_to_canonical_tracks(
     midi_path: str | Path,
     *,
@@ -242,9 +273,11 @@ def read_midi_to_canonical_tracks(
     """将磁盘上的 MIDI 文件解析为 t=0 对齐原音频的 CanonicalTrack 列表。"""
     path = Path(midi_path)
     bar_offset = _detect_legacy_bar_offset(path)
+    aux_flags = _extract_aux_muted_flags(path)
     pm = pretty_midi.PrettyMIDI(str(path))
 
     tracks: List[CanonicalTrack] = []
+    valid_idx = 0
     for idx, inst in enumerate(pm.instruments):
         if not inst.notes and not inst.control_changes:
             continue
@@ -266,6 +299,8 @@ def read_midi_to_canonical_tracks(
             for cc in inst.control_changes
         ]
         name = (inst.name or default_label) if idx == 0 else (inst.name or f"{default_label} #{idx + 1}")
+        is_aux_muted, aux_reason = aux_flags[valid_idx] if valid_idx < len(aux_flags) else (False, "")
+        valid_idx += 1
         tracks.append(
             CanonicalTrack(
                 name=name,
@@ -275,6 +310,8 @@ def read_midi_to_canonical_tracks(
                 control_changes=ccs,
                 has_native_velocity=True,
                 role=default_label or "other",
+                default_muted=is_aux_muted,
+                aux_reason=aux_reason,
             )
         )
     return tracks
@@ -286,8 +323,11 @@ def merge_midi_files(
     *,
     tempo_grid: Optional[MasterTempoGrid] = None,
     ticks_per_beat: int = 480,
+    stem_audio_paths: Optional[Mapping[str, Path]] = None,
+    mix_audio_path: Optional[Path] = None,
+    smart_mix: bool = True,
 ) -> Optional[Path]:
-    """将多条单轨 .mid 合并为带统一主拍速、零 bar_offset 漂移与通道隔离的标准 SMF Type-1 总谱。"""
+    """将多条单轨 .mid 合并为带统一主拍速、零 bar_offset 漂移、物理响度平衡与方案 A 智能轨管的标准 SMF Type-1 总谱。"""
     valid_pairs = [(label, Path(p)) for label, p in stem_midis if Path(p).is_file()]
     if not valid_pairs:
         return None
@@ -304,6 +344,13 @@ def merge_midi_files(
                     chosen_grid = cand_grid
         except Exception:
             continue
+
+    if smart_mix and merged_tracks:
+        merged_tracks = apply_multistem_mix_intelligence(
+            merged_tracks,
+            stem_audio_paths=stem_audio_paths,
+            mix_audio_path=mix_audio_path,
+        )
 
     if chosen_grid is None:
         # 退回第一条可读的拍速表或默认 120 BPM

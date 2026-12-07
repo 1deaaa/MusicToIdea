@@ -231,8 +231,10 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
                 "name": str(tr.name or f"Track {idx + 1}"),
                 "program": int(max(0, min(127, tr.program))),
                 "is_drum": bool(tr.is_drum),
-                "muted": False,
+                "muted": bool(tr.default_muted),
                 "solo": False,
+                "is_aux": bool(tr.default_muted),
+                "aux_reason": str(tr.aux_reason or ""),
                 "role": str(tr.role or "other"),
                 "notes": notes_out,
                 "control_changes": ccs_out,
@@ -322,6 +324,8 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
                 control_changes=ccs,
                 has_native_velocity=True,
                 role=str(tr_raw.get("role") or "other"),
+                default_muted=bool(tr_raw.get("muted", False)),
+                aux_reason=str(tr_raw.get("aux_reason") or ""),
             )
         )
 

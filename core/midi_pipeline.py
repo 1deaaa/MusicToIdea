@@ -35,6 +35,7 @@ from core.midi import (
     apply_piano_pedal_policy,
     calibrate_piano_velocities_from_audio,
     estimate_harmonic_velocities,
+    estimate_harmonic_velocities_grouped,
     estimate_master_tempo,
     export_canonical_tracks_to_midi,
     merge_midi_files,
@@ -1110,7 +1111,7 @@ def transcribe_muscriptor(
                 program, is_drum, name, pitch, start_s = started
                 if not is_drum and (pitch < 21 or pitch > 108):
                     continue
-                end_s = max(start_s + 0.025, min(float(ev.end_time), start_s + 16.0))
+                end_s = max(start_s + 0.025, min(float(ev.end_time), start_s + 8.0))
                 key = (program, is_drum)
                 if key not in grouped:
                     grouped[key] = CanonicalTrack(
@@ -1148,19 +1149,40 @@ def transcribe_muscriptor(
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    # 统一音乐化后处理：有界音频瞬态精修 + 声学衰减异常短音修复 + 频谱谐波力度恢复 + 卫生清洗
-    processed_tracks: List[CanonicalTrack] = []
+    # 合理校准 MuScriptor 少数偏尖锐/违和的默认 GM 音色映射：
+    # 1. flutes 默认组首项是 72 (Piccolo 短笛，比长笛高八度且极刺耳)，仅当全轨纯处极高音短笛域才保留 72，否则改用标准 73 (Flute 长笛)；
+    # 2. synth_pad 默认 88 (New Age Pad，带高频金属铃铛攻击声)，在残余/通用轨中改用温和顺耳的 89 (Warm Pad)。
+    for tr in grouped.values():
+        if tr.is_drum or not tr.notes:
+            continue
+        low_name = tr.name.lower()
+        if tr.program == 72 and "flute" in low_name:
+            pitches = [n.pitch for n in tr.notes]
+            if min(pitches) < 74 or float(np.median(pitches)) < 86.0:
+                tr.program = 73
+        elif tr.program == 88 and "synth pad" in low_name:
+            tr.program = 89
+
+    # 统一音乐化后处理：有界音频瞬态精修 + 声学衰减异常短音修复 + 同分轨统一 dB 标尺协同力度恢复 + 卫生清洗
+    cleaned_tracks: List[CanonicalTrack] = []
     for tr in grouped.values():
         cur = sanitize_track_notes(tr)
         if refine_onsets:
             cur = refine_onsets_to_audio(cur, wave_16k, 16000)
         if not cur.is_drum:
             cur = repair_premature_offsets_from_audio(cur, wave_16k, 16000)
-        if recover_velocity:
-            cur = estimate_harmonic_velocities(cur, wave_16k, 16000)
         cur = sanitize_track_notes(cur)
         if cur.notes:
-            processed_tracks.append(cur)
+            cleaned_tracks.append(cur)
+
+    if recover_velocity and cleaned_tracks:
+        drum_part = [
+            estimate_harmonic_velocities(tr, wave_16k, 16000) if tr.is_drum else tr
+            for tr in cleaned_tracks
+        ]
+        processed_tracks = estimate_harmonic_velocities_grouped(drum_part, wave_16k, 16000)
+    else:
+        processed_tracks = cleaned_tracks
 
     grid = tempo_grid
     if grid is None:

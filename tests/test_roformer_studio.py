@@ -1948,6 +1948,160 @@ class OtherRefinementTests(unittest.TestCase):
             self.assertIn("symphony_(Synth_Misc_MuScriptor).mid", auto_names)
             self.assertIn("symphony_(Full_Score_SOTA).mid", auto_names)
 
+    def test_grouped_velocity_preserves_climax_and_hierarchy(self) -> None:
+        """验证同分轨多乐器共享统一 dB 标尺时，强主奏高潮不削峰且弱副轨不再反杀主奏。"""
+        import numpy as np
+        from core.midi.postprocess import estimate_harmonic_velocities_grouped
+        from core.midi.schema import CanonicalNote, CanonicalTrack
+
+        sr = 16000
+        dur = 6.0
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+        wave = np.zeros_like(t)
+
+        # 前半段：主奏圆号 3 个强弱递进音符（0.25 -> 0.50 -> 0.85 高潮）
+        lead_notes = []
+        for idx, (st, amp, pitch) in enumerate([(0.4, 0.22, 60), (1.4, 0.48, 64), (2.4, 0.85, 67)]):
+            f0 = 440.0 * (2.0 ** ((pitch - 69) / 12.0))
+            mask = (t >= st) & (t < st + 0.65)
+            wave[mask] += amp * np.sin(2.0 * np.pi * f0 * (t[mask] - st))
+            lead_notes.append(CanonicalNote(pitch=pitch, start=st, end=st + 0.65, velocity=80))
+
+        # 后半段：微弱偶发副轨 2 个极轻音符（振幅仅 0.08，比高潮轻 -20.5 dB）
+        weak_notes = []
+        for st, amp, pitch in [(3.6, 0.08, 72), (4.6, 0.09, 74)]:
+            f0 = 440.0 * (2.0 ** ((pitch - 69) / 12.0))
+            mask = (t >= st) & (t < st + 0.55)
+            wave[mask] += amp * np.sin(2.0 * np.pi * f0 * (t[mask] - st))
+            weak_notes.append(CanonicalNote(pitch=pitch, start=st, end=st + 0.55, velocity=80))
+
+        tr_lead = CanonicalTrack(name="french horn", program=60, notes=lead_notes, role="wind")
+        tr_weak = CanonicalTrack(name="baritone sax", program=67, notes=weak_notes, role="wind")
+
+        out = estimate_harmonic_velocities_grouped([tr_lead, tr_weak], wave, sr)
+        lead_vels = [n.velocity for n in out[0].notes]
+        weak_vels = [n.velocity for n in out[1].notes]
+
+        # 1. 主奏内部强弱递增完整保留，且高潮音符饱满直达 >=105（绝不无脑削峰）
+        self.assertLess(lead_vels[0], lead_vels[1])
+        self.assertLess(lead_vels[1], lead_vels[2])
+        self.assertGreaterEqual(lead_vels[2], 105)
+        # 2. 弱副轨不再被孤立归一化到 98，而是显著低于主奏高潮（至少低 25 个力度点）
+        self.assertLess(max(weak_vels), lead_vels[2] - 25)
+
+    def test_smart_mix_intelligence_across_genres_and_midi_roundtrip(self) -> None:
+        """验证方案 A 智能轨管与跨轨物理响度均衡在交响/电子/独奏三类曲风及磁盘往返下均稳定可用。"""
+        import numpy as np
+        import soundfile as sf
+        from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_to_canonical_tracks
+        from core.midi.postprocess import apply_multistem_mix_intelligence
+        from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
+        from core.midi_editor_service import load_midi_document, save_midi_document
+
+        def _make_notes(cnt: int, vel: int = 92, pitch: int = 60) -> list[CanonicalNote]:
+            return [
+                CanonicalNote(pitch=pitch, start=i * 0.25, end=i * 0.25 + 0.2, velocity=vel)
+                for i in range(cnt)
+            ]
+
+        def _write_tone(path: Path, amp: float, sr: int = 16000, sec: float = 3.0) -> Path:
+            t = np.linspace(0.0, sec, int(sr * sec), endpoint=False, dtype=np.float32)
+            sf.write(str(path), (amp * np.sin(2.0 * np.pi * 220.0 * t)).astype(np.float32), sr)
+            return path
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+
+            # ---- 场景 1：大型交响总谱 ----
+            w_strings = _write_tone(tdir / "sym_strings.wav", 0.50)  # 主角 0 dB
+            w_wind = _write_tone(tdir / "sym_wind.wav", 0.30)  # -4.4 dB
+            w_synth = _write_tone(tdir / "sym_synth.wav", 0.14)  # 残余轨，能量占比约 5.4%
+            w_guitar = _write_tone(tdir / "sym_guitar.wav", 0.05)  # 极弱串音，-20 dB 且能量占比 <1%
+            w_mix = _write_tone(tdir / "sym_mix.wav", 0.62)
+
+            sym_tracks = [
+                CanonicalTrack(name="violin", program=40, notes=_make_notes(220, vel=106, pitch=69), role="strings"),
+                CanonicalTrack(name="french horn", program=60, notes=_make_notes(150, vel=100, pitch=60), role="wind"),
+                CanonicalTrack(name="brass section", program=61, notes=_make_notes(2, vel=90, pitch=55), role="wind"),
+                CanonicalTrack(name="tenor sax", program=66, notes=_make_notes(20, vel=95, pitch=58), role="wind"),
+                CanonicalTrack(name="orchestral harp", program=46, notes=_make_notes(120, vel=90, pitch=64), role="synth_misc"),
+                CanonicalTrack(name="organ", program=16, notes=_make_notes(90, vel=90, pitch=52), role="synth_misc"),
+                CanonicalTrack(name="synth pad", program=89, notes=_make_notes(80, vel=90, pitch=60), role="synth_misc"),
+                CanonicalTrack(name="clean electric guitar", program=26, notes=_make_notes(90, vel=100, pitch=62), role="guitar"),
+            ]
+            res_sym = apply_multistem_mix_intelligence(
+                sym_tracks,
+                stem_audio_paths={"strings": w_strings, "wind": w_wind, "synth_misc": w_synth, "guitar": w_guitar},
+                mix_audio_path=w_mix,
+            )
+            by_name = {tr.name: tr for tr in res_sym}
+            # 1) 2 音碎片被清理
+            self.assertNotIn("brass section", by_name)
+            # 2) 主角小提琴高潮力度完全不削峰 (scale=1.0 -> 106)
+            self.assertEqual(by_name["violin"].notes[0].velocity, 106)
+            self.assertFalse(by_name["violin"].default_muted)
+            # 3) 交响竖琴保持开启，残余 organ / synth pad、极弱串音 guitar 与低占比萨克斯副轨默认静音且保留全部音符
+            self.assertFalse(by_name["orchestral harp"].default_muted)
+            self.assertTrue(by_name["organ"].default_muted)
+            self.assertEqual(len(by_name["organ"].notes), 90)
+            self.assertTrue(by_name["synth pad"].default_muted)
+            self.assertTrue(by_name["clean electric guitar"].default_muted)
+            self.assertTrue(by_name["tenor sax"].default_muted)
+            # 4) 弱串音 guitar 力度按真实物理分贝自然退让（远低于主角 106）
+            self.assertLess(by_name["clean electric guitar"].notes[0].velocity, 68)
+
+            # ---- 场景 2：纯电子舞曲 / Synthwave（Synth_Misc 是主角）----
+            e_synth = _write_tone(tdir / "edm_synth.wav", 0.55)
+            e_bass = _write_tone(tdir / "edm_bass.wav", 0.35)
+            e_mix = _write_tone(tdir / "edm_mix.wav", 0.68)
+            edm_tracks = [
+                CanonicalTrack(name="synth lead", program=80, notes=_make_notes(180, vel=108, pitch=72), role="synth_misc"),
+                CanonicalTrack(name="synth pad", program=89, notes=_make_notes(140, vel=96, pitch=60), role="synth_misc"),
+                CanonicalTrack(name="electric bass", program=33, notes=_make_notes(120, vel=100, pitch=38), role="bass"),
+                CanonicalTrack(name="Piano", program=0, notes=_make_notes(80, vel=92, pitch=64), role="piano"),
+            ]
+            res_edm = apply_multistem_mix_intelligence(
+                edm_tracks,
+                stem_audio_paths={"synth_misc": e_synth, "bass": e_bass},
+                mix_audio_path=e_mix,
+            )
+            edm_map = {tr.name: tr for tr in res_edm}
+            self.assertFalse(edm_map["synth lead"].default_muted)
+            self.assertFalse(edm_map["synth pad"].default_muted)
+            self.assertEqual(edm_map["synth lead"].notes[0].velocity, 108)
+
+            # ---- 场景 3：短小钢琴独奏（绝不误删、绝不误静音、力度无损）----
+            solo_tracks = [
+                CanonicalTrack(name="Piano (Transkun V2)", program=0, notes=_make_notes(12, vel=112, pitch=60), role="piano"),
+            ]
+            res_solo = apply_multistem_mix_intelligence(solo_tracks)
+            self.assertEqual(len(res_solo), 1)
+            self.assertFalse(res_solo[0].default_muted)
+            self.assertEqual(res_solo[0].notes[0].velocity, 112)
+
+            # ---- 场景 4：辅助轨静音元信息经标准 SMF Type-1 MIDI 磁盘往返无损保留 ----
+            mid_path = tdir / "sym_roundtrip.mid"
+            grid = MasterTempoGrid(bpm=120.0, beats_per_bar=4, steady=True)
+            export_canonical_tracks_to_midi(res_sym, mid_path, tempo_grid=grid)
+            reloaded_tracks = read_midi_to_canonical_tracks(mid_path)
+            reloaded_map = {tr.name: tr for tr in reloaded_tracks}
+            self.assertFalse(reloaded_map["violin"].default_muted)
+            self.assertTrue(reloaded_map["organ"].default_muted)
+            self.assertIn("静音", reloaded_map["organ"].aux_reason)
+
+            doc = load_midi_document(mid_path)
+            doc_map = {t["name"]: t for t in doc["tracks"]}
+            self.assertFalse(doc_map["violin"]["muted"])
+            self.assertTrue(doc_map["organ"]["muted"])
+            self.assertTrue(doc_map["organ"]["is_aux"])
+            # 模拟用户在前端一键取消静音 organ 并保存后重开
+            doc_map["organ"]["muted"] = False
+            saved_path = tdir / "sym_saved.mid"
+            save_midi_document(doc, saved_path)
+            doc2 = load_midi_document(saved_path)
+            doc2_map = {t["name"]: t for t in doc2["tracks"]}
+            self.assertFalse(doc2_map["organ"]["muted"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

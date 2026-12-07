@@ -661,6 +661,18 @@ html, body {
   color: var(--ink-sub);
 }
 
+.track-aux-badge {
+  flex-shrink: 0;
+  padding: 1px 4px;
+  border-radius: 2px;
+  border: 1px solid var(--barline-heavy);
+  background: rgba(251, 248, 240, 0.78);
+  color: var(--ink-sub);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
 .track-bottom {
   position: relative;
   z-index: 1;

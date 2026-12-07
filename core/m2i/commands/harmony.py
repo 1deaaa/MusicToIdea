@@ -1,0 +1,90 @@
+"""`m2i harmony` — 踏板感知的确定性调性、和弦进行、罗马级数与和弦外音分析。"""
+
+from __future__ import annotations
+
+import argparse
+from typing import List
+
+from core.m2i.document import load_score, parse_bar_range
+from core.m2i.registry import CommandContext, CommandResult, register_command
+from core.m2i.theory import analyze_harmony, compile_semantic_notes, estimate_key, format_bar_beat
+
+
+def _configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--bars", default=None, help="小节范围，例如 `1-16` 或 `17-24`")
+    parser.add_argument("--selection", action="store_true", help="按当前钢琴窗选区覆盖的小节范围分析和声")
+    parser.add_argument("--snapshot", default=None, help="按指定冻结选区快照（如 `s01`）覆盖的小节范围分析")
+    parser.add_argument("--step", type=float, default=2.0, help="和声切片步长（单位：拍，默认 2.0 即半小节，细节可用 1.0）")
+
+
+@register_command(
+    "harmony",
+    summary="确定性调性与和弦级数分析（合并 CC64 踏板与低音转位，诚实标注候选二义性与外音）",
+    category="02_analysis",
+    configure_parser=_configure,
+)
+def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
+    score = load_score(ctx, snapshot_id=args.snapshot)
+    bar_start, bar_end = parse_bar_range(args.bars)
+
+    if args.selection or args.snapshot:
+        sel_ids = set((score.ui_context or {}).get("selected_note_ids") or [])
+        if not sel_ids:
+            return CommandResult(ok=False, error="当前未选中任何音符，请改用 `--bars <起-止>`。", exit_code=1)
+        sem = compile_semantic_notes(score.tracks, score.tempo_grid, note_id_map=score.note_id_map)
+        hit = [n for n in sem if n.note_id in sel_ids]
+        if hit:
+            bar_start = min(n.bar for n in hit)
+            bar_end = max(n.bar for n in hit)
+
+    key = estimate_key(score.tracks)
+    resolved_key, chords = analyze_harmony(
+        score.tracks,
+        score.tempo_grid,
+        key,
+        bar_start=bar_start,
+        bar_end=bar_end,
+        step_beats=args.step,
+    )
+
+    data = {
+        "file_name": score.file_name,
+        "key": resolved_key.name,
+        "key_confidence": resolved_key.confidence,
+        "key_candidates": resolved_key.top_candidates,
+        "step_beats": args.step,
+        "chords": [
+            {
+                "span": f"{format_bar_beat(c.start_bar, c.start_beat)}-{format_bar_beat(c.end_bar, c.end_beat)}",
+                "start_bar": c.start_bar,
+                "start_beat": c.start_beat,
+                "symbol": c.symbol,
+                "roman": c.roman,
+                "bass": c.bass_name,
+                "confidence": c.confidence,
+                "runner_up": c.runner_up,
+                "chord_tones": list(c.chord_tones),
+                "non_chord_tones": list(c.non_chord_tones),
+            }
+            for c in chords
+        ],
+    }
+
+    lines: List[str] = [
+        f"## 确定性和声与级数分析 — `{score.file_name}`",
+        f"- **估算调性**：{resolved_key.name}（置信度 {resolved_key.confidence:.2f}；候选：{', '.join(f'{k}({r})' for k, r in resolved_key.top_candidates)}）",
+        f"- **切片精度**：每 {args.step:g} 拍（已合并 CC64 延音踏板并过滤极短扒谱杂音）",
+        "",
+        "| 小节区间 | 和弦符号 | 调内级数 | 低音 | 置信度 | 备选二义 | 外音/延伸 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for c in chords:
+        span = f"{format_bar_beat(c.start_bar, c.start_beat)}–{format_bar_beat(c.end_bar, c.end_beat)}"
+        alt = c.runner_up or "-"
+        nct = ",".join(c.non_chord_tones) if c.non_chord_tones else "-"
+        lines.append(f"| {span} | **{c.symbol}** | `{c.roman}` | {c.bass_name} | {c.confidence:.2f} | {alt} | {nct} |")
+
+    if not chords:
+        lines.append("> 所选区间内未检测到有效和声音符。")
+
+    return CommandResult(ok=True, data=data, text="\n".join(lines))

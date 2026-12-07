@@ -44,7 +44,7 @@ def run() -> int:
     except Exception as exc:
         detail = traceback.format_exc()
         _show_fatal_error(
-            "ScoreStem Studio 启动失败",
+            "Music2Idea 启动失败",
             f"程序启动时发生错误：{exc}\n\n"
             "请确认您是通过根目录的“一键启动GUI.bat”运行，且依赖环境完整。\n"
             f"详细堆栈：\n{detail[-1200:]}",

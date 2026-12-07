@@ -20,7 +20,7 @@ def ensure_runtime_paths() -> None:
 
 
 def main() -> int:
-    """初始化配置、加载 PySide6 主题并启动 ScoreStem Studio 主界面。"""
+    """初始化配置、加载 PySide6 主题并启动 Music2Idea 主界面。"""
     ensure_runtime_paths()
 
     from PySide6.QtCore import Qt
@@ -70,12 +70,12 @@ def main() -> int:
         try:
             import ctypes
 
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ScoreStem.Studio.Desktop")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Music2Idea.Desktop")
         except Exception:
             pass
 
     app = QApplication(sys.argv)
-    app.setApplicationName("ScoreStem Studio")
+    app.setApplicationName("Music2Idea")
     app_icon = build_svg_app_icon(resolve_app_logo_path(BASE_DIR))
     if not app_icon.isNull():
         app.setWindowIcon(app_icon)

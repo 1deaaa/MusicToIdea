@@ -1,5 +1,5 @@
 /**
- * ScoreStem Studio · 校谱试听台主控逻辑与 PySide6 QWebChannel 双向桥接
+ * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
 
 import { MidiAudioEngine } from "./audio_engine.js";
@@ -133,6 +133,11 @@ class ScoreEditorApp {
     this.redoStack = [];
     this._pendingUndoSnapshot = null;
 
+    // Music2Idea (`m2i`) 实时选区同步与反向指令轮询状态
+    this._uiSyncTimer = null;
+    this._uiEventSeq = 0;
+    this._uiPollTimer = null;
+
     this.audioEngine = new MidiAudioEngine();
     this._ctxTrackIdx = -1;
     this._instModalMode = "change"; // "add" | "change"
@@ -156,9 +161,10 @@ class ScoreEditorApp {
     this._bindKeyboard();
     this._startClockTicker();
     this._startActivityMeterLoop();
+    this._startUiEventPolling();
 
-    // 暴露给 PySide6 主动调用
-    window.__scoreStemEditor = {
+    // 暴露给 PySide6 主动调用（保留 __scoreStemEditor 别名兼容既有桥接）
+    const editorApi = {
       reloadBootstrap: () => this.fetchBootstrap({ preserveSoundFont: true }),
       refreshSoundFonts: () => this.refreshSoundFonts({ autoLoadFirst: true }),
       refreshWorkspaceMidis: () => this.refreshWorkspaceMidis(),
@@ -168,6 +174,8 @@ class ScoreEditorApp {
       getDirtyState: () => this.isDirty,
       getAudioEngine: () => this.audioEngine,
     };
+    window.__music2IdeaEditor = editorApi;
+    window.__scoreStemEditor = editorApi;
 
     this._initQtBridge().finally(() => {
       this.fetchBootstrap({ preserveSoundFont: false });
@@ -201,6 +209,7 @@ class ScoreEditorApp {
       selectSnap: q("select-snap"),
       btnQuantize: q("btn-quantize"),
       btnDeleteSel: q("btn-delete-sel"),
+      btnCopyAiRef: q("btn-copy-ai-ref"),
       btnUndo: q("btn-undo"),
       btnRedo: q("btn-redo"),
       btnToggleGhost: q("btn-toggle-ghost"),
@@ -444,6 +453,7 @@ class ScoreEditorApp {
       onSeek: (t) => {
         this.audioEngine.seek(t);
         this._updateClockUi();
+        this._scheduleUiContextSync(false);
       },
       onLoopChange: (enabled, start, end) => {
         this.loopEnabled = enabled;
@@ -452,9 +462,11 @@ class ScoreEditorApp {
         this.audioEngine.setLoop(enabled, start, end);
         this.el.btnLoop.classList.toggle("active", enabled);
         this.roll.requestRender();
+        this._scheduleUiContextSync(false);
       },
       onSelectionChange: (selSet) => {
         this.el.statusSel.textContent = `已选 ${selSet.size} 音符`;
+        this._scheduleUiContextSync(false);
       },
       onMutateStart: () => {
         this._pendingUndoSnapshot = this._captureSnapshot();
@@ -468,6 +480,7 @@ class ScoreEditorApp {
         this._markDirty(true);
         this._renderTrackList();
         this._updateCountsUi();
+        this._scheduleUiContextSync(true);
       },
       onAudition: (pitch, velocity) => {
         const tr = this._activeTrack();
@@ -650,6 +663,9 @@ class ScoreEditorApp {
 
     this.el.btnQuantize.addEventListener("click", () => this.quantizeSelection());
     this.el.btnDeleteSel.addEventListener("click", () => this.deleteSelection());
+    if (this.el.btnCopyAiRef) {
+      this.el.btnCopyAiRef.addEventListener("click", () => this.copySelectionAnchorForAi());
+    }
     this.el.btnUndo.addEventListener("click", () => this.undo());
     this.el.btnRedo.addEventListener("click", () => this.redo());
 
@@ -794,6 +810,11 @@ class ScoreEditorApp {
         this.redo();
         return;
       }
+      if (ctrl && e.shiftKey && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        this.copySelectionAnchorForAi();
+        return;
+      }
       if (ctrl && e.key.toLowerCase() === "a") {
         e.preventDefault();
         const tr = this._activeTrack();
@@ -801,6 +822,7 @@ class ScoreEditorApp {
           this.roll.selectedIds = new Set(tr.notes.map((n) => n.id));
           this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
           this.roll.requestRender();
+          this._scheduleUiContextSync(false);
         }
         return;
       }
@@ -858,6 +880,7 @@ class ScoreEditorApp {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       await this._applyBootstrapData(data, { preserveSoundFont });
+      this._scheduleUiContextSync(false);
     } catch (err) {
       console.error("[ScoreEditor] bootstrap 失败:", err);
       this.showToast(`载入校谱数据失败：${err.message}`);
@@ -1187,6 +1210,7 @@ class ScoreEditorApp {
         }
         this.activeTrackIndex = idx;
         this.roll.selectedIds.clear();
+        this._scheduleUiContextSync(false);
         this.el.statusSel.textContent = "已选 0 音符";
         this._renderTrackList();
         this.roll.centerOnTrack(tr);
@@ -1552,6 +1576,157 @@ class ScoreEditorApp {
 
   setStatus(text) {
     this.el.statusMsg.textContent = text;
+  }
+
+  _buildUiContextPayload(includeDocument = false) {
+    const payload = {
+      active_track_index: this.activeTrackIndex,
+      selected_note_ids: Array.from(this.roll.selectedIds || []).map((id) => String(id)),
+      playhead_sec: this.audioEngine ? this.audioEngine.getPlayheadTime() : 0,
+      loop: {
+        enabled: !!this.loopEnabled,
+        start: Number(this.loopStart || 0),
+        end: Number(this.loopEnd || 0),
+      },
+    };
+    if (includeDocument && this.doc) {
+      payload.document = this.doc;
+    }
+    return payload;
+  }
+
+  _scheduleUiContextSync(includeDocument = false) {
+    if (!this.token) return;
+    if (includeDocument) this._pendingSyncDoc = true;
+    clearTimeout(this._uiSyncTimer);
+    this._uiSyncTimer = setTimeout(() => {
+      const sendDoc = !!this._pendingSyncDoc;
+      this._pendingSyncDoc = false;
+      fetch(`/api/ui-context?token=${encodeURIComponent(this.token)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Editor-Token": this.token,
+        },
+        body: JSON.stringify(this._buildUiContextPayload(sendDoc)),
+      }).catch(() => {});
+    }, 120);
+  }
+
+  async copySelectionAnchorForAi() {
+    if (!this.token) return;
+    try {
+      const resp = await fetch(`/api/ui-snapshot?token=${encodeURIComponent(this.token)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Editor-Token": this.token,
+        },
+        body: JSON.stringify(this._buildUiContextPayload(true)),
+      });
+      const data = await resp.json();
+      if (!data.ok || !data.anchor) {
+        this.showToast("生成 AI 选区锚点失败");
+        return;
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(data.anchor);
+      }
+      this.setStatus(`已复制 AI 选区锚点：${data.anchor}`);
+      this.showToast(`已复制选区锚点 ${data.snapshot_id}，直接粘贴给 AI 即可`);
+    } catch (_err) {
+      this.showToast("复制选区锚点失败，请稍后重试");
+    }
+  }
+
+  _startUiEventPolling() {
+    if (!this.token || this._uiPollTimer) return;
+    this._uiPollTimer = setInterval(async () => {
+      try {
+        const resp = await fetch(
+          `/api/ui-events?since=${this._uiEventSeq}&token=${encodeURIComponent(this.token)}`,
+          { headers: { "X-Editor-Token": this.token } }
+        );
+        if (!resp.ok) return;
+        const data = await resp.json();
+        if (!data || !data.ok) return;
+        if (typeof data.latest_seq === "number" && data.latest_seq > this._uiEventSeq) {
+          this._uiEventSeq = data.latest_seq;
+        }
+        const events = Array.isArray(data.events) ? data.events : [];
+        for (const ev of events) {
+          this._handleRemoteUiCommand(ev.action, ev.params || {});
+        }
+      } catch (_err) {
+        // 忽略偶发轮询抖动
+      }
+    }, 700);
+  }
+
+  _handleRemoteUiCommand(action, params) {
+    if (!this.doc || !Array.isArray(this.doc.tracks)) return;
+
+    if (action === "focus_range") {
+      const tIdx = typeof params.track_index === "number" ? params.track_index : this.activeTrackIndex;
+      if (tIdx >= 0 && tIdx < this.doc.tracks.length && tIdx !== this.activeTrackIndex) {
+        this.activeTrackIndex = tIdx;
+        this._renderTrackList();
+      }
+      const tr = this._activeTrack();
+      const sSec = Math.max(0, Number(params.start_sec || 0));
+      const eSec = Math.max(sSec + 0.05, Number(params.end_sec || sSec + 2));
+      if (tr && Array.isArray(tr.notes)) {
+        const hitIds = tr.notes
+          .filter((n) => Number(n.start) >= sSec - 0.04 && Number(n.start) < eSec - 0.02)
+          .map((n) => n.id);
+        this.roll.selectedIds = new Set(hitIds);
+        this.el.statusSel.textContent = `已选 ${hitIds.length} 音符`;
+      }
+      this.roll.scrollX = Math.max(0, sSec - 0.6);
+      this.audioEngine.seek(sSec);
+      this._updateClockUi();
+      this.roll.requestRender();
+      if (params.label) {
+        this.setStatus(params.label);
+        this.showToast(params.label);
+      }
+      return;
+    }
+
+    if (action === "add_draft_track") {
+      const snap = this._captureSnapshot();
+      const rawNotes = Array.isArray(params.notes) ? params.notes : [];
+      const newNotes = rawNotes.map((rn) => ({
+        id: ++this.nextNoteId,
+        pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch || 60)))),
+        start: Math.max(0, Number(rn.start || 0)),
+        end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
+        velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 82)))),
+      }));
+      const idx = this.doc.tracks.length;
+      const newTrack = {
+        id: `track-${idx}-${Date.now()}`,
+        name: String(params.name || `AI 灵感草稿 #${idx + 1}`),
+        program: Math.max(0, Math.min(127, Math.round(Number(params.program || 0)))),
+        is_drum: !!params.is_drum,
+        muted: false,
+        solo: false,
+        role: params.is_drum ? "drums" : "other",
+        notes: newNotes,
+        control_changes: [],
+      };
+      this.doc.tracks.push(newTrack);
+      this.activeTrackIndex = this.doc.tracks.length - 1;
+      this._commitSnapshot(snap);
+      this._recalcDuration();
+      this._markDirty(true);
+      this._renderTrackList();
+      this._updateCountsUi();
+      this.roll.centerOnTrack(newTrack);
+      this.roll.requestRender();
+      this._scheduleUiContextSync(true);
+      this.showToast(`AI 灵感草稿轨「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
+    }
   }
 
   showToast(text) {

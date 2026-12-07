@@ -1,5 +1,5 @@
 /**
- * ScoreStem Studio · 跨平台双时钟 MIDI 与原声对照音频引擎
+ * Music2Idea · 跨平台双时钟 MIDI 与原声对照音频引擎
  *
  * 特性：
  * 1. 基于 SpessaSynth (WorkletSynthesizer, Apache-2.0) 在独立 AudioWorklet 线程渲染 SF3/SF2/DLS 音色。

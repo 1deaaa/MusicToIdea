@@ -139,7 +139,7 @@ class _StampTrayWidget(QWidget):
 
 
 class MainWindow(QMainWindow):
-    """ScoreStem Studio PySide6 古典乐谱纸风格主窗口。"""
+    """Music2Idea PySide6 古典乐谱纸风格主窗口。"""
 
     TAB_WORKSPACE = 0
     TAB_EDITOR = 1
@@ -162,7 +162,7 @@ class MainWindow(QMainWindow):
         self._editor_maximized = False
         self._pre_max_was_maximized = False
 
-        self.setWindowTitle("ScoreStem Studio — 音频分轨与智能扒谱工作台")
+        self.setWindowTitle("Music2Idea — 音频分轨、智能扒谱与音乐灵感工作台")
         self.setMinimumSize(880, 620)
         self._logo_path = resolve_app_logo_path(self.base_dir)
         app_icon = build_svg_app_icon(self._logo_path)
@@ -220,10 +220,10 @@ class MainWindow(QMainWindow):
 
         title_col = QVBoxLayout()
         title_col.setSpacing(1)
-        title_lbl = QLabel("ScoreStem Studio")
+        title_lbl = QLabel("Music2Idea")
         title_lbl.setObjectName("AppTitle")
         title_lbl.setFont(resolve_serif_font(16.5, title=True, bold=True))
-        sub_lbl = QLabel("Stems & MIDI · 音频分轨与扒谱工坊")
+        sub_lbl = QLabel("Stems · MIDI · Agent 音乐拆解与灵感工坊")
         sub_lbl.setObjectName("AppSubtitle")
         sub_lbl.setFont(resolve_serif_font(9.2))
         title_col.addWidget(title_lbl)

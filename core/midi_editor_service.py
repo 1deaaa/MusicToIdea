@@ -438,6 +438,19 @@ class MidiEditorSessionState:
         self._revision: int = 1
         self._on_saved_cb: Optional[Callable[[Path], None]] = None
         self._recent_entries: List[Dict[str, Any]] = []
+        # Music2Idea (`m2i`) 实时选区上下文、冻结快照与反向 UI 控制事件队列
+        self.session_dir: Path = (self.models_dir.parent / ".music2idea").resolve()
+        self._ui_context: Dict[str, Any] = {
+            "active_track_index": 0,
+            "selected_note_ids": [],
+            "playhead_sec": 0.0,
+            "loop": {"enabled": False, "start": 0.0, "end": 0.0},
+            "updated_at": 0.0,
+        }
+        self._selection_snapshots: Dict[str, Dict[str, Any]] = {}
+        self._snapshot_seq: int = 0
+        self._ui_events: List[Dict[str, Any]] = []
+        self._ui_event_seq: int = 0
 
     def set_output_dir(self, output_dir: str | Path) -> None:
         with self._lock:
@@ -572,6 +585,137 @@ class MidiEditorSessionState:
     def get_current_audio_path(self) -> Optional[Path]:
         with self._lock:
             return self._audio_path
+
+    def update_ui_context(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """接收钢琴窗防抖上报的实时选区/激活轨/播放头状态，并原子同步 live_context.json。"""
+        with self._lock:
+            sel_raw = payload.get("selected_note_ids")
+            if sel_raw is not None and isinstance(sel_raw, list):
+                self._ui_context["selected_note_ids"] = [str(x) for x in sel_raw]
+            if "active_track_index" in payload:
+                self._ui_context["active_track_index"] = max(0, int(payload.get("active_track_index") or 0))
+            if "playhead_sec" in payload:
+                self._ui_context["playhead_sec"] = max(0.0, float(payload.get("playhead_sec") or 0.0))
+            if isinstance(payload.get("loop"), dict):
+                lp = payload["loop"]
+                self._ui_context["loop"] = {
+                    "enabled": bool(lp.get("enabled", False)),
+                    "start": max(0.0, float(lp.get("start") or 0.0)),
+                    "end": max(0.0, float(lp.get("end") or 0.0)),
+                }
+            # 若前端附带未保存的最新文档副本，同步更新内存文档以便 m2i 实时读取未落盘修改
+            if isinstance(payload.get("document"), dict) and "tracks" in payload["document"]:
+                self._document = payload["document"]
+            self._ui_context["updated_at"] = round(time.time(), 3)
+            snap = self._build_ui_context_view_locked()
+
+        self._persist_live_context(snap)
+        return snap
+
+    def create_selection_snapshot(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """将当前钢琴窗选区冻结为具名快照（s01, s02...），返回可直接粘贴给外部 Agent 的锚点。"""
+        if isinstance(payload, dict):
+            self.update_ui_context(payload)
+        with self._lock:
+            self._snapshot_seq += 1
+            sid = f"s{self._snapshot_seq:02d}"
+            ctx_copy = {
+                "snapshot_id": sid,
+                "active_track_index": int(self._ui_context.get("active_track_index") or 0),
+                "selected_note_ids": list(self._ui_context.get("selected_note_ids") or []),
+                "playhead_sec": float(self._ui_context.get("playhead_sec") or 0.0),
+                "loop": dict(self._ui_context.get("loop") or {}),
+                "created_at": time.strftime("%H:%M:%S"),
+            }
+            self._selection_snapshots[sid] = ctx_copy
+            # 最多保留最近 32 份选区快照
+            if len(self._selection_snapshots) > 32:
+                oldest = next(iter(self._selection_snapshots))
+                self._selection_snapshots.pop(oldest, None)
+
+            tracks = self._document.get("tracks") or []
+            tr_idx = ctx_copy["active_track_index"]
+            tr_name = str(tracks[tr_idx].get("name") or f"Track {tr_idx + 1}") if 0 <= tr_idx < len(tracks) else "Unknown"
+            tg = self._document.get("tempo_grid") or {}
+            bpm = max(20.0, float(tg.get("bpm") or 120.0))
+            bpb = max(1, int(tg.get("beats_per_bar") or 4))
+            sel_set = set(ctx_copy["selected_note_ids"])
+            sel_starts: List[float] = []
+            for tr in tracks:
+                for n in tr.get("notes") or []:
+                    if str(n.get("id")) in sel_set:
+                        sel_starts.append(float(n.get("start") or 0.0))
+            if sel_starts:
+                b_min = int((min(sel_starts) * (bpm / 60.0)) // bpb) + 1
+                b_max = int((max(sel_starts) * (bpm / 60.0)) // bpb) + 1
+                bars_str = f"{b_min}" if b_min == b_max else f"{b_min}-{b_max}"
+            else:
+                b_ph = int((ctx_copy["playhead_sec"] * (bpm / 60.0)) // bpb) + 1
+                bars_str = f"{b_ph}"
+
+            anchor = f'@m2i(sel={sid}, track="{tr_name}", bars={bars_str}, notes={len(sel_set)})'
+            return {
+                "ok": True,
+                "snapshot_id": sid,
+                "anchor": anchor,
+                "note_count": len(sel_set),
+                "track": tr_name,
+                "bars": bars_str,
+            }
+
+    def _build_ui_context_view_locked(self, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+        base = (
+            self._selection_snapshots.get(snapshot_id)
+            if snapshot_id and snapshot_id in self._selection_snapshots
+            else self._ui_context
+        )
+        return {
+            "ok": True,
+            "file_name": str(self._document.get("file_name") or ""),
+            "file_path": str(self._midi_path) if self._midi_path else "",
+            "active_track_index": int(base.get("active_track_index") or 0),
+            "selected_note_ids": list(base.get("selected_note_ids") or []),
+            "playhead_sec": float(base.get("playhead_sec") or 0.0),
+            "loop": dict(base.get("loop") or {"enabled": False, "start": 0.0, "end": 0.0}),
+            "snapshot_id": snapshot_id if (snapshot_id and snapshot_id in self._selection_snapshots) else None,
+            "available_snapshots": list(self._selection_snapshots.keys()),
+            "updated_at": float(self._ui_context.get("updated_at") or 0.0),
+        }
+
+    def get_ui_context(self, *, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+        with self._lock:
+            return self._build_ui_context_view_locked(snapshot_id=snapshot_id)
+
+    def enqueue_ui_command(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """入队一条来自外部 m2i CLI 的反向 UI 控制指令（高亮定位、插入 AI 灵感草稿轨等）。"""
+        with self._lock:
+            self._ui_event_seq += 1
+            ev = {
+                "seq": self._ui_event_seq,
+                "action": str(action),
+                "params": dict(params or {}),
+                "created_at": round(time.time(), 3),
+            }
+            self._ui_events.append(ev)
+            if len(self._ui_events) > 64:
+                self._ui_events = self._ui_events[-64:]
+            return {"ok": True, "event": ev}
+
+    def poll_ui_events(self, *, since_seq: int = 0) -> Dict[str, Any]:
+        """供前端钢琴窗按序号增量拉取外部 Agent 下发的反向控制指令。"""
+        with self._lock:
+            events = [ev for ev in self._ui_events if int(ev["seq"]) > int(since_seq)]
+            return {"ok": True, "latest_seq": self._ui_event_seq, "events": events}
+
+    def _persist_live_context(self, snapshot: Dict[str, Any]) -> None:
+        try:
+            self.session_dir.mkdir(parents=True, exist_ok=True)
+            target = self.session_dir / "live_context.json"
+            tmp = target.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, target)
+        except Exception:
+            pass
 
     def get_bootstrap_payload(self) -> Dict[str, Any]:
         with self._lock:
@@ -755,6 +899,25 @@ class MidiEditorHttpServer:
                     self._send_json(HTTPStatus.OK, {"workspace_midis": state.list_workspace_midis()})
                     return
 
+                if route == "/api/ui-context":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    snap_id = (query.get("snapshot_id") or [None])[0]
+                    self._send_json(HTTPStatus.OK, state.get_ui_context(snapshot_id=snap_id))
+                    return
+
+                if route == "/api/ui-events":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    try:
+                        since = int((query.get("since") or ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    self._send_json(HTTPStatus.OK, state.poll_ui_events(since_seq=since))
+                    return
+
                 if route.startswith("/api/soundfonts/"):
                     if not self._check_token(query):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
@@ -832,6 +995,53 @@ class MidiEditorHttpServer:
                         self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                     return
 
+                if route == "/api/ui-context":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    try:
+                        content_len = int(self.headers.get("Content-Length", "0"))
+                        if content_len <= 0 or content_len > 32 * 1024 * 1024:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid payload size"})
+                            return
+                        body = json.loads(self.rfile.read(content_len).decode("utf-8"))
+                        snap = state.update_ui_context(body if isinstance(body, dict) else {})
+                        self._send_json(HTTPStatus.OK, snap)
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+
+                if route == "/api/ui-snapshot":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    try:
+                        content_len = int(self.headers.get("Content-Length", "0"))
+                        body = json.loads(self.rfile.read(max(0, min(content_len, 32 * 1024 * 1024))).decode("utf-8")) if content_len > 0 else {}
+                        snap = state.create_selection_snapshot(body if isinstance(body, dict) else None)
+                        self._send_json(HTTPStatus.OK, snap)
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+
+                if route == "/api/ui-command":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    try:
+                        content_len = int(self.headers.get("Content-Length", "0"))
+                        body = json.loads(self.rfile.read(max(0, min(content_len, 8 * 1024 * 1024))).decode("utf-8"))
+                        action = str(body.get("action") or "")
+                        params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                        if not action:
+                            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Missing action"})
+                            return
+                        res = state.enqueue_ui_command(action, params)
+                        self._send_json(HTTPStatus.OK, res)
+                    except Exception as exc:
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                    return
+
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Unknown API route"})
 
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
@@ -844,9 +1054,37 @@ class MidiEditorHttpServer:
             daemon=True,
         )
         self._thread.start()
+        self._write_session_discovery_file()
         return self.entry_url
 
+    def _write_session_discovery_file(self) -> None:
+        """将当前活跃本地服务连接信息原子写入 `.music2idea/session.json`，供外部 `m2i` CLI 自动发现。"""
+        try:
+            self.state.session_dir.mkdir(parents=True, exist_ok=True)
+            sess_file = self.state.session_dir / "session.json"
+            payload = {
+                "base_url": self.base_url,
+                "token": self.state.token,
+                "pid": os.getpid(),
+                "repo_root": str(self.state.models_dir.parent),
+                "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            tmp = sess_file.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, sess_file)
+            self._session_file: Optional[Path] = sess_file
+        except Exception:
+            self._session_file = None
+
     def stop(self) -> None:
+        sess_file = getattr(self, "_session_file", None)
+        if sess_file is not None:
+            try:
+                if sess_file.is_file():
+                    sess_file.unlink()
+            except Exception:
+                pass
+            self._session_file = None
         if self._server is not None:
             try:
                 self._server.shutdown()

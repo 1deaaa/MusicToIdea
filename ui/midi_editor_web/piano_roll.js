@@ -1,5 +1,5 @@
 /**
- * ScoreStem Studio · 120Hz/144Hz GPU 加速 Canvas 2D Urtext 钢琴卷帘与力度/CC64 泳道
+ * Music2Idea · 120Hz/144Hz GPU 加速 Canvas 2D Urtext 钢琴卷帘与力度/CC64 泳道
  *
  * 视觉原则：
  * - 象牙谱纸画布 (#F6F1E5)、细五线谱线 (#D7CDBA)、浓炭墨与克制古铜金 (#7B633A)

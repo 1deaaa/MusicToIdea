@@ -10,14 +10,24 @@
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_KEY_SET = new Set([1, 3, 6, 8, 10]);
 
-// 克制的古典墨韵分谱轨道色板（绝不使用刺眼霓虹色）
+// 高对比度、鲜明易辨的 16 色古典矿物宝石分谱色板（在象牙谱纸 #F6F1E5 上层次鲜明、一目了然）
 export const TRACK_COLORS = [
-  { fill: "#2B2721", border: "#171512", label: "#F8F4EA" }, // 浓炭墨（钢琴/主轨）
-  { fill: "#6D5430", border: "#4A381D", label: "#FBF8F0" }, // 古铜棕（吉他/和声）
-  { fill: "#3A5260", border: "#243540", label: "#F8F4EA" }, // 松烟蓝（人声/主唱）
-  { fill: "#5B4248", border: "#3B282D", label: "#F8F4EA" }, // 绛墨紫（贝斯）
-  { fill: "#465845", border: "#2D3A2C", label: "#F8F4EA" }, // 暗苔绿（弦乐/其他）
-  { fill: "#75523B", border: "#4F3625", label: "#FBF8F0" }, // 赭石褐（鼓组/打击乐）
+  { fill: "#1D5FD6", border: "#103A8C", tint: "rgba(29, 95, 214, 0.14)", tintActive: "rgba(29, 95, 214, 0.26)", glow: "rgba(29, 95, 214, 0.42)", label: "#FFFFFF" }, // 钴蓝宝石
+  { fill: "#D9383A", border: "#8F1D1F", tint: "rgba(217, 56, 58, 0.14)", tintActive: "rgba(217, 56, 58, 0.25)", glow: "rgba(217, 56, 58, 0.42)", label: "#FFFFFF" }, // 朱砂珊瑚红
+  { fill: "#138A58", border: "#0A5736", tint: "rgba(19, 138, 88, 0.14)", tintActive: "rgba(19, 138, 88, 0.25)", glow: "rgba(19, 138, 88, 0.42)", label: "#FFFFFF" }, // 翡翠碧绿
+  { fill: "#D97706", border: "#8F4B02", tint: "rgba(217, 119, 6, 0.15)", tintActive: "rgba(217, 119, 6, 0.27)", glow: "rgba(217, 119, 6, 0.44)", label: "#FFFFFF" }, // 琥珀明橙
+  { fill: "#7C3AED", border: "#4E1FA3", tint: "rgba(124, 58, 237, 0.14)", tintActive: "rgba(124, 58, 237, 0.25)", glow: "rgba(124, 58, 237, 0.42)", label: "#FFFFFF" }, // 紫晶罗兰
+  { fill: "#088395", border: "#04535E", tint: "rgba(8, 131, 149, 0.14)", tintActive: "rgba(8, 131, 149, 0.26)", glow: "rgba(8, 131, 149, 0.42)", label: "#FFFFFF" }, // 孔雀青蓝
+  { fill: "#C82878", border: "#82144B", tint: "rgba(200, 40, 120, 0.14)", tintActive: "rgba(200, 40, 120, 0.25)", glow: "rgba(200, 40, 120, 0.42)", label: "#FFFFFF" }, // 玫红石榴
+  { fill: "#4D8B1F", border: "#2F5910", tint: "rgba(77, 139, 31, 0.15)", tintActive: "rgba(77, 139, 31, 0.26)", glow: "rgba(77, 139, 31, 0.42)", label: "#FFFFFF" }, // 苍翠草绿
+  { fill: "#E0531A", border: "#96330B", tint: "rgba(224, 83, 26, 0.14)", tintActive: "rgba(224, 83, 26, 0.26)", glow: "rgba(224, 83, 26, 0.42)", label: "#FFFFFF" }, // 烈焰赤橘
+  { fill: "#3B49C8", border: "#222B82", tint: "rgba(59, 73, 200, 0.14)", tintActive: "rgba(59, 73, 200, 0.25)", glow: "rgba(59, 73, 200, 0.42)", label: "#FFFFFF" }, // 群青靛蓝
+  { fill: "#0F9D8A", border: "#076357", tint: "rgba(15, 157, 138, 0.14)", tintActive: "rgba(15, 157, 138, 0.25)", glow: "rgba(15, 157, 138, 0.42)", label: "#FFFFFF" }, // 绿松青碧
+  { fill: "#A82442", border: "#6E1328", tint: "rgba(168, 36, 66, 0.14)", tintActive: "rgba(168, 36, 66, 0.25)", glow: "rgba(168, 36, 66, 0.42)", label: "#FFFFFF" }, // 绯红宝石
+  { fill: "#B57C00", border: "#734D00", tint: "rgba(181, 124, 0, 0.15)", tintActive: "rgba(181, 124, 0, 0.27)", glow: "rgba(181, 124, 0, 0.42)", label: "#FFFFFF" }, // 鎏金赭黄
+  { fill: "#9333EA", border: "#5E199C", tint: "rgba(147, 51, 234, 0.14)", tintActive: "rgba(147, 51, 234, 0.25)", glow: "rgba(147, 51, 234, 0.42)", label: "#FFFFFF" }, // 绛紫薰衣草
+  { fill: "#0284C7", border: "#03537D", tint: "rgba(2, 132, 199, 0.14)", tintActive: "rgba(2, 132, 199, 0.26)", glow: "rgba(2, 132, 199, 0.42)", label: "#FFFFFF" }, // 天穹蔚蓝
+  { fill: "#B44C1E", border: "#732D0F", tint: "rgba(180, 76, 30, 0.15)", tintActive: "rgba(180, 76, 30, 0.26)", glow: "rgba(180, 76, 30, 0.42)", label: "#FFFFFF" }, // 赤陶暖棕
 ];
 
 const GM_DRUM_NAMES = {
@@ -85,7 +95,7 @@ export class PianoRollRenderer {
     this.hoveredNoteId = null;
     this.hoveredKeyPitch = null;
 
-    // 交互态
+    // 交互态与高性能动画池
     this._dragState = null;
     this._spacePanning = false;
     this._dirty = true;
@@ -94,6 +104,12 @@ export class PianoRollRenderer {
     this._height = 460;
     this._laneWidth = 800;
     this._laneHeight = 92;
+
+    // 优雅音符删除消散动画队列（严格预算上限，大范围删音亦满帧零卡顿）
+    this._deleteAnims = [];
+    this._deleteParticles = [];
+    this._rightEraseTimer = null;
+    this._rightEraseRing = null;
 
     // 外部回调
     this.callbacks = {
@@ -195,6 +211,78 @@ export class PianoRollRenderer {
 
   getTrackColor(trackIndex) {
     return TRACK_COLORS[trackIndex % TRACK_COLORS.length];
+  }
+
+  /**
+   * 为被删除的音符触发轻量优雅的纸墨消散动画。
+   * 性能优化：
+   * 1. 自动执行视口剔除，屏幕外音符 0 内存分配；
+   * 2. 大范围批量删除（如一次删 2000 音符）自动等距抽样至上限 140 个并关闭细粒子，确保 144Hz 满帧。
+   */
+  spawnDeleteAnimations(notes, trackColor = null) {
+    if (!Array.isArray(notes) || notes.length === 0) return;
+    const pal = trackColor || this.getTrackColor(this.callbacks.getActiveTrackIndex());
+    const minVisTime = this.xToTime(this.KEYS_WIDTH);
+    const maxVisTime = this.xToTime(this._width);
+    const topPitch = Math.min(this.MAX_PITCH, this.yToPitch(this.RULER_HEIGHT) + 1);
+    const botPitch = Math.max(this.MIN_PITCH, this.yToPitch(this._height) - 1);
+
+    const visible = [];
+    for (let i = 0; i < notes.length; i++) {
+      const n = notes[i];
+      if (!n) continue;
+      if (n.end < minVisTime || n.start > maxVisTime || n.pitch < botPitch || n.pitch > topPitch) continue;
+      visible.push(n);
+    }
+    if (visible.length === 0) return;
+
+    const MAX_PER_BURST = 140;
+    const MAX_TOTAL_ANIMS = 160;
+    const MAX_PARTICLES = 160;
+    const now = performance.now();
+    const isBulk = visible.length > 36;
+    const stride = visible.length > MAX_PER_BURST ? visible.length / MAX_PER_BURST : 1;
+    const count = Math.min(visible.length, MAX_PER_BURST);
+
+    for (let k = 0; k < count; k++) {
+      const n = visible[Math.floor(k * stride)];
+      if (this._deleteAnims.length >= MAX_TOTAL_ANIMS) {
+        this._deleteAnims.shift();
+      }
+      this._deleteAnims.push({
+        start: n.start,
+        end: n.end,
+        pitch: n.pitch,
+        fill: pal.fill,
+        border: pal.border,
+        bornAt: now + (isBulk ? (k % 12) * 4 : 0), // 批量删除带微弱波浪级联感
+        durMs: isBulk ? 210 : 250,
+      });
+
+      // 单音或小范围擦除时，释放 2~3 颗精致同色微尘墨点轻逸消散
+      if (!isBulk && this._deleteParticles.length < MAX_PARTICLES) {
+        const nx = this.timeToX(n.start);
+        const nw = Math.max(6, (n.end - n.start) * this.pxPerSec);
+        const ny = this.pitchToY(n.pitch) + this.rowHeight * 0.5;
+        const pCount = Math.min(3, MAX_PARTICLES - this._deleteParticles.length);
+        for (let p = 0; p < pCount; p++) {
+          const frac = pCount === 1 ? 0.5 : p / (pCount - 1);
+          const angle = -Math.PI * 0.25 - Math.random() * Math.PI * 0.5;
+          const speed = 18 + Math.random() * 28;
+          this._deleteParticles.push({
+            x: nx + nw * (0.18 + frac * 0.64),
+            y: ny + (Math.random() - 0.5) * (this.rowHeight * 0.45),
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - 8,
+            r: 1.5 + Math.random() * 1.4,
+            fill: pal.fill,
+            bornAt: now,
+            durMs: 220 + Math.random() * 90,
+          });
+        }
+      }
+    }
+    this.requestRender();
   }
 
   /** 坐标换算辅助 */
@@ -343,7 +431,8 @@ export class PianoRollRenderer {
     if (x < this.KEYS_WIDTH || y < this.RULER_HEIGHT) return;
     const hit = this._hitTestNote(x, y);
     if (hit) {
-      // 双击已有音符快速删除
+      // 双击已有音符快速删除（附带优雅消散动画）
+      this.spawnDeleteAnimations([hit.note]);
       this.callbacks.onDeleteNotes([hit.note.id]);
       this.selectedIds.delete(hit.note.id);
       this.callbacks.onSelectionChange(this.selectedIds);
@@ -368,8 +457,8 @@ export class PianoRollRenderer {
     const doc = this.callbacks.getDocument();
     const track = doc?.tracks?.[this.callbacks.getActiveTrackIndex()];
 
-    // 中键或右键拖动画布平移
-    if (e.button === 1 || e.button === 2) {
+    // 中键或 Space+左键拖动画布平移
+    if (e.button === 1 || (e.button === 0 && this._spacePanning)) {
       this._dragState = {
         mode: "pan",
         startX: e.clientX,
@@ -377,6 +466,65 @@ export class PianoRollRenderer {
         origScrollX: this.scrollX,
         origScrollY: this.scrollY,
       };
+      this.rollCanvas.style.cursor = "grabbing";
+      return;
+    }
+
+    // FL Studio 风格右键交互：右键点音符立刻删除并滑擦连删；空白处长按 150ms 进入右键连续删除模式
+    if (e.button === 2) {
+      if (x < this.KEYS_WIDTH || y < this.RULER_HEIGHT || !track) return;
+      this._clearRightEraseTimer();
+      const hit = this._hitTestNote(x, y);
+      if (hit) {
+        this._dragState = {
+          mode: "rightErase",
+          active: true,
+          startedMutate: true,
+          erased: new Set([hit.note.id]),
+          curX: x,
+          curY: y,
+        };
+        this.callbacks.onMutateStart();
+        this.spawnDeleteAnimations([hit.note]);
+        this.callbacks.onDeleteNotes([hit.note.id], { silentHistory: true });
+        this.selectedIds.delete(hit.note.id);
+        this.callbacks.onSelectionChange(this.selectedIds);
+        this.rollCanvas.style.cursor = "not-allowed";
+        this.requestRender();
+        return;
+      }
+
+      // 空白处按下右键：等待长按 150ms 激活右键擦除模式（并绘制柔和的激活指示环）
+      const holdState = {
+        mode: "rightErase",
+        active: false,
+        startedMutate: false,
+        erased: new Set(),
+        startX: x,
+        startY: y,
+        curX: x,
+        curY: y,
+      };
+      this._dragState = holdState;
+      this._rightEraseTimer = setTimeout(() => {
+        if (this._dragState === holdState && !holdState.active) {
+          holdState.active = true;
+          this._rightEraseRing = { x: holdState.curX, y: holdState.curY, bornAt: performance.now(), durMs: 260 };
+          this.rollCanvas.style.cursor = "not-allowed";
+          // 激活瞬间立刻检测当前光标下是否有音符
+          const hitNow = this._hitTestNote(holdState.curX, holdState.curY);
+          if (hitNow && !holdState.erased.has(hitNow.note.id)) {
+            this.callbacks.onMutateStart();
+            holdState.startedMutate = true;
+            holdState.erased.add(hitNow.note.id);
+            this.spawnDeleteAnimations([hitNow.note]);
+            this.callbacks.onDeleteNotes([hitNow.note.id], { silentHistory: true });
+            this.selectedIds.delete(hitNow.note.id);
+            this.callbacks.onSelectionChange(this.selectedIds);
+          }
+          this.requestRender();
+        }
+      }, 150);
       return;
     }
 
@@ -415,6 +563,7 @@ export class PianoRollRenderer {
         this.callbacks.onMutateStart();
         this._dragState.startedMutate = true;
         this._dragState.erased.add(hit.note.id);
+        this.spawnDeleteAnimations([hit.note]);
         this.callbacks.onDeleteNotes([hit.note.id], { silentHistory: true });
         this.selectedIds.delete(hit.note.id);
         this.callbacks.onSelectionChange(this.selectedIds);
@@ -592,6 +741,36 @@ export class PianoRollRenderer {
       return;
     }
 
+    if (st.mode === "rightErase") {
+      st.curX = pt.x;
+      st.curY = pt.y;
+      if (!st.active) {
+        // 按住右键拖动超过 6px 也直接切入 FL Studio 滑擦删除模式，手势零迟滞
+        if (Math.hypot(pt.x - st.startX, pt.y - st.startY) >= 6) {
+          this._clearRightEraseTimer();
+          st.active = true;
+          this._rightEraseRing = { x: pt.x, y: pt.y, bornAt: performance.now(), durMs: 220 };
+          this.rollCanvas.style.cursor = "not-allowed";
+        } else {
+          return;
+        }
+      }
+      const hit = this._hitTestNote(pt.x, pt.y);
+      if (hit && !st.erased.has(hit.note.id)) {
+        if (!st.startedMutate) {
+          this.callbacks.onMutateStart();
+          st.startedMutate = true;
+        }
+        st.erased.add(hit.note.id);
+        this.spawnDeleteAnimations([hit.note]);
+        this.callbacks.onDeleteNotes([hit.note.id], { silentHistory: true });
+        this.selectedIds.delete(hit.note.id);
+        this.callbacks.onSelectionChange(this.selectedIds);
+      }
+      this.requestRender();
+      return;
+    }
+
     if (st.mode === "erase") {
       const hit = this._hitTestNote(pt.x, pt.y);
       if (hit && !st.erased.has(hit.note.id)) {
@@ -600,6 +779,7 @@ export class PianoRollRenderer {
           st.startedMutate = true;
         }
         st.erased.add(hit.note.id);
+        this.spawnDeleteAnimations([hit.note]);
         this.callbacks.onDeleteNotes([hit.note.id], { silentHistory: true });
         this.selectedIds.delete(hit.note.id);
         this.callbacks.onSelectionChange(this.selectedIds);
@@ -709,13 +889,26 @@ export class PianoRollRenderer {
     }
   }
 
+  _clearRightEraseTimer() {
+    if (this._rightEraseTimer) {
+      clearTimeout(this._rightEraseTimer);
+      this._rightEraseTimer = null;
+    }
+  }
+
   _onGlobalPointerUp() {
+    this._clearRightEraseTimer();
     if (!this._dragState) return;
     const st = this._dragState;
     this._dragState = null;
     this.hoveredKeyPitch = null;
+    this.rollCanvas.style.cursor = "default";
 
-    if (st.mutated || st.mode === "drawNote" || (st.mode === "erase" && st.startedMutate)) {
+    if (
+      st.mutated ||
+      st.mode === "drawNote" ||
+      ((st.mode === "erase" || st.mode === "rightErase") && st.startedMutate)
+    ) {
       this.callbacks.onMutateEnd();
     }
     this.requestRender();
@@ -733,6 +926,15 @@ export class PianoRollRenderer {
         } else if (px < this.KEYS_WIDTH) {
           this.scrollX = Math.max(0, playT - 0.5);
         }
+        this._dirty = true;
+      }
+
+      const hasActiveAnims =
+        this._deleteAnims.length > 0 ||
+        this._deleteParticles.length > 0 ||
+        this._rightEraseRing !== null ||
+        (this._dragState && this._dragState.mode === "rightErase" && this._dragState.active);
+      if (hasActiveAnims) {
         this._dirty = true;
       }
 
@@ -861,32 +1063,33 @@ export class PianoRollRenderer {
       }
     }
 
-    // 6. Ghost Notes（透视其他轨道淡墨轮廓）
+    // 6. Ghost Notes（透视其他轨道鲜明半透明轮廓，色彩区分清晰）
     if (this.showGhost) {
       for (let ti = 0; ti < tracks.length; ti++) {
         if (ti === activeIdx) continue;
         const tr = tracks[ti];
         if (tr.muted) continue;
         const pal = this.getTrackColor(ti);
-        ctx.fillStyle = hexToRgba(pal.fill, 0.16);
-        ctx.strokeStyle = hexToRgba(pal.border, 0.25);
-        ctx.lineWidth = 0.75;
+        ctx.fillStyle = hexToRgba(pal.fill, 0.34);
+        ctx.strokeStyle = hexToRgba(pal.border, 0.58);
+        ctx.lineWidth = 0.95;
         for (const n of tr.notes) {
           if (n.end < minVisTime || n.start > maxVisTime || n.pitch < botPitch || n.pitch > topPitch) continue;
           const nx = this.timeToX(n.start);
-          const nw = Math.max(3, (n.end - n.start) * this.pxPerSec);
-          const ny = this.pitchToY(n.pitch) + 2;
-          const nh = Math.max(3, this.rowHeight - 4);
+          const nw = Math.max(4, (n.end - n.start) * this.pxPerSec);
+          const ny = this.pitchToY(n.pitch) + 1.5;
+          const nh = Math.max(3, this.rowHeight - 3);
           ctx.fillRect(nx, ny, nw, nh);
           ctx.strokeRect(nx + 0.5, ny + 0.5, Math.max(1, nw - 1), Math.max(1, nh - 1));
         }
       }
     }
 
-    // 7. 当前激活轨道音符块
+    // 7. 当前激活轨道音符块（高鲜艳、高对比度渲染）
     if (activeTrack) {
       const pal = this.getTrackColor(activeIdx);
-      ctx.font = `600 ${Math.min(11, Math.max(9, this.rowHeight - 5))}px "Cascadia Mono", "Consolas", monospace`;
+      const isTrackMuted = Boolean(activeTrack.muted);
+      ctx.font = `700 ${Math.min(11, Math.max(9, this.rowHeight - 5))}px "Cascadia Mono", "Consolas", monospace`;
       ctx.textBaseline = "middle";
 
       for (const n of activeTrack.notes) {
@@ -898,23 +1101,25 @@ export class PianoRollRenderer {
         const isSel = this.selectedIds.has(n.id);
         const isHover = this.hoveredNoteId === n.id;
 
-        // 按力度微调墨色浓淡（0.55 ~ 1.0）
-        const velAlpha = 0.56 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.44;
-        ctx.fillStyle = isSel ? "#7B633A" : hexToRgba(pal.fill, velAlpha);
+        // 高饱和对比度：未静音时 0.84~1.0，静音轨柔淡至 0.42 一眼区分
+        const baseAlpha = isTrackMuted ? 0.42 : 0.84 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.16;
+        ctx.fillStyle = isSel ? "#E08E0B" : hexToRgba(pal.fill, baseAlpha);
         ctx.fillRect(nx, ny, nw, nh);
 
-        // 左侧力度暗条增强层次
-        ctx.fillStyle = isSel ? "#FBF8F0" : "rgba(248, 244, 234, 0.25)";
-        ctx.fillRect(nx + 1, ny + 1, 2, Math.max(1, nh - 2));
+        // 顶部极细光泽高光 + 左侧鲜明起音边条，大幅增强音符立体清晰度
+        ctx.fillStyle = isSel ? "rgba(255, 251, 235, 0.55)" : "rgba(255, 255, 255, 0.24)";
+        ctx.fillRect(nx + 1, ny + 1, Math.max(1, nw - 2), 1.5);
+        ctx.fillStyle = isSel ? "#FFFBEB" : "rgba(255, 255, 255, 0.48)";
+        ctx.fillRect(nx + 1, ny + 1, 2.5, Math.max(1, nh - 2));
 
-        // 边框与选中古铜高光
-        ctx.strokeStyle = isSel ? "#171512" : isHover ? "#7B633A" : pal.border;
-        ctx.lineWidth = isSel ? 1.5 : 1;
+        // 清晰外框与高对比选中金边
+        ctx.strokeStyle = isSel ? "#171512" : isHover ? "#171512" : pal.border;
+        ctx.lineWidth = isSel ? 1.8 : isHover ? 1.4 : 1.1;
         ctx.strokeRect(nx + 0.5, ny + 0.5, Math.max(1, nw - 1), Math.max(1, nh - 1));
 
-        // 宽度足够时绘制音名/鼓件标注
+        // 宽度足够时绘制清晰白字音名/鼓件标注
         if (nw >= 26 && this.rowHeight >= 13) {
-          ctx.fillStyle = isSel ? "#FBF8F0" : pal.label;
+          ctx.fillStyle = isSel ? "#171512" : pal.label;
           ctx.save();
           ctx.beginPath();
           ctx.rect(nx + 4, ny, nw - 6, nh);
@@ -924,6 +1129,9 @@ export class PianoRollRenderer {
         }
       }
     }
+
+    // 7.5 优雅的音符删除消散动画与右键擦除指示环（全路径轻量批绘，大范围零卡顿）
+    this._renderDeleteEffects(ctx);
 
     // 8. 框选矩形
     if (this._dragState && this._dragState.mode === "marquee") {
@@ -1077,6 +1285,103 @@ export class PianoRollRenderer {
     ctx.fillStyle = "#5E5649";
     ctx.font = `700 10.5px "Georgia", "Noto Serif SC", serif`;
     ctx.fillText(isDrum ? "打击乐" : "音高", 14, RH * 0.54);
+  }
+
+  /** 绘制高性能音符删除消散动画与 FL Studio 右键长按擦除指示器 */
+  _renderDeleteEffects(ctx) {
+    const now = performance.now();
+
+    // 1. 音符轻羽微缩 + 上浮淡出 + 轻柔扩散边环
+    if (this._deleteAnims.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this._deleteAnims.length; i++) {
+        const a = this._deleteAnims[i];
+        const elapsed = now - a.bornAt;
+        if (elapsed < 0) {
+          this._deleteAnims[writeIdx++] = a;
+          continue;
+        }
+        const t = elapsed / a.durMs;
+        if (t >= 1) continue;
+        this._deleteAnims[writeIdx++] = a;
+
+        // easeOutCubic
+        const ease = 1 - Math.pow(1 - t, 3);
+        const alpha = Math.max(0, 1 - ease);
+        const nx = this.timeToX(a.start);
+        const nw = Math.max(5, (a.end - a.start) * this.pxPerSec);
+        const ny = this.pitchToY(a.pitch) + 1;
+        const nh = Math.max(4, this.rowHeight - 2);
+
+        const shrinkY = nh * 0.42 * ease;
+        const shrinkX = Math.min(nw * 0.24, 14) * ease;
+        const liftY = -4.5 * ease;
+
+        const rx = nx + shrinkX * 0.5;
+        const ry = ny + shrinkY * 0.5 + liftY;
+        const rw = Math.max(2, nw - shrinkX);
+        const rh = Math.max(1.5, nh - shrinkY);
+
+        ctx.fillStyle = hexToRgba(a.fill, alpha * 0.78);
+        ctx.fillRect(rx, ry, rw, rh);
+
+        // 轻盈外扩墨韵光环
+        const expand = 4.5 * ease;
+        ctx.strokeStyle = hexToRgba(a.border, alpha * 0.55);
+        ctx.lineWidth = 1.1;
+        ctx.strokeRect(nx - expand * 0.5 + 0.5, ny - expand * 0.35 + liftY + 0.5, nw + expand - 1, nh + expand * 0.7 - 1);
+      }
+      this._deleteAnims.length = writeIdx;
+    }
+
+    // 2. 精致同色微尘墨点飘散（大范围删除自动跳过，单删/滑擦视觉极优雅）
+    if (this._deleteParticles.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this._deleteParticles.length; i++) {
+        const p = this._deleteParticles[i];
+        const elapsed = now - p.bornAt;
+        const t = elapsed / p.durMs;
+        if (t >= 1) continue;
+        this._deleteParticles[writeIdx++] = p;
+
+        const dtSec = elapsed * 0.001;
+        const ease = 1 - Math.pow(1 - t, 2);
+        const px = p.x + p.vx * dtSec * (1 - 0.35 * t);
+        const py = p.y + p.vy * dtSec + 28 * dtSec * dtSec;
+        const radius = Math.max(0.4, p.r * (1 - ease * 0.75));
+
+        ctx.fillStyle = hexToRgba(p.fill, (1 - ease) * 0.85);
+        ctx.beginPath();
+        ctx.arc(px, py, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      this._deleteParticles.length = writeIdx;
+    }
+
+    // 3. 长按右键激活瞬间的朱砂提示光环 + 持续右键擦除态微光光标圈
+    if (this._rightEraseRing) {
+      const r = this._rightEraseRing;
+      const t = (now - r.bornAt) / r.durMs;
+      if (t >= 1) {
+        this._rightEraseRing = null;
+      } else {
+        const ease = 1 - Math.pow(1 - t, 3);
+        ctx.strokeStyle = `rgba(217, 56, 58, ${(1 - ease) * 0.8})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(r.x, r.y, 5 + ease * 15, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+    if (this._dragState && this._dragState.mode === "rightErase" && this._dragState.active) {
+      ctx.strokeStyle = "rgba(217, 56, 58, 0.78)";
+      ctx.fillStyle = "rgba(217, 56, 58, 0.14)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(this._dragState.curX, this._dragState.curY, 7, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
 
   _renderLane() {

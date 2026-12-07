@@ -25,8 +25,11 @@ const INSTRUMENT_CATALOG = [
   { program: 4, isDrum: false, cat: "piano", name: "经典电钢 Rhodes", en: "Electric Piano 1" },
   { program: 5, isDrum: false, cat: "piano", name: "合唱电钢", en: "Electric Piano 2" },
   { program: 6, isDrum: false, cat: "piano", name: "羽管键琴", en: "Harpsichord" },
+  { program: 8, isDrum: false, cat: "piano", name: "钢片琴", en: "Celesta" },
+  { program: 9, isDrum: false, cat: "piano", name: "钟琴", en: "Glockenspiel" },
   { program: 11, isDrum: false, cat: "piano", name: "颤音琴", en: "Vibraphone" },
   { program: 12, isDrum: false, cat: "piano", name: "马林巴", en: "Marimba" },
+  { program: 14, isDrum: false, cat: "piano", name: "管钟", en: "Tubular Bells" },
   { program: 16, isDrum: false, cat: "piano", name: "爵士风琴", en: "Drawbar Organ" },
   { program: 19, isDrum: false, cat: "piano", name: "教堂管风琴", en: "Church Organ" },
   { program: 24, isDrum: false, cat: "guitar", name: "古典尼龙吉他", en: "Nylon Guitar" },
@@ -46,19 +49,29 @@ const INSTRUMENT_CATALOG = [
   { program: 42, isDrum: false, cat: "strings", name: "大提琴", en: "Cello" },
   { program: 43, isDrum: false, cat: "strings", name: "低音提琴", en: "Contrabass" },
   { program: 45, isDrum: false, cat: "strings", name: "弦乐拨奏", en: "Pizzicato Strings" },
-  { program: 46, isDrum: false, cat: "strings", name: "竖琴", en: "Orchestral Harp" },
+  { program: 46, isDrum: false, cat: "strings", name: "交响竖琴", en: "Orchestral Harp" },
+  { program: 47, isDrum: false, cat: "drums", name: "定音鼓", en: "Timpani" },
   { program: 48, isDrum: false, cat: "strings", name: "弦乐合奏", en: "String Ensemble 1" },
   { program: 49, isDrum: false, cat: "strings", name: "慢弦乐合奏", en: "String Ensemble 2" },
+  { program: 50, isDrum: false, cat: "synth", name: "合成弦乐", en: "Synth Strings 1" },
   { program: 52, isDrum: false, cat: "vocal", name: "人声合唱 Aahs", en: "Choir Aahs" },
   { program: 53, isDrum: false, cat: "vocal", name: "人声吟唱 Oohs", en: "Voice Oohs" },
   { program: 54, isDrum: false, cat: "vocal", name: "合成人声", en: "Synth Voice" },
+  { program: 55, isDrum: false, cat: "synth", name: "管弦齐奏重音", en: "Orchestra Hit" },
   { program: 56, isDrum: false, cat: "wind", name: "小号", en: "Trumpet" },
   { program: 57, isDrum: false, cat: "wind", name: "长号", en: "Trombone" },
+  { program: 58, isDrum: false, cat: "wind", name: "大号", en: "Tuba" },
   { program: 60, isDrum: false, cat: "wind", name: "圆号", en: "French Horn" },
+  { program: 61, isDrum: false, cat: "wind", name: "铜管合奏组", en: "Brass Section" },
+  { program: 64, isDrum: false, cat: "wind", name: "高音萨克斯", en: "Soprano Sax" },
   { program: 65, isDrum: false, cat: "wind", name: "中音萨克斯", en: "Alto Sax" },
   { program: 66, isDrum: false, cat: "wind", name: "次中音萨克斯", en: "Tenor Sax" },
+  { program: 67, isDrum: false, cat: "wind", name: "上低音萨克斯", en: "Baritone Sax" },
   { program: 68, isDrum: false, cat: "wind", name: "双簧管", en: "Oboe" },
+  { program: 69, isDrum: false, cat: "wind", name: "英国管", en: "English Horn" },
+  { program: 70, isDrum: false, cat: "wind", name: "巴松管（大管）", en: "Bassoon" },
   { program: 71, isDrum: false, cat: "wind", name: "单簧管", en: "Clarinet" },
+  { program: 72, isDrum: false, cat: "wind", name: "短笛", en: "Piccolo" },
   { program: 73, isDrum: false, cat: "wind", name: "长笛", en: "Flute" },
   { program: 80, isDrum: false, cat: "synth", name: "方波主音", en: "Lead Square" },
   { program: 81, isDrum: false, cat: "synth", name: "锯齿主音", en: "Lead Sawtooth" },
@@ -68,11 +81,32 @@ const INSTRUMENT_CATALOG = [
   { program: 0, isDrum: true, cat: "drums", name: "标准鼓组 (Ch.10)", en: "Standard Drum Kit" },
 ];
 
+// 完整 128 个标准 General MIDI (GM1) 音色中文名称表，彻底消除冰冷的 "GM 音色 #xx" 编号显示
+const GM_PROGRAM_ZH = [
+  "三角钢琴", "明亮钢琴", "电三角钢琴", "酒吧钢琴", "经典电钢 1", "合唱电钢 2", "羽管键琴", "击弦古钢琴",
+  "钢片琴", "钟琴", "八音盒", "颤音琴", "马林巴", "木琴", "管钟", "扬琴",
+  "爵士风琴", "打击风琴", "摇滚风琴", "教堂管风琴", "簧风琴", "手风琴", "口琴", "探戈手风琴",
+  "古典尼龙吉他", "民谣钢弦吉他", "爵士电吉他", "清音电吉他", "闷音电吉他", "过载电吉他", "失真电吉他", "吉他泛音",
+  "原声低音提琴", "指弹电贝斯", "拨片电贝斯", "无品贝斯", "击弦贝斯 1", "击弦贝斯 2", "合成贝斯 1", "合成贝斯 2",
+  "小提琴", "中提琴", "大提琴", "低音提琴", "弦乐震音", "弦乐拨奏", "交响竖琴", "定音鼓",
+  "弦乐合奏 1", "慢弦乐合奏 2", "合成弦乐 1", "合成弦乐 2", "人声合唱 Aahs", "人声吟唱 Oohs", "合成人声", "管弦齐奏重音",
+  "小号", "长号", "大号", "弱音小号", "圆号", "铜管合奏组", "合成铜管 1", "合成铜管 2",
+  "高音萨克斯", "中音萨克斯", "次中音萨克斯", "上低音萨克斯", "双簧管", "英国管", "巴松管（大管）", "单簧管",
+  "短笛", "长笛", "竖笛", "排箫", "吹瓶", "尺八", "口哨", "陶笛",
+  "方波主音", "锯齿主音", "蒸汽风琴主音", "金属主音", "电吉他主音", "人声主音", "五度主音", "贝斯主音",
+  "梦幻铺底 Pad", "温暖铺底 Pad", "复音合成 Pad", "合唱铺底 Pad", "弓弦铺底 Pad", "金属铺底 Pad", "光环铺底 Pad", "扫频铺底 Pad",
+  "雨声特效", "电影氛围音", "水晶特效", "大气氛围", "明亮特效", "精灵特效", "回声特效", "科幻特效",
+  "西塔琴", "班卓琴", "三味线", "古筝 / Koto", "卡林巴琴", "风笛", "民间提琴", "唢呐 / 芦笛",
+  "叮当铃", "阿戈戈铃", "钢鼓", "木鱼", "太鼓", "旋律通鼓", "合成鼓", "反向镲",
+  "吉他擦弦声", "呼吸声", "海浪声", "鸟鸣声", "电话铃声", "直升机声", "掌声", "枪声",
+];
+
 function programShortName(program, isDrum) {
   if (isDrum) return "标准鼓组 (Ch.10)";
   const found = INSTRUMENT_CATALOG.find((item) => !item.isDrum && item.program === program);
   if (found) return found.name;
-  return `GM 音色 #${program}`;
+  const idx = Math.max(0, Math.min(127, Math.round(program || 0)));
+  return GM_PROGRAM_ZH[idx] || `GM 音色 #${idx}`;
 }
 
 class ScoreEditorApp {
@@ -104,6 +138,9 @@ class ScoreEditorApp {
     this._instModalMode = "change"; // "add" | "change"
     this._instModalTargetIdx = 0;
     this._instModalCategory = "all";
+    this._trackGlowEls = [];
+    this._trackGlowLevels = [];
+    this._meterRafId = 0;
     this._bindDomRefs();
     this._initInstrumentModal();
 
@@ -118,6 +155,7 @@ class ScoreEditorApp {
     this._bindControls();
     this._bindKeyboard();
     this._startClockTicker();
+    this._startActivityMeterLoop();
 
     // 暴露给 PySide6 主动调用
     window.__scoreStemEditor = {
@@ -181,6 +219,9 @@ class ScoreEditorApp {
       btnCollapseSidebar: q("btn-collapse-sidebar"),
       btnExpandSidebar: q("btn-expand-sidebar"),
       btnAddTrack: q("btn-add-track"),
+      msSummaryBar: q("ms-summary-bar"),
+      msSummaryText: q("ms-summary-text"),
+      btnResetMs: q("btn-reset-ms"),
       trackList: q("track-list"),
       trackContextMenu: q("track-context-menu"),
       instModal: q("instrument-modal"),
@@ -252,6 +293,9 @@ class ScoreEditorApp {
         } else if (act === "clear-notes") {
           if (this.doc.tracks[idx].notes.length > 0) {
             this._pushUndoSnapshot();
+            if (idx === this.activeTrackIndex) {
+              this.roll.spawnDeleteAnimations(this.doc.tracks[idx].notes, this.roll.getTrackColor(idx));
+            }
             this.doc.tracks[idx].notes = [];
             this.roll.selectedIds.clear();
             this._markDirty(true);
@@ -665,6 +709,19 @@ class ScoreEditorApp {
     // 点击「+ 添加乐器」直接弹出分类乐器选择器
     this.el.btnAddTrack.addEventListener("click", () => this.openInstrumentPicker("add", this.activeTrackIndex));
 
+    // 一键重置全部静音与独奏
+    this.el.btnResetMs.addEventListener("click", () => {
+      if (!this.doc || !Array.isArray(this.doc.tracks)) return;
+      for (const tr of this.doc.tracks) {
+        tr.muted = false;
+        tr.solo = false;
+      }
+      this.audioEngine.syncTrackMuteSolo({ force: true });
+      this._renderTrackList();
+      this.roll.requestRender();
+      this.showToast("已恢复全部乐器轨发声");
+    });
+
     // 底部泳道切换与折叠
     document.querySelectorAll("[data-lane]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1006,15 +1063,53 @@ class ScoreEditorApp {
 
   _renderTrackList() {
     const container = this.el.trackList;
+    const prevScrollTop = container.scrollTop;
     container.innerHTML = "";
+    this._trackGlowEls = [];
     const tracks = this.doc?.tracks || [];
+    const hasSolo = tracks.some((t) => Boolean(t.solo));
+    const mutedCount = tracks.filter((t) => Boolean(t.muted)).length;
+    const soloCount = tracks.filter((t) => Boolean(t.solo)).length;
+
+    // 同步顶部静音/独奏状态汇总条，避免滚动在下方某轨开启独奏时造成困惑
+    if (this.el.msSummaryBar) {
+      if (soloCount > 0 || mutedCount > 0) {
+        const parts = [];
+        if (soloCount > 0) parts.push(`${soloCount} 轨独奏`);
+        if (mutedCount > 0) parts.push(`${mutedCount} 轨静音`);
+        this.el.msSummaryText.textContent = parts.join(" · ");
+        this.el.msSummaryBar.classList.remove("hidden");
+      } else {
+        this.el.msSummaryBar.classList.add("hidden");
+      }
+    }
+
+    if (this._trackGlowLevels.length !== tracks.length) {
+      this._trackGlowLevels = new Array(tracks.length).fill(0);
+    }
 
     tracks.forEach((tr, idx) => {
       const item = document.createElement("div");
-      item.className = `track-item ${idx === this.activeTrackIndex ? "active" : ""}`;
+      const effectiveMuted = Boolean(tr.muted) || (hasSolo && !tr.solo);
+      item.className = [
+        "track-item",
+        idx === this.activeTrackIndex ? "active" : "",
+        effectiveMuted ? "is-muted" : "",
+        tr.solo ? "is-solo" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+
       const pal = TRACK_COLORS[idx % TRACK_COLORS.length];
+      item.style.setProperty("--tr-color", pal.fill);
+      item.style.setProperty("--tr-border", pal.border);
+      item.style.setProperty("--tr-border-soft", hexToRgbaSafe(pal.fill, 0.34));
+      item.style.setProperty("--tr-tint", pal.tint);
+      item.style.setProperty("--tr-tint-active", pal.tintActive);
+      item.style.setProperty("--tr-glow", pal.glow);
 
       item.innerHTML = `
+        <div class="track-play-glow"></div>
         <div class="track-top">
           <span class="track-swatch" style="background:${pal.fill}"></span>
           <span class="track-name" title="${escapeHtml(tr.name)}">${escapeHtml(tr.name)}</span>
@@ -1029,6 +1124,12 @@ class ScoreEditorApp {
           </div>
         </div>
       `;
+
+      const glowEl = item.querySelector(".track-play-glow");
+      if (glowEl && this._trackGlowLevels[idx] > 0.01) {
+        glowEl.style.opacity = this._trackGlowLevels[idx].toFixed(3);
+      }
+      this._trackGlowEls.push(glowEl);
 
       item.addEventListener("contextmenu", (ev) => {
         ev.preventDefault();
@@ -1055,6 +1156,7 @@ class ScoreEditorApp {
           ev.stopPropagation();
           tr.muted = !tr.muted;
           if (tr.muted) tr.solo = false;
+          this.audioEngine.syncTrackMuteSolo();
           this._renderTrackList();
           this.roll.requestRender();
           return;
@@ -1063,6 +1165,7 @@ class ScoreEditorApp {
           ev.stopPropagation();
           tr.solo = !tr.solo;
           if (tr.solo) tr.muted = false;
+          this.audioEngine.syncTrackMuteSolo();
           this._renderTrackList();
           this.roll.requestRender();
           return;
@@ -1076,6 +1179,8 @@ class ScoreEditorApp {
 
       container.appendChild(item);
     });
+
+    container.scrollTop = prevScrollTop;
   }
 
   _syncTrackInspector() {
@@ -1179,6 +1284,10 @@ class ScoreEditorApp {
     const ids = Array.from(this.roll.selectedIds);
     this._pushUndoSnapshot();
     const drop = new Set(ids);
+    const removedNotes = tr.notes.filter((n) => drop.has(n.id));
+    if (removedNotes.length > 0) {
+      this.roll.spawnDeleteAnimations(removedNotes, this.roll.getTrackColor(this.activeTrackIndex));
+    }
     tr.notes = tr.notes.filter((n) => !drop.has(n.id));
     this.roll.selectedIds.clear();
     this.el.statusSel.textContent = "已选 0 音符";
@@ -1378,6 +1487,41 @@ class ScoreEditorApp {
     setInterval(() => this._updateClockUi(), 60);
   }
 
+  /**
+   * FL Studio 风格实时演奏律动闪烁循环：
+   * 仅更新独立 GPU 合成层 (.track-play-glow) 的 opacity，零重排零重绘，停止播放时自动衰减归零休眠。
+   */
+  _startActivityMeterLoop() {
+    let lastTs = performance.now();
+    const step = (now) => {
+      const dt = Math.min(0.05, Math.max(0.004, (now - lastTs) * 0.001));
+      lastTs = now;
+
+      const glowEls = this._trackGlowEls;
+      if (glowEls && glowEls.length > 0) {
+        const playing = this.audioEngine.isPlaying;
+        const energies = playing ? this.audioEngine.getActiveTrackEnergies() : null;
+        const decay = Math.exp(-dt * 11.0); // 丝滑指数余辉（~90ms 衰减常数）
+
+        for (let i = 0; i < glowEls.length; i++) {
+          const el = glowEls[i];
+          if (!el) continue;
+          const target = energies && i < energies.length ? energies[i] * 0.82 : 0;
+          const prev = this._trackGlowLevels[i] || 0;
+          let next = target > prev ? prev + (target - prev) * Math.min(1, dt * 28.0) : prev * decay;
+          if (next < 0.008) next = 0;
+
+          if (Math.abs(next - prev) >= 0.004 || (next === 0 && prev !== 0)) {
+            this._trackGlowLevels[i] = next;
+            el.style.opacity = next === 0 ? "0" : next.toFixed(3);
+          }
+        }
+      }
+      this._meterRafId = requestAnimationFrame(step);
+    };
+    this._meterRafId = requestAnimationFrame(step);
+  }
+
   _updateClockUi() {
     const t = this.audioEngine.getPlayheadTime();
     const bpm = this.doc?.tempo_grid?.bpm || 120;
@@ -1406,6 +1550,15 @@ class ScoreEditorApp {
       setTimeout(() => el.classList.add("hidden"), 200);
     }, 2400);
   }
+}
+
+function hexToRgbaSafe(hex, alpha) {
+  const h = String(hex || "#1D5FD6").replace("#", "");
+  if (h.length !== 6) return `rgba(29, 95, 214, ${alpha})`;
+  const r = parseInt(h.slice(0, 2), 16);
+  const g = parseInt(h.slice(2, 4), 16);
+  const b = parseInt(h.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
 function escapeHtml(str) {

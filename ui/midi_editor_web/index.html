@@ -165,12 +165,18 @@
           </div>
         </div>
 
-        <!-- 全局横向时间轴滑块（与左侧 66px 琴键栏精准对齐，一眼定位全曲任意小节） -->
-        <div id="roll-hscroll-bar" class="roll-hscroll-bar" title="拖动滑块或点击轨道即可在全曲时间轴快速定位">
-          <div class="roll-hscroll-gutter">全曲</div>
+        <!-- FL Studio 风格全局音符概览缩略图 + 横向视口导航滑块（左侧 72px 与琴键栏精准对齐） -->
+        <div id="roll-hscroll-bar" class="roll-hscroll-bar" title="点击或拖动可快速定位全曲；拖滑块左右边缘可缩放时间轴；双击可定位播放头">
+          <div class="roll-hscroll-gutter">
+            <button id="btn-follow-playhead" class="btn-follow-mini active" type="button" aria-pressed="true" title="播放时自动跟随播放头；手动滚动后自动暂停跟随，点此一键回播放头并恢复跟随">跟随</button>
+          </div>
           <div id="roll-hscroll-track" class="roll-hscroll-track">
+            <canvas id="roll-hscroll-minimap" class="roll-hscroll-minimap"></canvas>
             <div id="roll-hscroll-playhead" class="roll-hscroll-playhead"></div>
-            <div id="roll-hscroll-thumb" class="roll-hscroll-thumb"></div>
+            <div id="roll-hscroll-thumb" class="roll-hscroll-thumb">
+              <span class="hscroll-grip grip-left" data-grip="left" title="拖拽左边缘缩放视野"></span>
+              <span class="hscroll-grip grip-right" data-grip="right" title="拖拽右边缘缩放视野"></span>
+            </div>
           </div>
           <span id="roll-hscroll-label" class="roll-hscroll-label">00:00 / 00:00</span>
         </div>

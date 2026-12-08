@@ -666,10 +666,10 @@ html, body {
   padding: 0 3px;
 }
 
-/* 钢琴窗底部全局横向滑块栏 */
+/* 钢琴窗底部 FL Studio 风格全局音符概览缩略图 + 横向滑块栏 */
 .roll-hscroll-bar {
-  height: 22px;
-  flex: 0 0 22px;
+  height: 36px;
+  flex: 0 0 36px;
   display: flex;
   align-items: center;
   background: #F1E9D9;
@@ -679,41 +679,89 @@ html, body {
 }
 
 .roll-hscroll-gutter {
-  width: 66px;
-  flex: 0 0 66px;
+  width: 72px;
+  flex: 0 0 72px;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  color: var(--ink-sub);
+  padding: 0 5px;
   background: #E9DEC9;
   border-right: 1px solid var(--barline);
+}
+
+.btn-follow-mini {
+  width: 100%;
+  height: 22px;
+  border-radius: 4px;
+  border: 1px solid rgba(120, 102, 76, 0.45);
+  background: rgba(251, 248, 240, 0.72);
+  color: var(--ink-sub);
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  cursor: pointer;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.btn-follow-mini:hover {
+  background: #FAF6EC;
+  border-color: #8A6526;
+  color: #4A3512;
+}
+
+.btn-follow-mini.active {
+  background: #3B3328;
+  border-color: #2B241B;
+  color: #F7F1E3;
+}
+
+.btn-follow-mini.paused-playing {
+  background: rgba(181, 124, 0, 0.16);
+  border-color: #9A6B16;
+  color: #6B4707;
 }
 
 .roll-hscroll-track {
   position: relative;
   flex: 1 1 auto;
-  height: 14px;
+  height: 28px;
   margin: 0 8px;
-  border-radius: 7px;
-  background: rgba(120, 102, 76, 0.16);
-  border: 1px solid rgba(120, 102, 76, 0.28);
+  border-radius: 5px;
+  background: #FAF6EC;
+  border: 1px solid rgba(120, 102, 76, 0.36);
+  box-shadow: inset 0 1px 2px rgba(45, 38, 28, 0.08);
   cursor: pointer;
   overflow: hidden;
+}
+
+.roll-hscroll-minimap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  z-index: 0;
 }
 
 .roll-hscroll-playhead {
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 2px;
-  background: #B9382C;
-  pointer-events: none;
-  z-index: 2;
   left: 0;
+  width: 1.5px;
+  background: #B9382C;
+  box-shadow: 0 0 2px rgba(185, 56, 44, 0.45);
+  pointer-events: none;
+  will-change: transform;
+  z-index: 3;
 }
 
 .roll-hscroll-thumb {
@@ -721,20 +769,73 @@ html, body {
   top: 1px;
   bottom: 1px;
   left: 0;
-  width: 40px;
-  border-radius: 6px;
-  background: linear-gradient(180deg, #544B3E 0%, #2D2821 100%);
-  border: 1px solid rgba(251, 248, 240, 0.35);
-  box-shadow: 0 1px 3px rgba(23, 21, 18, 0.28);
+  width: 44px;
+  border-radius: 4px;
+  background: rgba(154, 114, 46, 0.14);
+  border: 1.5px solid rgba(122, 87, 29, 0.85);
+  box-shadow: inset 0 0 0 1px rgba(255, 252, 245, 0.45), 0 1px 2px rgba(23, 21, 18, 0.14);
   cursor: grab;
-  z-index: 1;
-  transition: background-color 120ms ease;
+  will-change: transform, width;
+  z-index: 2;
 }
 
-.roll-hscroll-thumb:hover,
+.roll-hscroll-thumb:hover {
+  background: rgba(154, 114, 46, 0.21);
+  border-color: #6D4B12;
+}
+
 .roll-hscroll-thumb.dragging {
-  background: linear-gradient(180deg, #8B6933 0%, #5D4214 100%);
+  background: rgba(154, 114, 46, 0.26);
+  border-color: #5D3E0D;
   cursor: grabbing;
+}
+
+.roll-hscroll-thumb.zooming {
+  background: rgba(154, 114, 46, 0.24);
+  border-color: #5D3E0D;
+  cursor: ew-resize;
+}
+
+.hscroll-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: ew-resize;
+  z-index: 4;
+}
+
+.hscroll-grip.grip-left {
+  left: -2px;
+}
+
+.hscroll-grip.grip-right {
+  right: -2px;
+}
+
+.hscroll-grip::after {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 1px;
+  background: rgba(110, 77, 22, 0.48);
+  opacity: 0;
+  transition: opacity 100ms ease;
+}
+
+.hscroll-grip.grip-left::after {
+  left: 3px;
+}
+
+.hscroll-grip.grip-right::after {
+  right: 3px;
+}
+
+.roll-hscroll-thumb:hover .hscroll-grip::after,
+.roll-hscroll-thumb.zooming .hscroll-grip::after {
+  opacity: 1;
 }
 
 .roll-hscroll-label {

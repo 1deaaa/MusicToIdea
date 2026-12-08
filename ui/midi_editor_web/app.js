@@ -246,9 +246,11 @@ class ScoreEditorApp {
       emptyOverlay: q("empty-overlay"),
       hscrollBar: q("roll-hscroll-bar"),
       hscrollTrack: q("roll-hscroll-track"),
+      hscrollMinimap: q("roll-hscroll-minimap"),
       hscrollThumb: q("roll-hscroll-thumb"),
       hscrollPlayhead: q("roll-hscroll-playhead"),
       hscrollLabel: q("roll-hscroll-label"),
+      btnFollowPlayhead: q("btn-follow-playhead"),
       lanePanel: q("lane-panel"),
       laneWrap: q("lane-canvas-wrap"),
       laneCanvas: q("lane-canvas"),
@@ -499,6 +501,9 @@ class ScoreEditorApp {
       onViewChange: (metrics) => {
         this._syncHorizontalScrollbar(metrics);
       },
+      onFollowChange: (following) => {
+        this._syncFollowButton(following);
+      },
       onCreateNote: (noteSpec, opts = {}) => {
         const tr = this._activeTrack();
         if (!tr) return null;
@@ -613,9 +618,21 @@ class ScoreEditorApp {
 
     this.el.btnRewind.addEventListener("click", () => {
       this.audioEngine.seek(this.loopEnabled ? this.loopStart : 0);
-      this.roll.scrollX = Math.max(0, this.audioEngine.getPlayheadTime() - 0.3);
+      this.roll.setFollowPlayhead(true, { snapToPlayhead: true });
       this._updateClockUi();
       this.roll.requestRender();
+    });
+
+    this.el.btnFollowPlayhead?.addEventListener("click", () => {
+      if (!this.roll) return;
+      if (this.roll.followPlayhead) {
+        // 已开启跟随时点击：若当前正在播放则关闭自动跟随，方便自由浏览
+        this.roll.setFollowPlayhead(false);
+      } else {
+        // 已暂停跟随时点击：立刻将视野拉回播放头并恢复自动跟随
+        this.roll.setFollowPlayhead(true, { snapToPlayhead: true });
+      }
+      this._syncHorizontalScrollbar();
     });
 
     this.el.btnPlay.addEventListener("click", () => this.togglePlay());
@@ -1002,7 +1019,9 @@ class ScoreEditorApp {
       this.setStatus(`已智能静音 ${auxMutedCount} 条残余/泛音辅助轨以贴近原曲听感（左侧点击 M 可随时开启）`);
     }
     this.roll.scrollX = 0;
-    this.roll.centerOnTrack(this._activeTrack());
+    this.roll.setFollowPlayhead(true);
+    this._minimapVersion = (this._minimapVersion || 0) + 1;
+    this.roll.centerOnTrack(this._activeTrack(), { resetScrollX: true });
     this.roll.requestRender();
   }
 
@@ -1273,8 +1292,10 @@ class ScoreEditorApp {
         this.roll.selectedIds.clear();
         this._scheduleUiContextSync(false);
         this.el.statusSel.textContent = "已选 0 音符";
+        this._minimapVersion = (this._minimapVersion || 0) + 1;
         this._renderTrackList();
-        this.roll.centerOnTrack(tr);
+        this.roll.centerOnTrack(tr, { resetScrollX: false });
+        this._syncHorizontalScrollbar();
       });
 
       container.appendChild(item);
@@ -1287,97 +1308,352 @@ class ScoreEditorApp {
     // 乐器属性已直接融合到每张轨道卡片与右键选择器中
   }
 
+  _syncFollowButton(following = this.roll?.followPlayhead) {
+    const btn = this.el.btnFollowPlayhead;
+    if (!btn) return;
+    const isFollow = Boolean(following);
+    const isPlaying = Boolean(this.audioEngine?.isPlaying);
+    btn.classList.toggle("active", isFollow);
+    btn.classList.toggle("paused-playing", !isFollow && isPlaying);
+    btn.setAttribute("aria-pressed", isFollow ? "true" : "false");
+    btn.textContent = !isFollow && isPlaying ? "回播放头" : "跟随";
+    btn.title = isFollow
+      ? "播放自动跟随已开启（拖动/滚轮浏览其他段落时会自动暂停跟随，绝不抢手）"
+      : "播放自动跟随已暂停，点击立刻回到播放头并恢复自动跟随";
+  }
+
   _bindHorizontalScrollbar() {
     const track = this.el.hscrollTrack;
     const thumb = this.el.hscrollThumb;
     if (!track || !thumb) return;
 
+    this._minimapVersion = 1;
+    this._minimapCacheKey = "";
     let dragState = null;
 
-    const scrollToClientX = (clientX, { grabOffsetPx = null } = {}) => {
+    const getThumbGeom = (m, rectW) => {
+      const visRatio = Math.max(0.025, Math.min(1, m.visibleSec / Math.max(1, m.totalSec)));
+      const thumbW = Math.max(26, Math.min(rectW, Math.round(rectW * visRatio)));
+      const travel = Math.max(0, rectW - thumbW);
+      const posRatio = m.maxScrollX > 1e-4 ? Math.max(0, Math.min(1, m.scrollX / m.maxScrollX)) : 0;
+      const leftPx = travel * posRatio;
+      return { thumbW, travel, leftPx };
+    };
+
+    const panToClientX = (clientX, grabOffsetPx) => {
       const rect = track.getBoundingClientRect();
       if (rect.width <= 4) return;
       const m = this.roll.getHorizontalViewMetrics();
-      const thumbW = thumb.getBoundingClientRect().width || 32;
-      const travel = Math.max(1, rect.width - thumbW);
-      let leftPx;
-      if (grabOffsetPx !== null) {
-        leftPx = clientX - rect.left - grabOffsetPx;
-      } else {
-        leftPx = clientX - rect.left - thumbW * 0.5;
-      }
-      const ratio = Math.max(0, Math.min(1, leftPx / travel));
+      const { thumbW, travel } = getThumbGeom(m, rect.width);
+      const leftPx = clientX - rect.left - grabOffsetPx;
+      const ratio = travel > 0 ? Math.max(0, Math.min(1, leftPx / travel)) : 0;
+      this.roll.pauseFollowIfPlaying();
       this.roll.scrollX = ratio * m.maxScrollX;
+      // 同步刷新滑块位置，确保拖拽手感与鼠标 1:1 零延迟跟手
+      this._syncHorizontalScrollbar(this.roll.getHorizontalViewMetrics());
       this.roll.requestRender();
+    };
+
+    const zoomEdgeToClientX = (clientX, st) => {
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 4) return;
+      const viewW = Math.max(80, this.roll._width - this.roll.KEYS_WIDTH);
+      const minVisSec = viewW / 720;
+      const maxVisSec = Math.min(st.totalSec, viewW / 24);
+      const curTime = Math.max(0, Math.min(st.totalSec, ((clientX - rect.left) / rect.width) * st.totalSec));
+
+      let newStart = st.origStart;
+      let newEnd = st.origEnd;
+      if (st.mode === "zoom-left") {
+        newStart = Math.max(0, Math.min(st.origEnd - minVisSec, curTime));
+        if (st.origEnd - newStart > maxVisSec) newStart = st.origEnd - maxVisSec;
+      } else {
+        newEnd = Math.min(st.totalSec, Math.max(st.origStart + minVisSec, curTime));
+        if (newEnd - st.origStart > maxVisSec) newEnd = st.origStart + maxVisSec;
+      }
+      const newVis = Math.max(minVisSec, newEnd - newStart);
+      this.roll.pauseFollowIfPlaying();
+      this.roll.pxPerSec = Math.max(24, Math.min(720, viewW / newVis));
+      this.roll.scrollX = Math.max(0, newStart);
+      this.el.statusZoom.textContent = `缩放 ${Math.round((this.roll.pxPerSec / 135) * 100)}%`;
+      this._syncHorizontalScrollbar(this.roll.getHorizontalViewMetrics());
+      this.roll.requestRender();
+    };
+
+    const startCapture = (el, pointerId) => {
+      try {
+        el.setPointerCapture(pointerId);
+      } catch (_err) {
+        // 忽略
+      }
+    };
+
+    const endDrag = (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      const capEl = dragState.captureEl;
+      dragState = null;
+      thumb.classList.remove("dragging", "zooming");
+      try {
+        capEl?.releasePointerCapture(e.pointerId);
+      } catch (_err) {
+        // 忽略
+      }
     };
 
     thumb.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
-      const thumbRect = thumb.getBoundingClientRect();
+      const grip = e.target?.dataset?.grip;
+      const m = this.roll.getHorizontalViewMetrics();
+      if (grip === "left" || grip === "right") {
+        dragState = {
+          mode: grip === "left" ? "zoom-left" : "zoom-right",
+          pointerId: e.pointerId,
+          captureEl: thumb,
+          totalSec: m.totalSec,
+          origStart: m.scrollX,
+          origEnd: Math.min(m.totalSec, m.scrollX + m.visibleSec),
+        };
+        thumb.classList.add("zooming");
+        this.roll.pauseFollowIfPlaying();
+        startCapture(thumb, e.pointerId);
+        return;
+      }
+
+      const rect = track.getBoundingClientRect();
+      const { leftPx } = getThumbGeom(m, rect.width);
       dragState = {
+        mode: "pan",
         pointerId: e.pointerId,
-        grabOffsetPx: e.clientX - thumbRect.left,
+        captureEl: thumb,
+        grabOffsetPx: e.clientX - (rect.left + leftPx),
       };
       thumb.classList.add("dragging");
-      try {
-        thumb.setPointerCapture(e.pointerId);
-      } catch (_err) {
-        // 忽略
-      }
+      this.roll.pauseFollowIfPlaying();
+      startCapture(thumb, e.pointerId);
     });
 
     const onMove = (e) => {
       if (!dragState || e.pointerId !== dragState.pointerId) return;
-      scrollToClientX(e.clientX, { grabOffsetPx: dragState.grabOffsetPx });
-    };
-
-    const onUp = (e) => {
-      if (!dragState || e.pointerId !== dragState.pointerId) return;
-      dragState = null;
-      thumb.classList.remove("dragging");
-      try {
-        thumb.releasePointerCapture(e.pointerId);
-      } catch (_err) {
-        // 忽略
+      if (dragState.mode === "pan") {
+        panToClientX(e.clientX, dragState.grabOffsetPx);
+      } else {
+        zoomEdgeToClientX(e.clientX, dragState);
       }
     };
 
     thumb.addEventListener("pointermove", onMove);
-    thumb.addEventListener("pointerup", onUp);
-    thumb.addEventListener("pointercancel", onUp);
+    thumb.addEventListener("pointerup", endDrag);
+    thumb.addEventListener("pointercancel", endDrag);
 
     track.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || e.target === thumb) return;
+      if (e.button !== 0) return;
+      if (thumb.contains(e.target)) return;
       e.preventDefault();
-      scrollToClientX(e.clientX);
-      const thumbRect = thumb.getBoundingClientRect();
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 4) return;
+      const m = this.roll.getHorizontalViewMetrics();
+      const { thumbW } = getThumbGeom(m, rect.width);
+      const grabCenter = thumbW * 0.5;
+      panToClientX(e.clientX, grabCenter);
       dragState = {
+        mode: "pan",
         pointerId: e.pointerId,
-        grabOffsetPx: e.clientX - thumbRect.left,
+        captureEl: track,
+        grabOffsetPx: grabCenter,
       };
       thumb.classList.add("dragging");
-      try {
-        thumb.setPointerCapture(e.pointerId);
-      } catch (_err) {
-        // 忽略
-      }
+      startCapture(track, e.pointerId);
     });
 
-    // 在滑块栏上滚轮也能顺滑横向移动全局时间轴
+    track.addEventListener("pointermove", onMove);
+    track.addEventListener("pointerup", endDrag);
+    track.addEventListener("pointercancel", endDrag);
+
+    // 双击缩略图任意位置：立刻将播放头与视野同步跳至该时间点，快速试听目标乐段
+    track.addEventListener("dblclick", (e) => {
+      if (e.target?.dataset?.grip) return;
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 4) return;
+      const m = this.roll.getHorizontalViewMetrics();
+      const targetSec = Math.max(0, Math.min(m.totalSec, ((e.clientX - rect.left) / rect.width) * m.totalSec));
+      this.audioEngine.seek(targetSec);
+      this.roll.scrollX = Math.max(0, Math.min(m.maxScrollX, targetSec - m.visibleSec * 0.25));
+      this._updateClockUi();
+      this._syncHorizontalScrollbar(this.roll.getHorizontalViewMetrics());
+      this.roll.requestRender();
+    });
+
+    // 在滑块栏上滚轮：Ctrl+滚轮以鼠标所在时间点为中心缩放；普通滚轮顺滑横向浏览并暂停自动跟随
     this.el.hscrollBar?.addEventListener(
       "wheel",
       (e) => {
         e.preventDefault();
         const m = this.roll.getHorizontalViewMetrics();
-        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-        const stepSec = Math.max(0.4, m.visibleSec * 0.18) * Math.sign(delta);
-        this.roll.scrollX = Math.max(0, Math.min(m.maxScrollX, this.roll.scrollX + stepSec));
+        this.roll.pauseFollowIfPlaying();
+        if (e.ctrlKey) {
+          const rect = track.getBoundingClientRect();
+          const anchorRatio = rect.width > 4 ? Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) : 0.5;
+          const anchorTime = anchorRatio * m.totalSec;
+          const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+          this.roll.pxPerSec = Math.max(24, Math.min(720, this.roll.pxPerSec * factor));
+          const m2 = this.roll.getHorizontalViewMetrics();
+          this.roll.scrollX = Math.max(0, Math.min(m2.maxScrollX, anchorTime - m2.visibleSec * 0.5));
+          this.el.statusZoom.textContent = `缩放 ${Math.round((this.roll.pxPerSec / 135) * 100)}%`;
+        } else {
+          const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          const stepSec = Math.max(0.4, m.visibleSec * 0.22) * Math.sign(delta);
+          this.roll.scrollX = Math.max(0, Math.min(m.maxScrollX, this.roll.scrollX + stepSec));
+        }
+        this._syncHorizontalScrollbar(this.roll.getHorizontalViewMetrics());
         this.roll.requestRender();
       },
       { passive: false }
     );
+
+    if (typeof ResizeObserver === "function") {
+      const ro = new ResizeObserver(() => {
+        this._minimapCacheKey = "";
+        this._syncHorizontalScrollbar();
+      });
+      ro.observe(track);
+    }
+
+    this._syncFollowButton(this.roll?.followPlayhead ?? true);
+  }
+
+  _renderHorizontalMinimap(metrics) {
+    const canvas = this.el.hscrollMinimap;
+    const trackEl = this.el.hscrollTrack;
+    if (!canvas || !trackEl || !this.roll) return;
+
+    const cssW = trackEl.clientWidth;
+    const cssH = trackEl.clientHeight;
+    if (cssW <= 8 || cssH <= 6) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const tracks = this.doc?.tracks || [];
+    const activeIdx = this.activeTrackIndex;
+    const activeTr = tracks[activeIdx] || null;
+    const totalSec = Math.max(1, metrics.totalSec);
+    const activeLen = activeTr?.notes?.length || 0;
+    const muteSig = tracks.map((t) => (t.muted ? "1" : "0")).join("");
+    const cacheKey = [
+      this._minimapVersion || 0,
+      cssW,
+      cssH,
+      dpr,
+      activeIdx,
+      activeLen,
+      tracks.length,
+      muteSig,
+      this.roll.showGhost ? 1 : 0,
+      this.loopEnabled ? 1 : 0,
+      Math.round(this.loopStart * 10),
+      Math.round(this.loopEnd * 10),
+      Math.round(totalSec * 10),
+      Math.round((this.doc?.tempo_grid?.bpm || 120) * 10),
+    ].join("|");
+
+    if (cacheKey === this._minimapCacheKey) return;
+    this._minimapCacheKey = cacheKey;
+
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    // 1. 象牙谱纸底板
+    ctx.fillStyle = "#FAF6EC";
+    ctx.fillRect(0, 0, cssW, cssH);
+
+    // 2. 轻量自适应小节网格参考线（保证线距 28–60px 疏密舒适）
+    const bpm = Math.max(20, this.doc?.tempo_grid?.bpm || 120);
+    const bpb = Math.max(1, this.doc?.tempo_grid?.beats_per_bar || 4);
+    const barSec = (60 / bpm) * bpb;
+    const pxPerSecMini = cssW / totalSec;
+    const barPx = barSec * pxPerSecMini;
+    let barStep = 1;
+    while (barPx * barStep < 32 && barStep < 64) {
+      barStep *= 2;
+    }
+    ctx.fillStyle = "rgba(154, 138, 112, 0.22)";
+    for (let t = barSec * barStep; t < totalSec; t += barSec * barStep) {
+      const gx = Math.round(t * pxPerSecMini);
+      ctx.fillRect(gx, 0, 1, cssH);
+    }
+
+    // 3. 循环区间暖金高亮带
+    if (this.loopEnabled && this.loopEnd > this.loopStart + 0.05) {
+      const lx0 = Math.max(0, Math.min(cssW, this.loopStart * pxPerSecMini));
+      const lx1 = Math.max(lx0, Math.min(cssW, this.loopEnd * pxPerSecMini));
+      ctx.fillStyle = "rgba(181, 124, 0, 0.16)";
+      ctx.fillRect(lx0, 0, Math.max(2, lx1 - lx0), cssH);
+    }
+
+    const padY = 3;
+    const innerH = Math.max(4, cssH - padY * 2);
+
+    // 4. 其他未静音轨道的淡淡透视层（一眼看清全曲其他乐器伴奏区与空档）
+    if (this.roll.showGhost && tracks.length > 1) {
+      ctx.fillStyle = "rgba(92, 80, 64, 0.17)";
+      const gMinP = 24;
+      const gSpan = 84;
+      for (let ti = 0; ti < tracks.length; ti++) {
+        if (ti === activeIdx) continue;
+        const tr = tracks[ti];
+        if (!tr || tr.muted || !tr.notes || tr.notes.length === 0) continue;
+        const notes = tr.notes;
+        // 超过 2500 音符时温和抽样，保证缩略图重绘 < 1ms
+        const step = notes.length > 2500 ? Math.ceil(notes.length / 2500) : 1;
+        for (let i = 0; i < notes.length; i += step) {
+          const n = notes[i];
+          const x0 = n.start * pxPerSecMini;
+          if (x0 > cssW) break;
+          const w = Math.max(1.5, (n.end - n.start) * pxPerSecMini);
+          const normY = 1 - Math.max(0, Math.min(1, (n.pitch - gMinP) / gSpan));
+          const y = padY + normY * (innerH - 1.5);
+          ctx.fillRect(x0, y, w, 1.4);
+        }
+      }
+    }
+
+    // 5. 当前选中乐器轨的醒目音符概览（按自身实际音域自适应撑满高度，轮廓如 FL Studio 般一目了然）
+    if (activeTr && activeTr.notes && activeTr.notes.length > 0) {
+      const notes = activeTr.notes;
+      let minP = 127;
+      let maxP = 0;
+      for (let i = 0; i < notes.length; i++) {
+        const p = notes[i].pitch;
+        if (p < minP) minP = p;
+        if (p > maxP) maxP = p;
+      }
+      const centerP = 0.5 * (minP + maxP);
+      const spanP = Math.max(22, maxP - minP + 6);
+      const loP = centerP - spanP * 0.5;
+      const pal = this.roll.getTrackColor(activeIdx);
+
+      ctx.fillStyle = pal.fill || "#1D5FD6";
+      ctx.globalAlpha = activeTr.muted ? 0.36 : 0.92;
+      const noteH = activeTr.is_drum ? 2.2 : 2.0;
+      for (let i = 0; i < notes.length; i++) {
+        const n = notes[i];
+        const x0 = n.start * pxPerSecMini;
+        if (x0 > cssW) break;
+        const w = Math.max(2.0, (n.end - n.start) * pxPerSecMini);
+        const normY = 1 - Math.max(0, Math.min(1, (n.pitch - loP) / spanP));
+        const y = padY + normY * Math.max(1, innerH - noteH);
+        ctx.fillRect(x0, y, w, noteH);
+      }
+      ctx.globalAlpha = 1;
+    }
   }
 
   _syncHorizontalScrollbar(metrics = null) {
@@ -1391,8 +1667,11 @@ class ScoreEditorApp {
     const trackW = track.clientWidth;
     if (trackW <= 4) return;
 
-    const visRatio = Math.max(0.03, Math.min(1, m.visibleSec / Math.max(1, m.totalSec)));
-    const thumbW = Math.max(28, Math.min(trackW, Math.round(trackW * visRatio)));
+    // 仅在文档/切轨/缩放尺寸变化时重绘缩略图，144Hz 播放期间 0 开销
+    this._renderHorizontalMinimap(m);
+
+    const visRatio = Math.max(0.025, Math.min(1, m.visibleSec / Math.max(1, m.totalSec)));
+    const thumbW = Math.max(26, Math.min(trackW, Math.round(trackW * visRatio)));
     const travel = Math.max(0, trackW - thumbW);
     const posRatio = m.maxScrollX > 1e-4 ? Math.max(0, Math.min(1, m.scrollX / m.maxScrollX)) : 0;
     const leftPx = Math.round(travel * posRatio);
@@ -1403,7 +1682,8 @@ class ScoreEditorApp {
     const playT = this.audioEngine ? this.audioEngine.getPlayheadTime() : 0;
     if (playEl) {
       const pRatio = Math.max(0, Math.min(1, playT / Math.max(1, m.totalSec)));
-      playEl.style.left = `${Math.round(trackW * pRatio)}px`;
+      const pX = Math.round(trackW * pRatio);
+      playEl.style.transform = `translate3d(${pX}px, 0, 0)`;
     }
 
     if (lblEl) {
@@ -1505,6 +1785,7 @@ class ScoreEditorApp {
   _syncPlayButton(playing) {
     this.el.btnPlay.classList.toggle("playing", playing);
     this.el.btnPlay.textContent = playing ? "⏸ 暂停" : "▶ 试听";
+    this._syncFollowButton(this.roll?.followPlayhead ?? true);
   }
 
   deleteSelection() {
@@ -1659,6 +1940,7 @@ class ScoreEditorApp {
 
   _markDirty(dirty) {
     this.isDirty = Boolean(dirty);
+    this._minimapVersion = (this._minimapVersion || 0) + 1;
     this.el.dirtyDot.classList.toggle("hidden", !this.isDirty);
     if (this.bridge && typeof this.bridge.setDirtyState === "function") {
       this.bridge.setDirtyState(this.isDirty);

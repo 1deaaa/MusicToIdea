@@ -82,6 +82,7 @@ export class PianoRollRenderer {
     this.rowHeight = 16;
     this.scrollX = 0; // 秒
     this.scrollY = (108 - 76) * 16; // 默认居中在 C4–C5 常用音域
+    this.followPlayhead = true; // 播放时是否自动翻页跟随播放头（手动横向滚动时自动暂停，绝不抢手）
 
     // 编辑状态
     this.tool = "select"; // "select" | "draw" | "erase"
@@ -127,6 +128,7 @@ export class PianoRollRenderer {
       onAudition: () => {},
       onZoomChange: () => {},
       onViewChange: () => {},
+      onFollowChange: () => {},
       onCreateNote: () => null,
       onDeleteNotes: () => {},
     };
@@ -192,11 +194,36 @@ export class PianoRollRenderer {
     }
   }
 
-  /** 打开新 MIDI 或切轨时，自动垂直定位到该轨道音符的中位音高 */
-  centerOnTrack(track) {
+  /** 切换播放自动跟随状态；snapToPlayhead=true 时立即把视口平滑拉回播放头所在位置 */
+  setFollowPlayhead(enabled, { snapToPlayhead = false } = {}) {
+    const next = Boolean(enabled);
+    const changed = this.followPlayhead !== next;
+    this.followPlayhead = next;
+    if (snapToPlayhead) {
+      const playT = this.callbacks.getPlayheadTime();
+      const visibleSec = Math.max(1, (this._width - this.KEYS_WIDTH) / Math.max(10, this.pxPerSec));
+      const m = this.getHorizontalViewMetrics();
+      this.scrollX = Math.max(0, Math.min(m.maxScrollX, playT - visibleSec * 0.22));
+      this.requestRender();
+    }
+    if (changed && typeof this.callbacks.onFollowChange === "function") {
+      this.callbacks.onFollowChange(this.followPlayhead);
+    }
+  }
+
+  /** 正在播放时用户主动横向拖动/滚动/缩放，立刻暂停自动跟随，彻底杜绝播放头把滑块推回去 */
+  pauseFollowIfPlaying() {
+    if (this.callbacks.isPlaying() && this.followPlayhead) {
+      this.setFollowPlayhead(false);
+    }
+  }
+
+  /** 打开新 MIDI 或切轨时，自动垂直定位到该轨道音符的中位音高（默认保持当前横向进度，绝不把播放中的视图拽回开头） */
+  centerOnTrack(track, { resetScrollX = false } = {}) {
     if (!track || !track.notes || track.notes.length === 0) {
       const midPitch = track && track.is_drum ? 43 : 64;
       this.scrollY = (this.MAX_PITCH - midPitch) * this.rowHeight - (this._height - this.RULER_HEIGHT) * 0.45;
+      if (resetScrollX) this.scrollX = 0;
       this._clampScroll();
       this.requestRender();
       return;
@@ -205,7 +232,9 @@ export class PianoRollRenderer {
     const median = pitches[Math.floor(pitches.length / 2)];
     const viewH = Math.max(100, this._height - this.RULER_HEIGHT);
     this.scrollY = (this.MAX_PITCH - median) * this.rowHeight - viewH * 0.5;
-    this.scrollX = Math.max(0, Math.min(this.scrollX, Math.max(0, track.notes[0].start - 0.5)));
+    if (resetScrollX) {
+      this.scrollX = Math.max(0, Math.min(this.scrollX, Math.max(0, track.notes[0].start - 0.5)));
+    }
     this._clampScroll();
     this.requestRender();
   }
@@ -419,7 +448,9 @@ export class PianoRollRenderer {
 
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      this.scrollX = Math.max(0, this.scrollX + (delta / this.pxPerSec) * 0.9);
+      this.pauseFollowIfPlaying();
+      const m = this.getHorizontalViewMetrics();
+      this.scrollX = Math.max(0, Math.min(m.maxScrollX, this.scrollX + (delta / this.pxPerSec) * 0.9));
     } else {
       this.scrollY += e.deltaY * 0.72;
     }
@@ -709,7 +740,11 @@ export class PianoRollRenderer {
     if (st.mode === "pan") {
       const dx = e.clientX - st.startX;
       const dy = e.clientY - st.startY;
-      this.scrollX = Math.max(0, st.origScrollX - dx / this.pxPerSec);
+      if (Math.abs(dx) > 2) {
+        this.pauseFollowIfPlaying();
+      }
+      const m = this.getHorizontalViewMetrics();
+      this.scrollX = Math.max(0, Math.min(m.maxScrollX, st.origScrollX - dx / this.pxPerSec));
       this.scrollY = st.origScrollY - dy;
       this._clampScroll();
       this.requestRender();
@@ -921,22 +956,27 @@ export class PianoRollRenderer {
     const visibleSec = viewW / Math.max(10, this.pxPerSec);
     const wfDur = Number(this.callbacks.getWaveformPeaks?.()?.duration || 0);
     const docDur = Math.max(8, Number(doc?.duration || 0), wfDur);
-    const totalSec = Math.max(docDur + 4, this.scrollX + visibleSec);
+    // 固定以全曲总时长 + 尾留白为基准轴，拖拽缩略图/滑块时坐标轴绝对稳定不抖动
+    const totalSec = Math.max(docDur + 4, visibleSec);
     const maxScrollX = Math.max(0, totalSec - visibleSec);
-    return { scrollX: this.scrollX, visibleSec, totalSec, maxScrollX };
+    const clampedScrollX = Math.max(0, Math.min(maxScrollX, this.scrollX));
+    return { scrollX: clampedScrollX, visibleSec, totalSec, maxScrollX };
   }
 
   _startLoop() {
     const tick = () => {
       const playing = this.callbacks.isPlaying();
       if (playing) {
-        // 播放头移出右侧视口 85% 时自动平滑翻页跟随
-        const playT = this.callbacks.getPlayheadTime();
-        const px = this.timeToX(playT);
-        if (px > this._width - 48) {
-          this.scrollX = Math.max(0, playT - (this._width - this.KEYS_WIDTH) * 0.22 / this.pxPerSec);
-        } else if (px < this.KEYS_WIDTH) {
-          this.scrollX = Math.max(0, playT - 0.5);
+        // 仅在启用自动跟随时才在播放头临近视口边界时自动翻页；用户手动拖拽滑块/滚轮期间绝不反推！
+        if (this.followPlayhead) {
+          const playT = this.callbacks.getPlayheadTime();
+          const px = this.timeToX(playT);
+          const m = this.getHorizontalViewMetrics();
+          if (px > this._width - 48) {
+            this.scrollX = Math.max(0, Math.min(m.maxScrollX, playT - (this._width - this.KEYS_WIDTH) * 0.22 / this.pxPerSec));
+          } else if (px < this.KEYS_WIDTH) {
+            this.scrollX = Math.max(0, Math.min(m.maxScrollX, playT - 0.5));
+          }
         }
         this._dirty = true;
       }

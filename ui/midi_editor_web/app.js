@@ -1726,6 +1726,45 @@ class ScoreEditorApp {
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast(`AI 灵感草稿轨「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
+      return;
+    }
+
+    if (action === "apply_score_patch") {
+      const rawTracks = Array.isArray(params.tracks) ? params.tracks : [];
+      if (!rawTracks.length) return;
+      const snap = this._captureSnapshot();
+      const rebuilt = rawTracks.map((rt, idx) => ({
+        id: `track-${idx}-${Date.now()}`,
+        name: String(rt.name || `Track ${idx + 1}`),
+        program: Math.max(0, Math.min(127, Math.round(Number(rt.program || 0)))),
+        is_drum: !!rt.is_drum,
+        muted: !!rt.muted,
+        solo: false,
+        is_aux: !!rt.is_aux,
+        aux_reason: String(rt.aux_reason || ""),
+        role: String(rt.role || (rt.is_drum ? "drums" : "other")),
+        notes: (Array.isArray(rt.notes) ? rt.notes : []).map((rn) => ({
+          id: ++this.nextNoteId,
+          pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch || 60)))),
+          start: Math.max(0, Number(rn.start || 0)),
+          end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
+          velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 80)))),
+        })),
+        control_changes: Array.isArray(rt.control_changes) ? rt.control_changes : [],
+      }));
+      this.doc.tracks = rebuilt;
+      this.activeTrackIndex = Math.max(0, Math.min(this.activeTrackIndex, rebuilt.length - 1));
+      this._commitSnapshot(snap);
+      this._recalcDuration();
+      this._markDirty(true);
+      this._renderTrackList();
+      this._updateCountsUi();
+      if (this.audioEngine && typeof this.audioEngine.syncTrackMuteSolo === "function") {
+        this.audioEngine.syncTrackMuteSolo(this.doc.tracks);
+      }
+      this.roll.requestRender();
+      this._scheduleUiContextSync(true);
+      this.showToast(String(params.summary || "AI 乐理精修已应用（按空格试听 · Ctrl+Z 可撤销）"));
     }
   }
 

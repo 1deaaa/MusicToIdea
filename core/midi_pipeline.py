@@ -34,6 +34,8 @@ from core.midi import (
     _local_beat_this_guard,
     apply_piano_pedal_policy,
     calibrate_piano_velocities_from_audio,
+    consolidate_voice_leading_hops,
+    deduplicate_cross_track_overlaps,
     estimate_harmonic_velocities,
     estimate_harmonic_velocities_grouped,
     estimate_master_tempo,
@@ -99,8 +101,8 @@ MUSCRIPTOR_INSTRUMENT_GROUPS: Dict[str, Optional[List[str]]] = {
 
 # 各轨道转写友好名称与默认 GM 音色程序号
 STEM_MIDI_META: Dict[str, Tuple[str, int, bool]] = {
-    "vocals": ("Vocals", 53, False),
-    "lead_vocals": ("Lead Vocals", 53, False),
+    "vocals": ("Vocals", 52, False),
+    "lead_vocals": ("Lead Vocals", 52, False),
     "backing_vocals": ("Backing Vocals", 52, False),
     "piano": ("Piano", 0, False),
     "drums": ("Drums", 0, True),
@@ -844,7 +846,7 @@ def transcribe_vocals_game(
     if wave.size == 0 or float(np.max(np.abs(wave))) < 1e-5:
         empty_vocal = CanonicalTrack(
             name=track_name,
-            program=53,
+            program=52,
             is_drum=False,
             has_native_velocity=False,
             source_engine="game",
@@ -949,7 +951,7 @@ def transcribe_vocals_game(
 
     vocal_track = CanonicalTrack(
         name=track_name,
-        program=53,
+        program=52,
         is_drum=False,
         notes=[
             CanonicalNote(pitch=pitch, start=on_s, end=off_s, velocity=vel)
@@ -1076,12 +1078,11 @@ def transcribe_muscriptor(
 
         audio_tensor = torch.from_numpy(wave_16k).unsqueeze(0)
 
-        # 多声部高密度管弦/合奏轨禁用跨块 prelude_forcing，彻底阻断偶发未吐 EOS 引发的跨块滚雪球退化，
+        # 全局禁用跨块 prelude_forcing，彻底阻断任意单/多乐器轨偶发未吐 EOS 引发的跨块滚雪球退化与 15 分钟级卡顿，
         # 同时在 CUDA 显存充裕时开启并发 batch 推理提速 3~5 倍。
-        is_multi_inst_group = target_profile.lower() in ("wind", "strings", "synth_misc", "other", "auto", "full_mix")
-        use_prelude_forcing = not is_multi_inst_group
+        use_prelude_forcing = False
         batch_size = 1
-        if not use_prelude_forcing and device == "cuda":
+        if device == "cuda":
             try:
                 total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
                 batch_size = 4 if total_vram_gb >= 12.0 else (2 if total_vram_gb >= 7.5 else 1)
@@ -1163,17 +1164,31 @@ def transcribe_muscriptor(
         elif tr.program == 88 and "synth pad" in low_name:
             tr.program = 89
 
-    # 统一音乐化后处理：有界音频瞬态精修 + 声学衰减异常短音修复 + 同分轨统一 dB 标尺协同力度恢复 + 卫生清洗
+    # 统一音乐化后处理：
+    # 1. 有界瞬态精修（保护起音精度）；
+    # 2. 声学欠延修补仅用于拨弦/击弦类（吉他/贝斯/钢琴/竖琴），严禁对拉弦/管乐/合唱强行拉长，
+    #    完整保留交响弦乐跳弓（Spiccato）与管乐吐音的颗粒感；
+    # 3. 跨子轨同音重影去重（彻底消灭 4 种管乐同时叠吹同一音符变走调风琴墙）；
+    # 4. 同分轨统一等响 dB 标尺双尺度协同力度恢复。
+    prof_low = (target_profile or "other").lower()
     cleaned_tracks: List[CanonicalTrack] = []
     for tr in grouped.values():
         cur = sanitize_track_notes(tr)
         if refine_onsets:
             cur = refine_onsets_to_audio(cur, wave_16k, 16000)
-        if not cur.is_drum:
+        is_plucked_or_struck = (
+            prof_low in ("guitar", "bass", "piano")
+            or cur.program in (0, 1, 2, 4, 5, 6, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 46, 47)
+        )
+        if not cur.is_drum and is_plucked_or_struck:
             cur = repair_premature_offsets_from_audio(cur, wave_16k, 16000)
         cur = sanitize_track_notes(cur)
         if cur.notes:
             cleaned_tracks.append(cur)
+
+    if len(cleaned_tracks) > 1:
+        cleaned_tracks = deduplicate_cross_track_overlaps(cleaned_tracks, stem_role=prof_low)
+        cleaned_tracks = consolidate_voice_leading_hops(cleaned_tracks, stem_role=prof_low)
 
     if recover_velocity and cleaned_tracks:
         drum_part = [
@@ -1278,10 +1293,31 @@ def transcribe_stem_to_midi(
         )
 
     if role in ("vocals", "lead_vocals", "backing_vocals"):
-        # 优先使用专精人声 OpenVPI GAME v1.0.3 ONNX；若用户仅安装了 MuScriptor 则优雅回退
-        if get_best_available_game_model(models_dir) is not None:
-            track_title = STEM_MIDI_META.get(role, ("Vocals", 53, False))[0] + " (GAME)"
-            return transcribe_vocals_game(
+        has_game = get_best_available_game_model(models_dir) is not None
+        has_musc = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is not None
+
+        # 和声轨天生偏多声部，直接交给支持复音人声的 MuScriptor；
+        # 主唱/总人声优先使用专精单声部 GAME，并在转写后做音频活跃覆盖率自检：
+        # 若音频存在长段宏大合唱/多声部人声而单声部 GAME 漏音严重（覆盖率 < 42%），自动无缝切换至 MuScriptor (Choir) 补全！
+        if role == "backing_vocals" and has_musc:
+            if log_cb:
+                log_cb("    [人声路由] 和声轨启用多声部 MuScriptor (voice) 保留完整复音和声...")
+            return transcribe_muscriptor(
+                audio_path,
+                out_midi_path,
+                models_dir=models_dir,
+                base_dir=base_dir,
+                preferred_variant=muscriptor_variant,
+                precision=precision,
+                target_profile="vocals",
+                tempo_grid=tempo_grid,
+                tempo_mode=tempo_mode,
+                log_cb=log_cb,
+            )
+
+        if has_game:
+            track_title = STEM_MIDI_META.get(role, ("Vocals", 52, False))[0] + " (GAME)"
+            game_out = transcribe_vocals_game(
                 audio_path,
                 out_midi_path,
                 models_dir=models_dir,
@@ -1292,7 +1328,50 @@ def transcribe_stem_to_midi(
                 tempo_mode=tempo_mode,
                 log_cb=log_cb,
             )
-        if get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is not None:
+            # 自检单声部 GAME 对多声部交响合唱的漏音情况：对比音频真实歌声活跃时长 vs MIDI 音符覆盖时长
+            if has_musc and role == "vocals":
+                try:
+                    w_chk = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
+                    win = int(0.5 * 16000)
+                    n_fr = len(w_chk) // win
+                    if n_fr >= 20:
+                        frames = w_chk[: n_fr * win].reshape(n_fr, win)
+                        fr_db = 20.0 * np.log10(np.sqrt(np.mean(frames * frames, axis=1) + 1e-12) + 1e-9)
+                        p95_db = float(np.percentile(fr_db, 95))
+                        if p95_db > -40.0:
+                            active_sec = float(np.sum(fr_db > max(-44.0, p95_db - 20.0))) * 0.5
+                            if active_sec >= 14.0:
+                                from core.midi.exporter import read_midi_to_canonical_tracks
+
+                                g_trs = read_midi_to_canonical_tracks(game_out)
+                                covered_slots = set()
+                                for gtr in g_trs:
+                                    for gn in gtr.notes:
+                                        for sl in range(int(gn.start / 0.5), int(np.ceil(gn.end / 0.5))):
+                                            covered_slots.add(sl)
+                                cov_ratio = (len(covered_slots) * 0.5) / max(1.0, active_sec)
+                                if cov_ratio < 0.42:
+                                    if log_cb:
+                                        log_cb(
+                                            f"    [人声路由] 检测到多声部合唱/厚和声特征（单声部 GAME 覆盖率仅 {cov_ratio*100:.0f}%），"
+                                            "自动切换多声部 MuScriptor (Choir) 完整还原合唱..."
+                                        )
+                                    return transcribe_muscriptor(
+                                        audio_path,
+                                        out_midi_path,
+                                        models_dir=models_dir,
+                                        base_dir=base_dir,
+                                        preferred_variant=muscriptor_variant,
+                                        precision=precision,
+                                        target_profile="vocals",
+                                        tempo_grid=tempo_grid,
+                                        tempo_mode=tempo_mode,
+                                        log_cb=log_cb,
+                                    )
+                except Exception:
+                    pass
+            return game_out
+        if has_musc:
             if log_cb:
                 log_cb("    [提示] 未检测到 GAME 人声模型，临时回退至 MuScriptor (voice) 转写人声。")
             return transcribe_muscriptor(

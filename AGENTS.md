@@ -25,8 +25,9 @@
   - `m2i diff --a 5-12 --b 21-28` — 对比同曲两个段落的乐器进退场、织体密度与和声差异
   - `m2i focus --bars 17-20 [--track Piano] [--label "..."]` — 反向控制钢琴窗自动滚动并高亮讲解区域
   - `m2i propose-track --name "..." --notes-json ...` — 向钢琴窗推送非破坏性 AI 灵感草稿轨（自动跑 lint 并支持 `Ctrl+Z`）
+  - `m2i patch --patch <patch.json> [--dry-run] [--out <精修.mid>] [--apply-live]` — 面向大模型乐理精修的可审计外科修谱命令（支持前后 `audit`/`lint` 对比与单步 `Ctrl+Z` 撤销）
   - `m2i init "<歌名>"` / `m2i projects` — 自动创建与查看 `projects/` 下的规范音乐学习/创作文件夹
-- **技能库索引**：共 29 项技能（7 项 `m2i-*` 核心工作流/代理听觉质检/读谱排雷/讲谱/变奏技能 + 22 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
+- **技能库索引**：共 30 项技能（8 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 22 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
 
 ---
 

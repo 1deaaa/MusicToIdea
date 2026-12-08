@@ -80,6 +80,8 @@ def _doc_json_to_canonical(
                 notes=notes,
                 control_changes=ccs,
                 role="drums" if is_drum else str(raw_tr.get("role") or "other"),
+                default_muted=bool(raw_tr.get("muted", False)),
+                aux_reason=str(raw_tr.get("aux_reason") or ""),
             )
         )
 

@@ -1,0 +1,204 @@
+"""`m2i patch` — 面向 AI 乐理精修的可审计外科修谱命令（支持预演、自动声学前后对比与钢琴窗单步 Ctrl+Z 撤销）。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.m2i.acoustic_audit import audit_midi_against_audio
+from core.m2i.document import load_score, parse_bar_range
+from core.m2i.metrics import lint_midi_project
+from core.m2i.patcher import apply_score_patch
+from core.m2i.registry import CommandContext, CommandResult, register_command
+from core.midi.exporter import export_canonical_tracks_to_midi
+from core.midi_editor_service import find_matching_reference_audio
+
+
+def _configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--patch",
+        required=True,
+        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes）",
+    )
+    parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
+    parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
+    parser.add_argument("--dry-run", action="store_true", help="仅预演补丁并输出前后体检/声学对比，不写入文件或钢琴窗")
+    parser.add_argument("--audio", default=None, help="可选：对照原音频做精修前后代理听觉保真度对比")
+    parser.add_argument("--verify-bars", default=None, help="可选：限制精修前后声学对比的小节区间（如 `1-32`），加快局部精修验证")
+    parser.add_argument("--no-audit", action="store_true", help="跳过精修前后声学音频对照，仅运行确定性 lint 对比")
+
+
+def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
+    cand = Path(raw)
+    if cand.is_file():
+        data = json.loads(cand.read_text(encoding="utf-8"))
+    else:
+        data = json.loads(raw)
+    if isinstance(data, dict):
+        ops = data.get("operations") or data.get("ops") or []
+    elif isinstance(data, list):
+        ops = data
+    else:
+        raise ValueError("patch 必须是 JSON 操作数组或包含 `operations` 字段的对象。")
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("patch 中未包含任何有效修谱操作。")
+    return ops
+
+
+@register_command(
+    "patch",
+    summary="对多轨乐谱执行确定性乐理外科精修（支持 --dry-run 预演、前后代理听觉对比与钢琴窗单步撤销）",
+    category="03_live_ui",
+    configure_parser=_configure,
+)
+def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
+    score = load_score(ctx)
+    operations = _load_patch_spec(args.patch)
+
+    # 1. 执行纯函数外科修谱
+    res = apply_score_patch(score.tracks, score.tempo_grid, operations)
+
+    # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
+    before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
+    after_active = [t for t in res.tracks if not t.default_muted] or list(res.tracks)
+    bar_start, bar_end = parse_bar_range(args.verify_bars)
+
+    lint_before = lint_midi_project(before_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
+    lint_after = lint_midi_project(after_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
+
+    # 3. 若具备关联原音频且未关闭审计，则自动执行精修前后代理听觉保真度对比
+    audit_delta: Optional[Dict[str, Any]] = None
+    if not args.no_audit:
+        audio_path: Optional[Path] = Path(args.audio).expanduser().resolve() if args.audio else None
+        if audio_path is None and score.live_client is not None:
+            boot = score.live_client.get_bootstrap()
+            a_meta = boot.get("audio") or {}
+            if a_meta.get("path"):
+                cand = Path(str(a_meta["path"]))
+                if cand.is_file():
+                    audio_path = cand
+        if audio_path is None and score.file_path is not None:
+            audio_path = find_matching_reference_audio(score.file_path)
+
+        if audio_path is not None and audio_path.is_file():
+            aud_b = audit_midi_against_audio(
+                before_active, score.tempo_grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
+            )
+            aud_a = audit_midi_against_audio(
+                after_active, score.tempo_grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
+            )
+            ov_b, ov_a = aud_b["overall"], aud_a["overall"]
+            audit_delta = {
+                "audio_name": audio_path.name,
+                "bar_range": aud_a["bar_range"],
+                "fidelity_before": ov_b["fidelity_score"],
+                "fidelity_after": ov_a["fidelity_score"],
+                "fidelity_delta": round(ov_a["fidelity_score"] - ov_b["fidelity_score"], 2),
+                "chroma_before": ov_b["chroma_similarity"],
+                "chroma_after": ov_a["chroma_similarity"],
+                "onset_f1_before": ov_b["onset_f1"],
+                "onset_f1_after": ov_a["onset_f1"],
+                "energy_corr_before": ov_b["energy_correlation"],
+                "energy_corr_after": ov_a["energy_correlation"],
+                "roughness_before": ov_b["avg_roughness"],
+                "roughness_after": ov_a["avg_roughness"],
+                "worst_bars_after": aud_a.get("worst_bars", [])[:6],
+            }
+
+    # 4. 非 dry-run 模式下导出文件或推送至实时钢琴窗
+    saved_path = ""
+    pushed_live = False
+    if not args.dry_run:
+        if args.out:
+            out_p = Path(args.out).expanduser().resolve()
+            export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
+            saved_path = str(out_p)
+        if args.apply_live:
+            if score.live_client is None:
+                return CommandResult(
+                    ok=False,
+                    error="指定了 `--apply-live`，但未检测到活跃钢琴窗会话。",
+                    exit_code=1,
+                )
+            wire_tracks = [
+                {
+                    "name": tr.name,
+                    "program": tr.program,
+                    "is_drum": tr.is_drum,
+                    "muted": tr.default_muted,
+                    "is_aux": tr.default_muted and bool(tr.aux_reason),
+                    "aux_reason": tr.aux_reason,
+                    "role": tr.role,
+                    "notes": [
+                        {
+                            "pitch": n.pitch,
+                            "start": round(float(n.start), 4),
+                            "end": round(float(n.end), 4),
+                            "velocity": n.velocity,
+                        }
+                        for n in tr.notes
+                    ],
+                    "control_changes": [
+                        {"number": c.number, "value": c.value, "time": round(float(c.time), 4)}
+                        for c in tr.control_changes
+                    ],
+                }
+                for tr in res.tracks
+            ]
+            score.live_client.send_ui_command(
+                "apply_score_patch",
+                {
+                    "tracks": wire_tracks,
+                    "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
+                },
+            )
+            pushed_live = True
+
+    data = {
+        "dry_run": bool(args.dry_run),
+        "operations": [
+            {
+                "index": r.index,
+                "op": r.op,
+                "summary": r.summary,
+                "affected_notes": r.affected_notes,
+                "affected_tracks": r.affected_tracks,
+            }
+            for r in res.op_results
+        ],
+        "notes_before": res.notes_before,
+        "notes_after": res.notes_after,
+        "active_tracks_before": res.active_tracks_before,
+        "active_tracks_after": res.active_tracks_after,
+        "lint_warnings_before": lint_before["warnings"],
+        "lint_warnings_after": lint_after["warnings"],
+        "audit_delta": audit_delta,
+        "saved_path": saved_path,
+        "pushed_live": pushed_live,
+    }
+
+    mode_tag = "【预演模式】" if args.dry_run else "【已执行】"
+    lines = [
+        f"## 乐谱外科精修报告 {mode_tag} — `{score.file_name}`",
+        f"- **音符总数**：`{res.notes_before}` → `{res.notes_after}`（Δ `{res.notes_after - res.notes_before:+d}`） · **开启轨数**：`{res.active_tracks_before}` → `{res.active_tracks_after}`",
+        f"- **确定性体检警告**：`{lint_before['warnings']}` → `{lint_after['warnings']}`（Δ `{lint_after['warnings'] - lint_before['warnings']:+d}`）",
+    ]
+    if audit_delta is not None:
+        lines.append(
+            f"- **代理听觉前后对照**（`{audit_delta['audio_name']}` · {audit_delta['bar_range']}）："
+            f"综合保真分 **`{audit_delta['fidelity_before']}` → `{audit_delta['fidelity_after']}` ({audit_delta['fidelity_delta']:+.2f})**"
+            f" · 色度 `{audit_delta['chroma_before']:.3f}→{audit_delta['chroma_after']:.3f}`"
+            f" · 起音F1 `{audit_delta['onset_f1_before']:.3f}→{audit_delta['onset_f1_after']:.3f}`"
+            f" · 粗糙度 `{audit_delta['roughness_before']:.3f}→{audit_delta['roughness_after']:.3f}`"
+        )
+    lines.append("\n### 执行操作清单")
+    for r in res.op_results:
+        lines.append(f"{r.index + 1}. `[{r.op}]` {r.summary}")
+    if saved_path:
+        lines.append(f"\n- 已导出精修总谱：`{saved_path}`")
+    if pushed_live:
+        lines.append("- 已推送至实时钢琴窗（按 `Ctrl+Z` 可一键整批撤销）。")
+
+    return CommandResult(ok=True, data=data, text="\n".join(lines))

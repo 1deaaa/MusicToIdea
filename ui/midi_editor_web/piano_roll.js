@@ -1063,29 +1063,30 @@ export class PianoRollRenderer {
       }
     }
 
-    // 6. Ghost Notes（透视其他轨道鲜明半透明轮廓，色彩区分清晰）
+    // 6. Ghost Notes（其他轨退居柔和低饱和淡墨影层，保留微弱色相提示但绝不喧宾夺主）
     if (this.showGhost) {
       for (let ti = 0; ti < tracks.length; ti++) {
         if (ti === activeIdx) continue;
         const tr = tracks[ti];
         if (tr.muted) continue;
         const pal = this.getTrackColor(ti);
-        ctx.fillStyle = hexToRgba(pal.fill, 0.34);
-        ctx.strokeStyle = hexToRgba(pal.border, 0.58);
-        ctx.lineWidth = 0.95;
+        const mutedRgb = blendHex(pal.fill, "#8E8474", 0.62);
+        ctx.fillStyle = `rgba(${mutedRgb[0]}, ${mutedRgb[1]}, ${mutedRgb[2]}, 0.16)`;
+        ctx.strokeStyle = `rgba(${mutedRgb[0]}, ${mutedRgb[1]}, ${mutedRgb[2]}, 0.30)`;
+        ctx.lineWidth = 0.75;
         for (const n of tr.notes) {
           if (n.end < minVisTime || n.start > maxVisTime || n.pitch < botPitch || n.pitch > topPitch) continue;
           const nx = this.timeToX(n.start);
-          const nw = Math.max(4, (n.end - n.start) * this.pxPerSec);
-          const ny = this.pitchToY(n.pitch) + 1.5;
-          const nh = Math.max(3, this.rowHeight - 3);
+          const nw = Math.max(3, (n.end - n.start) * this.pxPerSec);
+          const ny = this.pitchToY(n.pitch) + 2;
+          const nh = Math.max(3, this.rowHeight - 4);
           ctx.fillRect(nx, ny, nw, nh);
           ctx.strokeRect(nx + 0.5, ny + 0.5, Math.max(1, nw - 1), Math.max(1, nh - 1));
         }
       }
     }
 
-    // 7. 当前激活轨道音符块（高鲜艳、高对比度渲染）
+    // 7. 当前激活轨道音符块（全饱和浮雕级对比度，一眼与背景其他轨彻底拉开层次）
     if (activeTrack) {
       const pal = this.getTrackColor(activeIdx);
       const isTrackMuted = Boolean(activeTrack.muted);
@@ -1095,36 +1096,42 @@ export class PianoRollRenderer {
       for (const n of activeTrack.notes) {
         if (n.end < minVisTime || n.start > maxVisTime || n.pitch < botPitch || n.pitch > topPitch) continue;
         const nx = this.timeToX(n.start);
-        const nw = Math.max(5, (n.end - n.start) * this.pxPerSec);
-        const ny = this.pitchToY(n.pitch) + 1;
-        const nh = Math.max(4, this.rowHeight - 2);
+        const nw = Math.max(6, (n.end - n.start) * this.pxPerSec);
+        const ny = this.pitchToY(n.pitch) + 0.5;
+        const nh = Math.max(5, this.rowHeight - 1);
         const isSel = this.selectedIds.has(n.id);
         const isHover = this.hoveredNoteId === n.id;
 
-        // 高饱和对比度：未静音时 0.84~1.0，静音轨柔淡至 0.42 一眼区分
-        const baseAlpha = isTrackMuted ? 0.42 : 0.84 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.16;
-        ctx.fillStyle = isSel ? "#E08E0B" : hexToRgba(pal.fill, baseAlpha);
+        // 轻量立体投影底边（零 shadowBlur 开销，显著强化本轨浮雕感）
+        if (!isTrackMuted) {
+          ctx.fillStyle = "rgba(23, 21, 18, 0.24)";
+          ctx.fillRect(nx + 1, ny + nh, nw, 1.5);
+        }
+
+        // 本轨保持 0.92~1.0 全饱和度，仅通过微幅明度/光泽体现力度，不再变灰变淡
+        const baseAlpha = isTrackMuted ? 0.45 : 0.92 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.08;
+        ctx.fillStyle = isSel ? "#F59E0B" : hexToRgba(pal.fill, baseAlpha);
         ctx.fillRect(nx, ny, nw, nh);
 
-        // 顶部极细光泽高光 + 左侧鲜明起音边条，大幅增强音符立体清晰度
-        ctx.fillStyle = isSel ? "rgba(255, 251, 235, 0.55)" : "rgba(255, 255, 255, 0.24)";
+        // 顶部柔和亮边 + 左侧 3.5px 鲜明起音标尺
+        ctx.fillStyle = isSel ? "rgba(255, 251, 235, 0.72)" : "rgba(255, 255, 255, 0.34)";
         ctx.fillRect(nx + 1, ny + 1, Math.max(1, nw - 2), 1.5);
-        ctx.fillStyle = isSel ? "#FFFBEB" : "rgba(255, 255, 255, 0.48)";
-        ctx.fillRect(nx + 1, ny + 1, 2.5, Math.max(1, nh - 2));
+        ctx.fillStyle = isSel ? "#FFFBEB" : "rgba(255, 255, 255, 0.68)";
+        ctx.fillRect(nx + 1, ny + 1, 3, Math.max(1, nh - 2));
 
-        // 清晰外框与高对比选中金边
-        ctx.strokeStyle = isSel ? "#171512" : isHover ? "#171512" : pal.border;
-        ctx.lineWidth = isSel ? 1.8 : isHover ? 1.4 : 1.1;
+        // 炭墨锐利外框，彻底压住任何背景网格与 Ghost 音符
+        ctx.strokeStyle = isSel ? "#171512" : isHover ? "#F59E0B" : "#171512";
+        ctx.lineWidth = isSel ? 2.0 : isHover ? 1.8 : 1.35;
         ctx.strokeRect(nx + 0.5, ny + 0.5, Math.max(1, nw - 1), Math.max(1, nh - 1));
 
-        // 宽度足够时绘制清晰白字音名/鼓件标注
+        // 宽度足够时绘制高对比音名/鼓件标注
         if (nw >= 26 && this.rowHeight >= 13) {
           ctx.fillStyle = isSel ? "#171512" : pal.label;
           ctx.save();
           ctx.beginPath();
-          ctx.rect(nx + 4, ny, nw - 6, nh);
+          ctx.rect(nx + 5, ny, nw - 7, nh);
           ctx.clip();
-          ctx.fillText(pitchToLabel(n.pitch, activeTrack.is_drum), nx + 5, ny + nh * 0.52);
+          ctx.fillText(pitchToLabel(n.pitch, activeTrack.is_drum), nx + 6, ny + nh * 0.52);
           ctx.restore();
         }
       }
@@ -1500,6 +1507,16 @@ function hexToRgba(hex, alpha) {
   const g = parseInt(h.slice(2, 4), 16);
   const b = parseInt(h.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function blendHex(hexA, hexB, ratioB) {
+  const a = hexA.replace("#", "");
+  const b = hexB.replace("#", "");
+  const t = Math.max(0, Math.min(1, ratioB));
+  const r = Math.round(parseInt(a.slice(0, 2), 16) * (1 - t) + parseInt(b.slice(0, 2), 16) * t);
+  const g = Math.round(parseInt(a.slice(2, 4), 16) * (1 - t) + parseInt(b.slice(2, 4), 16) * t);
+  const bl = Math.round(parseInt(a.slice(4, 6), 16) * (1 - t) + parseInt(b.slice(4, 6), 16) * t);
+  return [r, g, bl];
 }
 
 function formatShortSec(sec) {

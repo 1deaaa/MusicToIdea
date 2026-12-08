@@ -1176,8 +1176,8 @@ class WorkspacePage(QWidget):
                 self.chk_refine_other.blockSignals(False)
                 self._prompt_missing_other_refine_models("other_refine:separate")
                 return
-            # 开启细拆时自动帮忙勾选弓弦乐与管乐 MIDI 目标，降低创作者漏勾概率
-            for tid in ("strings", "wind"):
+            # 开启细拆时自动勾选弓弦乐、管乐与合成器/竖琴/定音鼓目标（残余铺底将由方案 A 自动静音不吵耳）
+            for tid in ("strings", "wind", "other"):
                 chk = self._midi_target_checks.get(tid)
                 if chk is not None:
                     chk.setEnabled(True)

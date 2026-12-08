@@ -160,6 +160,7 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             "diff",
             "focus",
             "propose-track",
+            "patch",
             "init",
             "projects",
         ):
@@ -267,8 +268,10 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
         self.assertTrue((skills_dir / "THIRD_PARTY_LICENSES" / "music-composition-skills" / "LICENSE").is_file())
 
         skill_files = list(skills_dir.glob("*/SKILL.md"))
-        self.assertGreaterEqual(len(skill_files), 29)
+        self.assertGreaterEqual(len(skill_files), 30)
         self.assertTrue((skills_dir / "m2i-acoustic-ears-audit" / "SKILL.md").is_file())
+        self.assertTrue((skills_dir / "m2i-score-restoration" / "SKILL.md").is_file())
+        self.assertTrue((skills_dir / "m2i-score-restoration" / "reference.md").is_file())
         for sf in skill_files:
             txt = sf.read_text(encoding="utf-8")
             self.assertTrue(txt.startswith("---"), f"{sf} 缺少 YAML frontmatter")
@@ -375,6 +378,106 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 res_muddy_sym.data["overall"]["avg_roughness"],
                 res_clean_sym.data["overall"]["avg_roughness"],
             )
+
+    def test_score_surgical_patcher_cli_audit_delta_and_muted_filter(self) -> None:
+        """验证 `m2i patch` 全原子外科修谱操作、静音轨审计跳过、干跑预演及导出往返。"""
+        from core.midi.exporter import read_midi_to_canonical_tracks
+
+        grid = MasterTempoGrid(bpm=120.0, beats_per_bar=4, steady=True)  # 2.0s / bar
+        tracks = [
+            CanonicalTrack(
+                name="oboe",
+                program=68,
+                role="wind",
+                notes=[
+                    CanonicalNote(69, 0.0, 0.90, 88),
+                    CanonicalNote(69, 0.98, 1.85, 86),  # 80ms 断裂长音 -> legato_stitch 缝合
+                    CanonicalNote(61, 0.20, 0.22, 16),  # 极短低力度鬼音 -> only_artifacts 清除
+                    CanonicalNote(84, 2.0, 3.0, 84),    # Bar 2 孤立高八度错音 -> transpose -12 -> 72
+                ],
+            ),
+            CanonicalTrack(
+                name="english horn",
+                program=69,
+                role="wind",
+                notes=[
+                    CanonicalNote(72, 4.0, 5.5, 85),  # Bar 3 跨轨乱跳碎片 -> merge_tracks 吸收进 oboe
+                ],
+            ),
+            CanonicalTrack(
+                name="trumpet",
+                program=56,
+                role="wind",
+                default_muted=True,
+                aux_reason="默认静音测试",
+                notes=[
+                    CanonicalNote(67, 0.0, 1.5, 70),  # Bar 1 串音 -> keep_bars "2" 剔除
+                    CanonicalNote(72, 2.0, 3.5, 96),  # Bar 2 真实铜管齐奏 -> 保留并取消静音
+                    CanonicalNote(67, 4.0, 5.5, 65),  # Bar 3 串音 -> 剔除
+                ],
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_mid = root / "raw.mid"
+            out_mid = root / "restored.mid"
+            export_canonical_tracks_to_midi(tracks, src_mid, tempo_grid=grid)
+
+            # 1) m2i lint 默认跳过已静音的 trumpet 轨
+            res_lint = run_cli(["lint", "--file", str(src_mid)], repo_root=root)
+            self.assertTrue(res_lint.ok, res_lint.error)
+            self.assertEqual(res_lint.data["skipped_muted_tracks"], 1)
+
+            # 2) 组装一套涵盖核心原子操作的精修补丁
+            patch_spec = {
+                "reason": "乐理外科精修验证",
+                "operations": [
+                    {"op": "legato_stitch", "track": "oboe", "bars": "1", "max_gap_sec": 0.14},
+                    {"op": "prune_notes", "track": "oboe", "only_artifacts": True},
+                    {"op": "transpose_notes", "track": "oboe", "bars": "2", "pitches": [84], "semitones": -12},
+                    {"op": "merge_tracks", "from_track": "english horn", "to_track": "oboe"},
+                    {"op": "keep_bars", "track": "trumpet", "bars": "2"},
+                    {"op": "unmute_track", "track": "trumpet"},
+                    {"op": "scale_velocity", "track": "trumpet", "factor": 0.90, "max_vel": 110},
+                ],
+            }
+            patch_file = root / "patch.json"
+            patch_file.write_text(json.dumps(patch_spec, ensure_ascii=False), encoding="utf-8")
+
+            # 2a) --dry-run 不落盘
+            res_dry = run_cli(
+                ["patch", "--file", str(src_mid), "--patch", str(patch_file), "--out", str(out_mid), "--dry-run", "--no-audit"],
+                repo_root=root,
+            )
+            self.assertTrue(res_dry.ok, res_dry.error)
+            self.assertTrue(res_dry.data["dry_run"])
+            self.assertFalse(out_mid.exists())
+
+            # 2b) 正式执行并导出
+            res_run = run_cli(
+                ["patch", "--file", str(src_mid), "--patch", str(patch_file), "--out", str(out_mid), "--no-audit"],
+                repo_root=root,
+            )
+            self.assertTrue(res_run.ok, res_run.error)
+            self.assertTrue(out_mid.is_file())
+            self.assertEqual(res_run.data["active_tracks_before"], 2)
+            self.assertEqual(res_run.data["active_tracks_after"], 2)  # oboe + trumpet (english horn 已吸收)
+
+            reloaded = read_midi_to_canonical_tracks(out_mid)
+            by_name = {t.name: t for t in reloaded}
+            self.assertIn("oboe", by_name)
+            self.assertNotIn("english horn", by_name)
+            self.assertIn("trumpet", by_name)
+            self.assertFalse(by_name["trumpet"].default_muted)
+            self.assertEqual(len(by_name["trumpet"].notes), 1)
+            self.assertEqual(by_name["trumpet"].notes[0].pitch, 72)
+            self.assertEqual(by_name["trumpet"].notes[0].velocity, 86)  # 96 * 0.90 = 86.4 -> 86
+            oboe_pitches = [n.pitch for n in by_name["oboe"].notes]
+            self.assertNotIn(61, oboe_pitches)  # 鬼音已清
+            self.assertNotIn(84, oboe_pitches)  # 错八度已拉回 72
+            self.assertEqual(oboe_pitches.count(69), 1)  # 断裂长音已缝合为 1 音
+            self.assertEqual(oboe_pitches.count(72), 2)  # Bar2 拉回的 72 + Bar3 合并入的 72
 
 
 if __name__ == "__main__":

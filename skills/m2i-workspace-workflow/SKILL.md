@@ -47,6 +47,7 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 | **为什么副歌 2 比副歌 1 更炸 / 主歌 2 做了什么变化？** | `m2i diff --a <段1起-止> --b <段2起-止>` | `m2i-arrangement-groove` + `m2i-music-tutor` |
 | **按这首歌的感觉帮我出 2 个原创变奏灵感** | `m2i inspect --selection` → `m2i harmony --selection` → `m2i propose-track` → `m2i lint` → `m2i audit` | `m2i-idea-variation` + `m2i-acoustic-ears-audit` + `m2i-harmony-catalog` |
 | **这首扒出来的 MIDI 准不准？哪里漏音/错音/拖拍？** | `m2i audit` → `m2i lint` → `m2i focus --bars <异常小节>` | **`m2i-acoustic-ears-audit`** + `m2i-midi-reading-artifacts` |
+| **帮我按乐理精修这份扒谱 MIDI（去杂音/修乱跳/调声场/抢救局部管乐）** | `m2i audit` → `m2i lint` → `m2i harmony` → `m2i patch --dry-run` → `m2i patch --out/--apply-live` | **`m2i-score-restoration`** + `m2i-acoustic-ears-audit` + 对应 `mc-*` |
 | **这首扒出来的 MIDI 哪里有杂音/串音/糊音？** | `m2i lint` → `m2i inspect --bars <区间> --include-artifacts` | `m2i-midi-reading-artifacts` + `m2i-acoustic-ears-audit` |
 
 ---

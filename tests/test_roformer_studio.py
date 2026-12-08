@@ -2102,6 +2102,144 @@ class OtherRefinementTests(unittest.TestCase):
             doc2_map = {t["name"]: t for t in doc2["tracks"]}
             self.assertFalse(doc2_map["organ"]["muted"])
 
+    def test_cross_track_dedup_voice_leading_hops_and_wind_bleed_guard(self) -> None:
+        """验证跨轨同音去重、5s切片/短乐句防乱跳粘合，以及流行弦乐串音至Wind拦截且不误伤真管乐Solo。"""
+        import numpy as np
+        import soundfile as sf
+        from core.midi.postprocess import (
+            apply_multistem_mix_intelligence,
+            consolidate_voice_leading_hops,
+            deduplicate_cross_track_overlaps,
+        )
+        from core.midi.schema import CanonicalNote, CanonicalTrack
+
+        # 1) 跨轨同音叠影去重：4把管乐同时叠唱同一音高 C5 -> 仅保留主力轨 1 份，且不伤不同音高的真实和声
+        t_oboe = CanonicalTrack(
+            name="oboe",
+            program=68,
+            role="wind",
+            notes=[
+                CanonicalNote(72, 1.00, 2.20, 92),
+                CanonicalNote(74, 2.30, 3.00, 90),
+                CanonicalNote(76, 3.10, 4.00, 91),
+            ]
+            + [CanonicalNote(72, 5.0 + i * 0.4, 5.3 + i * 0.4, 88) for i in range(15)],
+        )
+        t_flute = CanonicalTrack(
+            name="flute",
+            program=73,
+            role="wind",
+            notes=[
+                CanonicalNote(72, 1.02, 2.15, 86),  # 同音叠影（应去掉）
+                CanonicalNote(79, 1.00, 2.20, 88),  # 高五度和声（必须保留）
+            ],
+        )
+        t_horn = CanonicalTrack(
+            name="french horn",
+            program=60,
+            role="wind",
+            notes=[CanonicalNote(72, 1.03, 2.10, 85)],  # 同音叠影（应去掉）
+        )
+        deduped = deduplicate_cross_track_overlaps([t_oboe, t_flute, t_horn], stem_role="wind")
+        dmap = {tr.name: tr for tr in deduped}
+        self.assertIn("oboe", dmap)
+        self.assertIn("flute", dmap)
+        self.assertNotIn("french horn", dmap)
+        self.assertEqual([n.pitch for n in dmap["flute"].notes], [79])
+
+        # 2) 同子家族防乱跳粘合：5.0s 切片边界同音缝合 + 短乐句无缝归并，且严禁跨铜管/木管家族乱并
+        oboe_main_notes = [
+            CanonicalNote(69, 4.00, 4.98, 90),  # 在 5.0s 边界前结束
+            CanonicalNote(71, 6.40, 7.00, 88),
+            CanonicalNote(72, 7.10, 7.70, 88),
+            CanonicalNote(74, 10.20, 11.00, 90),
+        ] + [CanonicalNote(69 + (i % 4), 12.0 + i * 0.35, 12.28 + i * 0.35, 86) for i in range(25)]
+        tr_oboe = CanonicalTrack(name="oboe", program=68, role="wind", notes=oboe_main_notes)
+        tr_ehorn = CanonicalTrack(
+            name="english horn",
+            program=69,
+            role="wind",
+            notes=[
+                CanonicalNote(69, 5.02, 6.20, 86),  # 5.0s 切片边界同音接力 -> 缝回 oboe 成为 4.00..6.20
+                CanonicalNote(72, 8.00, 8.60, 85),  # 孤立3音延续乐句 -> 粘合回 oboe
+                CanonicalNote(74, 8.70, 9.30, 85),
+                CanonicalNote(76, 9.40, 9.95, 85),
+            ],
+        )
+        tr_trumpet = CanonicalTrack(
+            name="trumpet",
+            program=56,
+            role="wind",
+            notes=[
+                CanonicalNote(72, 8.05, 8.55, 92),  # 铜管跨家族，绝不能被并入木管 oboe
+            ],
+        )
+        merged_hops = consolidate_voice_leading_hops([tr_oboe, tr_ehorn, tr_trumpet], stem_role="wind")
+        hmap = {tr.name: tr for tr in merged_hops}
+        self.assertNotIn("english horn", hmap)
+        self.assertIn("trumpet", hmap)
+        self.assertEqual(len(hmap["trumpet"].notes), 1)
+        stitched_a4 = [n for n in hmap["oboe"].notes if n.pitch == 69 and abs(n.start - 4.0) < 0.05]
+        self.assertEqual(len(stitched_a4), 1)
+        self.assertGreaterEqual(stitched_a4[0].end, 6.15)
+
+        # 3) 流行弦乐串音至 Wind 拦截 vs 真实 8 秒萨克斯/长笛独奏保护（零误伤）
+        sr = 16000
+        dur = 20.0
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+        base_sig = np.sin(2.0 * np.pi * 440.0 * t).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            # 3a) 流行歌（无真管乐，Strings 为副歌真实铺底 -10dB，Wind 仅为微弱弦乐串音 -18dB 且无独立时段）
+            mix_a = 0.55 * base_sig
+            str_a = 0.18 * base_sig
+            wind_bleed = 0.05 * base_sig
+            p_mix_a = tdir / "pop_a_mix.wav"
+            p_str_a = tdir / "pop_a_str.wav"
+            p_wnd_a = tdir / "pop_a_wnd.wav"
+            sf.write(str(p_mix_a), mix_a, sr)
+            sf.write(str(p_str_a), str_a, sr)
+            sf.write(str(p_wnd_a), wind_bleed, sr)
+
+            notes_dummy = [CanonicalNote(64, i * 0.25, i * 0.25 + 0.2, 92) for i in range(60)]
+            res_a = apply_multistem_mix_intelligence(
+                [
+                    CanonicalTrack(name="Piano", program=0, role="piano", notes=list(notes_dummy)),
+                    CanonicalTrack(name="string ensemble 1", program=48, role="strings", notes=list(notes_dummy)),
+                    CanonicalTrack(name="french horn", program=60, role="wind", notes=list(notes_dummy)),
+                ],
+                stem_audio_paths={"piano": p_mix_a, "strings": p_str_a, "wind": p_wnd_a},
+                mix_audio_path=p_mix_a,
+            )
+            map_a = {tr.name: tr for tr in res_a}
+            self.assertFalse(map_a["string ensemble 1"].default_muted)
+            self.assertTrue(map_a["french horn"].default_muted)
+
+            # 3b) 流行歌带一段 8 秒真实长笛/萨克斯 Solo（全曲总能量占比低，但 6s..14s 独立主导清晰超过 Strings）
+            mix_b = 0.50 * base_sig
+            str_b = 0.08 * base_sig
+            wind_solo = np.zeros_like(base_sig)
+            i0, i1 = int(6.0 * sr), int(14.0 * sr)
+            wind_solo[i0:i1] = 0.28 * base_sig[i0:i1]
+            p_mix_b = tdir / "pop_b_mix.wav"
+            p_str_b = tdir / "pop_b_str.wav"
+            p_wnd_b = tdir / "pop_b_wnd.wav"
+            sf.write(str(p_mix_b), mix_b, sr)
+            sf.write(str(p_str_b), str_b, sr)
+            sf.write(str(p_wnd_b), wind_solo, sr)
+
+            res_b = apply_multistem_mix_intelligence(
+                [
+                    CanonicalTrack(name="Piano", program=0, role="piano", notes=list(notes_dummy)),
+                    CanonicalTrack(name="flute", program=73, role="wind", notes=list(notes_dummy)),
+                ],
+                stem_audio_paths={"piano": p_mix_b, "strings": p_str_b, "wind": p_wnd_b},
+                mix_audio_path=p_mix_b,
+            )
+            map_b = {tr.name: tr for tr in res_b}
+            self.assertFalse(map_b["flute"].default_muted)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

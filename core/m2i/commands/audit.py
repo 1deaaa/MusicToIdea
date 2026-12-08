@@ -23,6 +23,11 @@ def _configure(parser: argparse.ArgumentParser) -> None:
         default="auto",
         help="对照模式：auto(自动识别) / full_mix(对照整曲混音) / matched_stem(同轨分轨精准对照)",
     )
+    parser.add_argument(
+        "--include-muted",
+        action="store_true",
+        help="审计全总谱时一并计入方案 A 默认静音的辅助/串音轨（默认跳过已静音轨，使质检与真实听感一致）",
+    )
 
 
 @register_command(
@@ -36,6 +41,12 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     bar_start, bar_end = parse_bar_range(args.bars)
     track_indices = resolve_track_indices(score.tracks, args.track)
     tracks = [score.tracks[i] for i in track_indices]
+    skipped_muted = 0
+    if not args.track and not args.include_muted:
+        active_tracks = [t for t in tracks if not t.default_muted]
+        if active_tracks:
+            skipped_muted = len(tracks) - len(active_tracks)
+            tracks = active_tracks
 
     audio_path: Optional[Path] = None
     if not args.no_audio:
@@ -59,12 +70,14 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
         compare_scope=args.scope,
     )
     report["file_name"] = score.file_name
+    report["skipped_muted_tracks"] = skipped_muted
 
     if report["mode"] == "symbolic_psychoacoustic_only":
         ov = report["overall"]
         lines = [
             f"## 代理听觉体检（纯符号心理声学模式）— `{score.file_name}` ({report['bar_range']})",
-            f"- **说明**：{report['notes']}",
+            f"- **说明**：{report['notes']}"
+            + (f"（已跳过 {skipped_muted} 条静音辅助轨）" if skipped_muted else ""),
             f"- **平均粗糙度（Plomp-Levelt）**：`{ov['avg_roughness']}`（<0.25 清澈，>=0.35 易浑浊刺耳）",
         ]
         if report["worst_bars"]:
@@ -80,7 +93,8 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
 
     lines: List[str] = [
         f"## 代理听觉声学质检 — `{score.file_name}` vs `{report['audio_name']}` ({report['bar_range']})",
-        f"- **对照模式**：{scope_label} · **估算调性**：{report['key']}",
+        f"- **对照模式**：{scope_label} · **估算调性**：{report['key']}"
+        + (f" · 已跳过 {skipped_muted} 条静音辅助轨" if skipped_muted else ""),
         f"- **综合保真分**：**{ov['fidelity_score']} / 100**",
         f"- **和声色度相似度 (CQT Chroma)**：`{ov['chroma_similarity']:.3f}`（>=0.78 优秀，0.60–0.77 可用，<0.55 存明显错音/漏音）",
         f"- **瞬态起音对齐 (±55ms)**：F1=`{ov['onset_f1']:.3f}` · Precision=`{ov['onset_precision']:.3f}` · Recall=`{ov['onset_recall']:.3f}`"

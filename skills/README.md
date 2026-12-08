@@ -1,8 +1,8 @@
 # Music2Idea 音乐智能体技能库 (`skills/`)
 
-本目录共内置 **29 项可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
+本目录共内置 **30 项可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
 
-1. **核心工作流、代理听觉与读谱教学层（7 项 `m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
+1. **核心工作流、代理听觉与读谱教学层（8 项 `m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 大模型乐理外科精修 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷与外科精修、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
 2. **权威乐理、编曲与风格百科层（22 项 `mc-*` 社区技能，MIT 协议完整引入）**：精选并完整引入自开源项目 [`jtydhr88/music-composition-skills`](https://github.com/jtydhr88/music-composition-skills)（Copyright © 2026 Terry Jia，完整保留原仓库 [`LICENSE`](THIRD_PARTY_LICENSES/music-composition-skills/LICENSE) 与 [`NOTICE`](THIRD_PARTY_LICENSES/music-composition-skills/NOTICE)），为中小型/经济型高推理模型补足 50 本权威教材 + 62 首多轨实测语料的知识厚度。
 
 > **选型说明（为什么引入 `music-composition-skills` 而不直接引入 `owoevan-dev/music-skill`）**：
@@ -11,12 +11,13 @@
 
 ---
 
-## 一、核心层：Music2Idea 原生技能（7 项，音乐对话必先按需加载）
+## 一、核心层：Music2Idea 原生技能（8 项，音乐对话必先按需加载）
 
 | 技能目录 | 核心职责 | 何时必须先读 |
 | :--- | :--- | :--- |
 | [`m2i-workspace-workflow`](m2i-workspace-workflow/SKILL.md) | 零基础创作者引导、自动建工程、`m2i` 命令总纲与防幻觉铁律 | **所有音乐学习/创作对话的第一站** |
 | [`m2i-acoustic-ears-audit`](m2i-acoustic-ears-audit/SKILL.md) | **代理听觉（Proxy Ears）**：原声 vs MIDI 5 维声学对齐审计与心理声学粗糙度自检 | **判断扒谱准不准、排查听感问题、或 AI 草稿交付前自审时** |
+| [`m2i-score-restoration`](m2i-score-restoration/SKILL.md) | **大模型乐理外科精修**：声学 + 乐理双证闭环，用 `m2i patch` 修复跨轨乱跳、分段抢救真实管乐/铜管齐奏、清泛音鬼音与八度/低频碰撞 | **分离转谱完成后，需要按严格乐理将 MIDI 精修至最佳听感时** |
 | [`m2i-midi-reading-artifacts`](m2i-midi-reading-artifacts/SKILL.md) | 读懂 `m2i inspect/harmony` + 识别 AI 扒谱鬼音/串音/踏板假象 | 分析任何音频转 MIDI 乐谱时 |
 | [`m2i-harmony-catalog`](m2i-harmony-catalog/SKILL.md) | 流行/J-Pop/华语/City Pop/R&B 实战和声手法与 Voicing 快速查表 | 拆解和弦进行、解释听感、做和声变奏时 |
 | [`m2i-arrangement-groove`](m2i-arrangement-groove/SKILL.md) | 钢琴织体、鼓组律动、贝斯咬合、段落演进与低频避让快速查表 | 分析伴奏织体、鼓贝配合或 `m2i diff` 对比段落时 |

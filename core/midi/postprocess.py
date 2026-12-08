@@ -893,23 +893,342 @@ def estimate_harmonic_velocities(
     )
 
 
+def deduplicate_cross_track_overlaps(
+    tracks: Sequence[CanonicalTrack],
+    *,
+    stem_role: str = "other",
+    onset_tol_sec: float = 0.09,
+) -> List[CanonicalTrack]:
+    """消除同一分轨多乐器转写时的跨子轨同音高重影叠加（彻底根治管乐/弦乐重复叠吹成破风琴墙）。
+
+    原理：
+    - MuScriptor 在密集交响管乐（Wind）或弦乐（Strings）分轨中，常将同一个和弦音符同时抄写到
+      3~5 条相邻乐器轨（例如同一铜管音同时出现在 french horn / trumpet / trombone / clarinet），
+      在 SoundFont 回放时产生 +10~12 dB 叠加轰鸣与相位怪声；
+    - 本函数在同分轨内检测同一 pitch 且起音相近（<= onset_tol_sec）的重影音符，依据乐器标准物理音域
+      中心、交响编制主干优先级与时值完整性，仅保留最合理的 1 条归属声部。
+    """
+    if len(tracks) <= 1:
+        return list(tracks)
+
+    role = (stem_role or "other").lower()
+    if role not in ("wind", "strings", "synth_misc", "other", "auto", "full_mix"):
+        return list(tracks)
+
+    # 各常见交响/流行 GM 音色的标准舒适音域中心与主干优先级权重
+    # (preferred_low, preferred_high, core_priority)
+    inst_profile: Dict[int, Tuple[int, int, float]] = {
+        # 弦乐五部
+        40: (58, 96, 3.2),  # violin
+        41: (48, 72, 2.8),  # viola
+        42: (36, 62, 3.0),  # cello
+        43: (24, 46, 3.1),  # contrabass
+        48: (45, 84, 1.8),  # string ensemble (当已有清晰四部时优先归入具体声部，避免重影)
+        # 管乐交响主力
+        73: (67, 98, 3.1),  # flute
+        72: (76, 105, 2.6),  # piccolo
+        68: (60, 84, 2.9),  # oboe
+        69: (52, 74, 2.7),  # english horn
+        71: (50, 82, 2.8),  # clarinet
+        70: (34, 62, 2.9),  # bassoon
+        56: (55, 84, 3.2),  # trumpet
+        60: (44, 72, 3.4),  # french horn（交响铜管核心）
+        57: (38, 64, 3.0),  # trombone
+        58: (28, 52, 3.1),  # tuba
+        61: (42, 74, 1.7),  # brass section（避免与具体铜管重复）
+        # 萨克斯家族（在交响管乐中优先级低于原生铜木管）
+        64: (54, 78, 1.4),
+        65: (49, 75, 1.4),
+        66: (44, 70, 1.4),
+        67: (34, 60, 1.3),
+        # 杂项原声主力优先于合成器铺底
+        46: (30, 94, 3.2),  # orchestral harp
+        47: (36, 56, 3.3),  # timpani
+    }
+
+    def _fit_score(tr_idx: int, tr: CanonicalTrack, note: CanonicalNote) -> float:
+        lo, hi, prio = inst_profile.get(tr.program, (36, 84, 2.0))
+        p = note.pitch
+        if lo <= p <= hi:
+            mid = 0.5 * (lo + hi)
+            range_score = 2.0 - abs(p - mid) / max(12.0, 0.5 * (hi - lo))
+        else:
+            dist = (lo - p) if p < lo else (p - hi)
+            range_score = -0.35 * dist
+        dur_bonus = min(0.6, max(0.0, note.end - note.start) * 0.4)
+        # 鼓励保留音符更丰富的核心轨而非偶发杂轨
+        size_bonus = min(0.8, np.log1p(len(tr.notes)) * 0.12)
+        return prio + range_score + dur_bonus + size_bonus - tr_idx * 1e-4
+
+    # 按音高分桶做跨轨去重
+    by_pitch: Dict[int, List[Tuple[float, int, int, CanonicalNote]]] = {}
+    for tr_idx, tr in enumerate(tracks):
+        if tr.is_drum:
+            continue
+        for n_idx, n in enumerate(tr.notes):
+            by_pitch.setdefault(n.pitch, []).append((n.start, tr_idx, n_idx, n))
+
+    drop_set: set[Tuple[int, int]] = set()
+    for _pitch, items in by_pitch.items():
+        if len(items) <= 1:
+            continue
+        items.sort(key=lambda x: x[0])
+        # 聚成起音间隔 <= onset_tol_sec 的同音高簇
+        cluster: List[Tuple[float, int, int, CanonicalNote]] = [items[0]]
+
+        def _resolve_cluster(cl: List[Tuple[float, int, int, CanonicalNote]]) -> None:
+            if len(cl) <= 1:
+                return
+            distinct_tracks = {x[1] for x in cl}
+            if len(distinct_tracks) <= 1:
+                return
+            # 选出最佳归属音符，其余跨轨同音重影全部剔除
+            best = max(cl, key=lambda x: _fit_score(x[1], tracks[x[1]], x[3]))
+            for item in cl:
+                if item[1] != best[1]:
+                    drop_set.add((item[1], item[2]))
+
+        for item in items[1:]:
+            if (item[0] - cluster[0][0]) <= onset_tol_sec:
+                cluster.append(item)
+            else:
+                _resolve_cluster(cluster)
+                cluster = [item]
+        _resolve_cluster(cluster)
+
+    if not drop_set:
+        return list(tracks)
+
+    out: List[CanonicalTrack] = []
+    for tr_idx, tr in enumerate(tracks):
+        if tr.is_drum:
+            out.append(tr)
+            continue
+        kept_notes = [n for n_idx, n in enumerate(tr.notes) if (tr_idx, n_idx) not in drop_set]
+        if kept_notes:
+            out.append(
+                CanonicalTrack(
+                    name=tr.name,
+                    program=tr.program,
+                    is_drum=False,
+                    notes=kept_notes,
+                    control_changes=list(tr.control_changes),
+                    has_native_velocity=tr.has_native_velocity,
+                    source_engine=tr.source_engine,
+                    role=tr.role,
+                    default_muted=tr.default_muted,
+                    aux_reason=tr.aux_reason,
+                )
+            )
+    return out
+
+
+def consolidate_voice_leading_hops(
+    tracks: Sequence[CanonicalTrack],
+    *,
+    stem_role: str = "other",
+    phrase_gap_sec: float = 1.2,
+    handoff_gap_sec: float = 0.85,
+) -> List[CanonicalTrack]:
+    """同子家族声部进行连续性粘合（解决 MuScriptor 5 秒切片边界导致的单轨乐器“神出鬼没乱跳”）。
+
+    两级确定性音乐学修复（零丢失真实音符）：
+    1. 跨 5.0s 切片边界同音衔接：同一子家族（木管/铜管/弓弦）若在 5 秒切片点附近出现同音高
+       无缝接力（间隔 <= 140ms），自动缝合回前续声部，避免长音被劈裂成两把不同乐器；
+    2. 孤立短乐句无缝归并：将次要子轨按休止符拆成短乐句（<=12 音且 <=6.5s），若该乐句
+       完全落入同子家族某主力轨的物理音域、与主力轨在该时段无时间重叠、且首尾紧贴主力轨
+       的延续旋律（间隔 <= 0.85s 且音高跳进 <= 9 半音），则无损粘合回主力轨。
+    """
+    if len(tracks) <= 1:
+        return list(tracks)
+
+    role = (stem_role or "other").lower()
+    if role not in ("wind", "strings", "synth_misc", "other", "auto", "full_mix"):
+        return list(tracks)
+
+    # 同子家族分组（仅允许同声学家族内部粘合，绝不把铜管混进木管或弦乐）
+    subfamily_of: Dict[int, str] = {
+        40: "bowed", 41: "bowed", 42: "bowed", 43: "bowed", 45: "bowed", 48: "bowed", 49: "bowed",
+        56: "brass", 57: "brass", 58: "brass", 60: "brass", 61: "brass",
+        68: "woodwind", 69: "woodwind", 70: "woodwind", 71: "woodwind", 72: "woodwind", 73: "woodwind",
+        64: "sax", 65: "sax", 66: "sax", 67: "sax",
+    }
+    comfort_range: Dict[int, Tuple[int, int]] = {
+        40: (55, 98), 41: (46, 79), 42: (36, 69), 43: (24, 52), 48: (36, 94), 49: (36, 94),
+        56: (52, 86), 57: (38, 68), 58: (26, 56), 60: (40, 76), 61: (36, 78),
+        68: (58, 88), 69: (50, 78), 70: (32, 66), 71: (48, 86), 72: (72, 108), 73: (60, 98),
+    }
+
+    working = [
+        CanonicalTrack(
+            name=tr.name,
+            program=tr.program,
+            is_drum=tr.is_drum,
+            notes=sorted(
+                [CanonicalNote(n.pitch, n.start, n.end, n.velocity) for n in tr.notes],
+                key=lambda x: (x.start, x.pitch),
+            ),
+            control_changes=list(tr.control_changes),
+            has_native_velocity=tr.has_native_velocity,
+            source_engine=tr.source_engine,
+            role=tr.role,
+            default_muted=tr.default_muted,
+            aux_reason=tr.aux_reason,
+        )
+        for tr in tracks
+        if tr.notes
+    ]
+    if len(working) <= 1:
+        return working
+
+    # 按子家族分组处理
+    fam_groups: Dict[str, List[int]] = {}
+    for idx, tr in enumerate(working):
+        if tr.is_drum:
+            continue
+        fam = subfamily_of.get(tr.program)
+        if fam:
+            fam_groups.setdefault(fam, []).append(idx)
+
+    for _fam, indices in fam_groups.items():
+        if len(indices) <= 1:
+            continue
+        # 按音符数量降序排列：主力轨靠前，偶发闪现副轨靠后
+        indices.sort(key=lambda i: len(working[i].notes), reverse=True)
+
+        # 阶段 1：跨 5.0s 切片边界同音长音缝合（将副轨在 5s 边界紧接主力轨的同音符缝回主力轨）
+        for sec_pos in range(1, len(indices)):
+            sec_idx = indices[sec_pos]
+            sec_tr = working[sec_idx]
+            if not sec_tr.notes:
+                continue
+            remain_sec: List[CanonicalNote] = []
+            for n in sec_tr.notes:
+                # 判断起音是否落在 5.0s 切片边界 ±0.16s 附近
+                rem5 = n.start % 5.0
+                near_boundary = rem5 <= 0.16 or (5.0 - rem5) <= 0.16
+                stitched = False
+                if near_boundary:
+                    for pri_idx in indices[:sec_pos]:
+                        pri_tr = working[pri_idx]
+                        lo, hi = comfort_range.get(pri_tr.program, (21, 108))
+                        if not (lo <= n.pitch <= hi):
+                            continue
+                        # 查找主力轨中刚在该边界前结束的同音高音符
+                        for pn in reversed(pri_tr.notes):
+                            if pn.start > n.start + 0.05:
+                                continue
+                            if n.start - pn.end > 0.18:
+                                break
+                            if pn.pitch == n.pitch and -0.06 <= (n.start - pn.end) <= 0.14:
+                                pn.end = max(pn.end, n.end)
+                                stitched = True
+                                break
+                        if stitched:
+                            break
+                if not stitched:
+                    remain_sec.append(n)
+            sec_tr.notes = remain_sec
+
+        # 阶段 2：将副轨中孤立闪现的短乐句（<=12音且<=6.5s）无损粘合回首尾相接且无冲突的主力轨
+        for sec_pos in range(len(indices) - 1, 0, -1):
+            sec_idx = indices[sec_pos]
+            sec_tr = working[sec_idx]
+            if not sec_tr.notes:
+                continue
+
+            # 按休止间隔切分乐句
+            phrases: List[List[CanonicalNote]] = []
+            for n in sec_tr.notes:
+                if not phrases or (n.start - phrases[-1][-1].end) > phrase_gap_sec:
+                    phrases.append([n])
+                else:
+                    phrases[-1].append(n)
+
+            kept_notes: List[CanonicalNote] = []
+            for ph in phrases:
+                ph_start = ph[0].start
+                ph_end = max(x.end for x in ph)
+                ph_dur = ph_end - ph_start
+                ph_pitches = [x.pitch for x in ph]
+
+                moved = False
+                if len(ph) <= 12 and ph_dur <= 6.5:
+                    best_pri = None
+                    best_score = -1e9
+                    for pri_idx in indices[:sec_pos]:
+                        pri_tr = working[pri_idx]
+                        if len(pri_tr.notes) < max(20, len(sec_tr.notes)):
+                            continue
+                        lo, hi = comfort_range.get(pri_tr.program, (21, 108))
+                        if min(ph_pitches) < lo or max(ph_pitches) > hi:
+                            continue
+                        # 检查主力轨在该乐句时间段内是否空闲无碰撞
+                        has_overlap = any(
+                            (pn.end > ph_start + 0.04 and pn.start < ph_end - 0.04)
+                            for pn in pri_tr.notes
+                        )
+                        if has_overlap:
+                            continue
+                        # 检查前后是否紧贴主力轨的连续旋律线
+                        prev_note = None
+                        next_note = None
+                        for pn in pri_tr.notes:
+                            if pn.end <= ph_start + 0.06:
+                                prev_note = pn
+                            elif pn.start >= ph_end - 0.06 and next_note is None:
+                                next_note = pn
+                                break
+
+                        link_hits = 0
+                        pitch_prox = 0.0
+                        if prev_note is not None and (ph_start - prev_note.end) <= handoff_gap_sec:
+                            dp = abs(ph[0].pitch - prev_note.pitch)
+                            if dp <= 9:
+                                link_hits += 1
+                                pitch_prox += (10 - dp)
+                        if next_note is not None and (next_note.start - ph_end) <= handoff_gap_sec:
+                            dp = abs(next_note.pitch - ph[-1].pitch)
+                            if dp <= 9:
+                                link_hits += 1
+                                pitch_prox += (10 - dp)
+
+                        if link_hits >= 1:
+                            sc = link_hits * 12.0 + pitch_prox + np.log1p(len(pri_tr.notes))
+                            if sc > best_score:
+                                best_score = sc
+                                best_pri = pri_tr
+
+                    if best_pri is not None:
+                        best_pri.notes.extend(ph)
+                        best_pri.notes.sort(key=lambda x: (x.start, x.pitch))
+                        moved = True
+
+                if not moved:
+                    kept_notes.extend(ph)
+            sec_tr.notes = kept_notes
+
+    return [sanitize_track_notes(tr) for tr in working if tr.notes]
+
+
 def estimate_harmonic_velocities_grouped(
     tracks: Sequence[CanonicalTrack],
     waveform: np.ndarray,
     sr: int,
     *,
-    min_vel_bounds: Tuple[int, int] = (34, 50),
+    min_vel_bounds: Tuple[int, int] = (42, 56),
     max_vel: int = 114,
-    poly_gamma: float = 0.35,
+    poly_gamma: float = 0.30,
+    local_blend: float = 0.38,
     force: bool = False,
 ) -> List[CanonicalTrack]:
-    """同一分轨下多条子乐器轨道共享统一 STFT 与全局 dB 标尺的协同力度恢复。
+    """同一分轨下多条子乐器轨道共享统一 STFT 与等响 dB 标尺的双尺度协同力度恢复。
 
-    解决的问题：
-    - 避免同一分轨（如 Wind 拆出的 13 个管乐声部、Strings 的 5 个弦乐声部）各自独立归一化，
-      防止只在强段偶发出现的副轨被错误推到比主奏更高的力度；
-    - 复用钢琴验证成功的 MIDI RP-012 真实物理动态跨度自适应底线（保留澎湃高潮不削峰、弱奏自然柔和）
-      与温和的跨声部并发复音能量补偿，且全分轨仅做一次 STFT 显著提速。
+    关键物理校准：
+    1. 采用 2.8 dB/octave 的乐器 1/f 频谱等响倾斜补偿，彻底防止低音提琴/大提琴因低频物理振幅天生偏大
+       而将高音区主旋律小提琴/长笛压成蚊子声；
+    2. 双尺度融合（62% 全局分轨宏观动态 + 38% 单声部局部起伏）：既保留全曲 pp -> ff 高潮不削峰，
+       又保障高音旋律声部在密集伴奏下清晰明亮。
     """
     if not tracks or waveform.size == 0 or sr <= 0:
         return list(tracks)
@@ -938,11 +1257,11 @@ def estimate_harmonic_velocities_grouped(
         db_fr = 20.0 * np.log10(rms_fr + 1e-6)
         pk_db = float(np.percentile(db_fr, 98)) if db_fr.size else -12.0
         act_db = db_fr[db_fr > (pk_db - 30.0)]
-        orig_span_db = float(np.percentile(act_db, 95) - np.percentile(act_db, 10)) if act_db.size >= 8 else 16.0
+        orig_span_db = float(np.percentile(act_db, 95) - np.percentile(act_db, 10)) if act_db.size >= 8 else 15.0
     else:
-        orig_span_db = 16.0
+        orig_span_db = 15.0
 
-    eff_span_db = float(np.clip(orig_span_db * 1.25, 13.0, 22.0))
+    eff_span_db = float(np.clip(orig_span_db * 1.15, 11.5, 19.5))
     adapt_min_vel = int(round(max_vel * (10.0 ** (-eff_span_db / 40.0))))
     adapt_min_vel = int(np.clip(adapt_min_vel, min_vel_bounds[0], min_vel_bounds[1]))
 
@@ -962,7 +1281,7 @@ def estimate_harmonic_velocities_grouped(
     n_bins, n_frames = mag.shape
     harmonic_weights = (1.0, 0.58, 0.36, 0.24)
 
-    # 3. 汇总全分轨所有子乐器音符的时间表，便于计算跨声部同瞬并发复音数 K_eff
+    # 3. 汇总全分轨所有子乐器音符的时间表，计算跨声部同瞬并发复音数 K_eff
     all_notes_meta: List[Tuple[float, float, int, int]] = []
     for idx in target_indices:
         for n_i, n in enumerate(tracks[idx].notes):
@@ -971,7 +1290,6 @@ def estimate_harmonic_velocities_grouped(
     all_starts = np.array([x[0] for x in all_notes_meta], dtype=np.float64)
     all_ends = np.array([x[1] for x in all_notes_meta], dtype=np.float64)
 
-    # 逐音计算在统一分轨 STFT 下的谐波起音 dB（含温和并发补偿与音区等响补偿）
     per_track_scores: Dict[int, np.ndarray] = {}
     all_scores_concat: List[np.ndarray] = []
 
@@ -1002,7 +1320,6 @@ def estimate_harmonic_velocities_grouped(
             if w_sum > 0.0:
                 energy /= w_sum
 
-            # 统计 t0 时刻整个分轨的近似活跃复音数 K_eff（仅在 2.5s 局部窗口内快速计数）
             w_lo = int(np.searchsorted(all_starts, max(0.0, t0 - 2.5), side="left"))
             w_hi = int(np.searchsorted(all_starts, t0 + 0.04, side="right"))
             if w_hi > w_lo:
@@ -1011,14 +1328,15 @@ def estimate_harmonic_velocities_grouped(
             else:
                 k_eff = 1.0
 
-            register_tilt_db = float(np.clip((float(n.pitch) - 60.0) / 12.0 * 0.65, -2.2, 3.0))
-            poly_comp_db = poly_gamma * 10.0 * np.log10(min(k_eff, 12.0))
+            # 2.8 dB/oct 的 1/f 频谱等响倾斜补偿：消除低音提琴/大提琴对小提琴/长笛高音主旋律的物理幅度碾压
+            register_tilt_db = float(np.clip((float(n.pitch) - 60.0) / 12.0 * 2.8, -3.5, 8.5))
+            poly_comp_db = poly_gamma * 10.0 * np.log10(min(k_eff, 10.0))
             scores[n_i] = 20.0 * np.log10(energy + 1e-7) + register_tilt_db - poly_comp_db
 
         per_track_scores[idx] = scores
         all_scores_concat.append(scores)
 
-    # 4. 使用整条分轨的全局分布统一映射所有子乐器（彻底消除副轨/碎轨反杀主奏的力度倒挂）
+    # 4. 全局等响宏观动态 + 单声部局部动态双尺度融合（兼顾跨声部真实主次与旋律清晰度）
     merged_db = np.concatenate(all_scores_concat) if all_scores_concat else np.array([], dtype=np.float64)
     if merged_db.size <= 1:
         return list(tracks)
@@ -1028,14 +1346,28 @@ def estimate_harmonic_velocities_grouped(
     span = max(max(18.0, orig_span_db), p_hi - p_lo)
     center = 0.5 * (p_lo + p_hi)
     lo_bound = center - 0.5 * span
+    lb = float(np.clip(local_blend, 0.0, 0.6))
 
     out_tracks: List[CanonicalTrack] = list(tracks)
     for idx in target_indices:
         tr = tracks[idx]
         scores = per_track_scores[idx]
-        norm = np.clip((scores - lo_bound) / span, 0.0, 1.0)
-        curved = np.power(norm, 0.92)
-        vels = np.clip(np.round(adapt_min_vel + curved * (max_vel - adapt_min_vel)), 24, 122).astype(np.int32)
+        norm_g = np.clip((scores - lo_bound) / span, 0.0, 1.0)
+        v_global = adapt_min_vel + np.power(norm_g, 0.90) * (max_vel - adapt_min_vel)
+
+        if scores.size >= 8 and lb > 0.0 and len(target_indices) > 1:
+            # 仅对有足够活跃音符的主声部融合局部起伏，避免极弱 2~5 音副轨借局部映射反弹虚高
+            v_local = _map_db_to_velocity(
+                scores, min_vel=adapt_min_vel, max_vel=max_vel, min_span_db=max(20.0, orig_span_db)
+            ).astype(np.float64)
+            # 若该声部在全局里本身明显偏弱（比全局高潮低 > 14 dB），降低局部融合权重防喧宾夺主
+            tr_p90 = float(np.percentile(scores, 90))
+            eff_lb = lb if (p_hi - tr_p90) <= 12.0 else lb * 0.25
+            v_fused = (1.0 - eff_lb) * v_global + eff_lb * v_local
+        else:
+            v_fused = v_global
+
+        vels = np.clip(np.round(v_fused), 32, 122).astype(np.int32)
         new_notes = [
             CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
             for n, v in zip(tr.notes, vels)
@@ -1068,6 +1400,30 @@ _RESIDUAL_SYNTH_AUX_PROGRAMS = frozenset(
 _SAX_PROGRAMS = frozenset({64, 65, 66, 67})
 _ORCHESTRAL_WIND_PROGRAMS = frozenset({56, 57, 58, 60, 61, 68, 69, 70, 71, 72, 73})
 _ORCHESTRAL_STRING_PROGRAMS = frozenset({40, 41, 42, 43, 45, 48, 49})
+
+# 跨主流 GM SoundFont (MuseScore General SF3 & GeneralUser GS SF2) 实测标定的温和固有响度补偿系数：
+# 用于弥合不同 GM 采样间天然存在的 6~13 dB 响度鸿沟（如长号/大号/双簧管/独奏大提琴远响于弦乐合奏/钢琴/合唱），
+# 仅补偿约一半的固有偏移量，保证跨任意 GM 音源/DAW 均自然平衡且绝不削弱高潮。
+_GM_INTRINSIC_LOUDNESS_TRIM: Dict[int, float] = {
+    0: 1.04,  # Acoustic Grand Piano（较柔和，微托）
+    32: 0.88,  # Acoustic Bass（低音采样偏响）
+    33: 0.88,  # Electric Bass
+    42: 0.90,  # Solo Cello（在 SF3/SF2 中比小提琴与弦乐合奏响 +5~6 dB）
+    46: 1.08,  # Orchestral Harp（拨弦较轻，清晰托起）
+    47: 1.10,  # Timpani（交响定音鼓，清晰托起）
+    48: 1.07,  # String Ensemble 1（交响弦乐群主体）
+    49: 1.07,  # String Ensemble 2
+    52: 1.10,  # Choir Aahs（交响大合唱，在 SF3 中天生偏轻 -3.5 dB）
+    56: 0.88,  # Trumpet（穿透力极强）
+    57: 0.80,  # Trombone（SF3 中实测 -25.3 dBFS，天生高出弦乐 +10 dB）
+    58: 0.82,  # Tuba（SF3 中实测 -26.4 dBFS）
+    60: 0.88,  # French Horn（偏响 +5.7 dB）
+    68: 0.84,  # Oboe（尖锐偏响 +7.8 dB）
+    70: 0.86,  # Bassoon（偏响 +6.0 dB）
+    71: 0.88,  # Clarinet
+    72: 0.80,  # Piccolo
+    73: 0.84,  # Flute（SF2/SF3 均偏响 +6~9 dB）
+}
 
 
 def _measure_audio_stem_stats(audio_path: Path) -> Optional[Tuple[float, float]]:
@@ -1178,6 +1534,32 @@ def apply_multistem_mix_intelligence(
     lead_p98 = max(melodic_p98s) if melodic_p98s else None
     mix_p98 = mix_stats[0] if mix_stats is not None else lead_p98
 
+    # 1.5 测量 Wind 相对 Strings 的独立占优时长（秒）：用于精准区分“真管乐（哪怕间奏 8s 萨克斯）”与“流行弦乐串音污染”
+    wind_indep_sec: Optional[float] = None
+    if stem_audio_paths and "wind" in stem_audio_paths and "strings" in stem_audio_paths:
+        try:
+            import soundfile as sf
+
+            w_p = Path(stem_audio_paths["wind"])
+            s_p = Path(stem_audio_paths["strings"])
+            if w_p.is_file() and s_p.is_file():
+                w_sig, sr_w = sf.read(str(w_p), dtype="float32", always_2d=True)
+                s_sig, sr_s = sf.read(str(s_p), dtype="float32", always_2d=True)
+                if sr_w == sr_s and sr_w > 0:
+                    wm = w_sig.mean(axis=1)
+                    sm = s_sig.mean(axis=1)
+                    win = max(1, int(round(0.5 * sr_w)))
+                    nf = min(len(wm), len(sm)) // win
+                    if nf >= 4:
+                        w_fr = np.sqrt(np.mean(wm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+                        s_fr = np.sqrt(np.mean(sm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+                        w_db_fr = 20.0 * np.log10(w_fr + 1e-9)
+                        ref_top = mix_p98 if mix_p98 is not None else (lead_p98 if lead_p98 is not None else -18.0)
+                        # 仅统计 Wind 确实独立领先 Strings 且声音够响（高于全曲峰值 -14 dB）的有效秒数
+                        wind_indep_sec = float(np.sum((w_fr > s_fr * 1.15) & (w_db_fr > ref_top - 14.0)) * 0.5)
+        except Exception:
+            wind_indep_sec = None
+
     # 2. 智能碎轨降噪（仅作用于多轨总谱，严防误删短曲或核心乐器）
     total_notes_all = sum(len(t.notes) for t in working)
     protected_roles = {"vocals", "lead_vocals", "piano", "drums"}
@@ -1198,38 +1580,54 @@ def apply_multistem_mix_intelligence(
         if kept:
             working = kept
 
-    # 3. 跨分轨原曲物理响度锚定（按真实音频电平差经 RP-012 平方定律自然缩放，主角 scale=1.0 不削峰）
-    if balance_velocities and lead_p98 is not None and len(working) >= 2:
-        # 统计每个分轨拆出的活跃子轨数量（多子轨并发叠鸣时给予极温和的叠加补偿，防止合奏轰炸）
-        role_subtrack_counts: Dict[str, int] = {}
+    # 2.5 交响大编制弦乐群防“独奏小提琴锯木头”音色自适应：
+    # 当总谱包含 >=3 条弓弦轨且 Solo Violin(40) 承载了大量 3+ 复音群奏（>=200 音且 3+ 并发占比 >=15%）时，
+    # 说明它实际对应乐团小提琴群而非单把独奏，切换为温润丰满的 GM 48 (String Ensemble 1) 消除锯木头刺耳感。
+    string_track_cnt = sum(
+        1 for tr in working if (tr.role == "strings" or tr.program in _ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 80
+    )
+    if string_track_cnt >= 3:
         for tr in working:
-            if not tr.is_drum:
-                role_subtrack_counts[tr.role] = role_subtrack_counts.get(tr.role, 0) + 1
+            if tr.program == 40 and len(tr.notes) >= 200:
+                # 估算 3+ 复音占比
+                ev_pts: List[Tuple[float, int]] = []
+                for n in tr.notes:
+                    ev_pts.append((n.start, 1))
+                    ev_pts.append((n.end, -1))
+                ev_pts.sort()
+                cur_p = 0
+                poly3_hits = 0
+                for _, d in ev_pts:
+                    cur_p += d
+                    if d > 0 and cur_p >= 3:
+                        poly3_hits += 1
+                if (poly3_hits / float(len(tr.notes))) >= 0.15:
+                    tr.program = 48
 
+    # 3. 跨分轨原曲物理响度锚定 + GM 固有响度均衡（主角 scale=1.0 绝不削峰，次要轨温和自然退让）
+    if balance_velocities and len(working) >= 2:
         for tr in working:
             if tr.is_drum:
                 continue
-            st = role_stats.get(tr.role)
-            if st is None:
-                continue
-            stem_p98, _ = st
-            delta_db = min(0.0, stem_p98 - lead_p98)
-            # 保守指数 gamma=0.72：-6dB -> 0.78×，-12dB -> 0.61×，-15dB -> 0.54×，0dB 主角保持 1.00× 不削峰
-            scale = float(np.clip(10.0 ** ((0.72 * delta_db) / 40.0), 0.50, 1.0))
+            scale = 1.0
+            if lead_p98 is not None:
+                st = role_stats.get(tr.role)
+                if st is not None:
+                    stem_p98, _ = st
+                    delta_db = min(0.0, stem_p98 - lead_p98)
+                    # 温和指数 gamma=0.55、下限 0.62：避免前奏与次要旋律轨被双重压轻，同时高潮主角保持 1.00×
+                    scale = float(np.clip(10.0 ** ((0.55 * delta_db) / 40.0), 0.62, 1.0))
 
-            # 若单一分轨被拆成 >=4 条同时发声的子轨，轻微扣除合奏叠加冗余（最多 -10%，不压扁高潮）
-            sub_cnt = role_subtrack_counts.get(tr.role, 1)
-            if sub_cnt >= 4 and tr.role in ("synth_misc", "other"):
-                scale *= 0.90
-            elif sub_cnt >= 6 and tr.role in ("wind",):
-                scale *= 0.94
+            # 叠加跨主流 SoundFont 实测的温和 GM 固有响度校准（仅作用于 4+ 轨大型合奏总谱，单轨钢琴/二重奏不动）
+            if len(working) >= 4:
+                scale *= _GM_INTRINSIC_LOUDNESS_TRIM.get(tr.program, 1.0)
 
             if abs(scale - 1.0) >= 0.015:
                 for n in tr.notes:
-                    n.velocity = int(np.clip(round(n.velocity * scale), 24, 122))
+                    n.velocity = int(np.clip(round(n.velocity * scale), 30, 122))
 
-    # 4. 方案 A：残余辅助轨智能默认静音（保留全部音符，零信息损失）
-    if auto_mute_aux and len(working) >= 4:
+    # 4. 方案 A：残余辅助轨智能默认静音（保留全部音符，零信息损失；3轨及以上合奏启用，独奏/二重奏绝不干预）
+    if auto_mute_aux and len(working) >= 3:
         has_strings_section = any(
             (tr.role == "strings" or tr.program in _ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 60
             for tr in working
@@ -1262,15 +1660,36 @@ def apply_multistem_mix_intelligence(
                 tr.aux_reason = "残余合成/铺底轨（默认静音，点 M 可一键开启）"
                 continue
 
-            # 规则 4b：极弱伴随/串音分轨（音频能量占比 < 1.8% 且低于主混音 >= 11 dB，且非钢琴/主唱）
+            # 规则 4b：极弱伴随/串音分轨智能静音（零误伤真管乐间奏与流行高潮弦乐！）
+            # - 对 Wind：仅当能量占比 <1.8%、高潮低于主混音 >=12dB 且独立领先 Strings 不足 6 秒时，才判定为弦乐/合成器串音污染；
+            #   只要流行歌里有 >=6 秒真正独立的萨克斯/小号/笛子 Solo，必放行绝不误伤！
+            # - 对 Strings：流行摇滚副歌弦乐可能全曲占比略低但高潮清晰，故要求低于主混音 >=13.5 dB 才判定为极弱串音。
             if tr.role not in ("piano", "vocals", "lead_vocals", "drums") and tr.role in role_stats:
                 stem_p98, _ = role_stats[tr.role]
                 e_share = role_energy_share.get(tr.role, 1.0)
                 ref_p98 = mix_p98 if mix_p98 is not None else lead_p98
-                if ref_p98 is not None and e_share < 0.018 and (stem_p98 - ref_p98) <= -11.0:
-                    tr.default_muted = True
-                    tr.aux_reason = "极弱串音/伴随轨（默认静音，点 M 可一键开启）"
-                    continue
+                if ref_p98 is not None:
+                    rel_db = stem_p98 - ref_p98
+                    if tr.role == "wind":
+                        is_wind_bleed = (
+                            e_share < 0.018
+                            and rel_db <= -12.0
+                            and (wind_indep_sec is None or wind_indep_sec < 6.0)
+                        )
+                        if is_wind_bleed:
+                            tr.default_muted = True
+                            tr.aux_reason = "疑似弦乐/合成器串音污染的弱管乐轨（默认静音，点 M 可开启）"
+                            continue
+                    elif tr.role == "strings":
+                        if e_share < 0.015 and rel_db <= -13.5:
+                            tr.default_muted = True
+                            tr.aux_reason = "极弱串音/伴随轨（默认静音，点 M 可一键开启）"
+                            continue
+                    else:
+                        if e_share < 0.018 and rel_db <= -11.5:
+                            tr.default_muted = True
+                            tr.aux_reason = "极弱串音/伴随轨（默认静音，点 M 可一键开启）"
+                            continue
 
             # 规则 4c：交响管弦编制下，管乐轨里偶发低占比萨克斯泛音副轨默认静音
             if (

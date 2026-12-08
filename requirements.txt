@@ -15,8 +15,12 @@ PySide6==6.8.2
 # audio-separator 的 NumPy 要求；Python 3.11 将自动匹配兼容的 2.x 版本
 numpy>=2,<3
 
-# ONNX Runtime GPU 加速支持（亦用于 ADTOF 鼓组与 OpenVPI GAME 人声转 MIDI 推理）
-onnxruntime-gpu==1.28.0
+# ONNX Runtime GPU 加速支持（CUDA 12 + cuDNN 9 便携运行库，兼容主流 NVIDIA 驱动并赋能 ADTOF 鼓组与 GAME 人声 GPU 推理）
+onnxruntime-gpu==1.22.0
+nvidia-cublas-cu12; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cuda-runtime-cu12; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cufft-cu12; sys_platform == "win32" or sys_platform == "linux"
+nvidia-cudnn-cu12; sys_platform == "win32" or sys_platform == "linux"
 
 # 兼容 transkun / ncls 所需的 pkg_resources（setuptools>=82 已移除该模块）
 setuptools>=68,<82

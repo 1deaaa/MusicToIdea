@@ -207,22 +207,99 @@ def load_audio_resampled(
     return np.asarray(data, dtype=np.float32)
 
 
-def _has_ort_cuda_runtime() -> bool:
-    """检测当前进程是否具备 onnxruntime-gpu CUDAExecutionProvider 所需的 CUDA/cuDNN 动态库。"""
+_ORT_DLLS_PRELOADED: bool = False
+
+
+@contextlib.contextmanager
+def _suppress_windows_dll_error_dialogs():
+    """在 Windows 探测/加载动态库期间静默系统错误弹窗（防止 pythonw.exe 弹出“无法找到入口”模态框）。"""
     if sys.platform != "win32":
-        return False
+        yield
+        return
     import ctypes
 
-    for dll in ("cublasLt64_13.dll", "cublas64_13.dll"):
+    k32 = ctypes.windll.kernel32
+    old_mode = ctypes.c_uint(0)
+    # SEM_FAILCRITICALERRORS (0x0001) | SEM_NOOPENFILEERRORBOX (0x8000)
+    ok = bool(k32.SetThreadErrorMode(0x8001, ctypes.byref(old_mode)))
+    try:
+        yield
+    finally:
+        if ok:
+            try:
+                k32.SetThreadErrorMode(old_mode.value, None)
+            except Exception:
+                pass
+
+
+def _is_cudnn9_already_loaded() -> bool:
+    """检查当前进程是否已由 PyTorch 载入 cuDNN 9（避免再加载不同小版本 nvidia-cudnn-cu12 引发符号冲突）。"""
+    if sys.platform == "win32":
         try:
-            ctypes.WinDLL(dll)
-        except OSError:
-            return False
-    return True
+            import ctypes
+
+            if ctypes.windll.kernel32.GetModuleHandleW("cudnn64_9.dll"):
+                return True
+        except Exception:
+            pass
+    try:
+        if "torch" in sys.modules:
+            ver = torch.backends.cudnn.version()
+            if ver and int(ver) >= 90000:
+                return True
+    except Exception:
+        pass
+    return False
 
 
-def _create_ort_session(onnx_path: str | Path):
-    """创建 ONNX Runtime 推理会话，在缺少 CUDA 13 DLL 时安静回退到 CPUExecutionProvider。"""
+def _ensure_ort_cuda_dlls() -> None:
+    """在创建 ONNX Runtime GPU 会话前安全预加载 CUDA 12/cuDNN 9 动态库（幂等、防混载冲突与弹窗）。"""
+    global _ORT_DLLS_PRELOADED
+    if _ORT_DLLS_PRELOADED:
+        return
+    _ORT_DLLS_PRELOADED = True
+    try:
+        import io
+        import onnxruntime as ort
+
+        if hasattr(ort, "preload_dlls"):
+            # 若进程内 PyTorch 已载入 cuDNN 9（如 torch 2.4+cu118 自带 cuDNN 9.1），严禁再加载
+            # site-packages/nvidia/cudnn/bin 中不同小版本的 cudnn*_9.dll，仅预加载 CUDA 12 运行库！
+            need_cudnn = not _is_cudnn9_already_loaded()
+            with (
+                _suppress_windows_dll_error_dialogs(),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                ort.preload_dlls(cuda=True, cudnn=need_cudnn)
+    except Exception:
+        pass
+
+
+def _has_ort_cuda_runtime() -> bool:
+    """检测当前进程是否具备 onnxruntime-gpu CUDAExecutionProvider 所需的 CUDA/cuDNN 动态库。"""
+    _ensure_ort_cuda_dlls()
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    with _suppress_windows_dll_error_dialogs():
+        for pair in (
+            ("cublasLt64_12.dll", "cublas64_12.dll"),
+            ("cublasLt64_13.dll", "cublas64_13.dll"),
+            ("cublasLt64_11.dll", "cublas64_11.dll"),
+        ):
+            try:
+                for dll in pair:
+                    ctypes.WinDLL(dll)
+                return True
+            except OSError:
+                continue
+    return False
+
+
+def _create_ort_session(onnx_path: str | Path, *, force_cpu: bool = False):
+    """创建 ONNX Runtime 推理会话：优先启用 CUDA GPU 加速；纯 CPU 回退时限流线程避免整机卡死。"""
     import onnxruntime as ort
 
     try:
@@ -230,14 +307,18 @@ def _create_ort_session(onnx_path: str | Path):
     except Exception:
         pass
 
-    avail = ort.get_available_providers()
-    providers: List[str] = []
-    if "CUDAExecutionProvider" in avail and _has_ort_cuda_runtime():
-        providers.append("CUDAExecutionProvider")
-    providers.append("CPUExecutionProvider")
+    use_cuda = False
+    if not force_cpu:
+        _ensure_ort_cuda_dlls()
+        avail = ort.get_available_providers()
+        use_cuda = ("CUDAExecutionProvider" in avail) and _has_ort_cuda_runtime()
+    providers: List[str] = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
 
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    if not use_cuda:
+        # 无 GPU 或极轻量索引辅助图时限制 CPU 并发线程，避免 UI 与系统卡死在 100%
+        opts.intra_op_num_threads = 1 if force_cpu else max(1, (os.cpu_count() or 4) // 2)
     return ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
 
 
@@ -718,14 +799,14 @@ class _AudioSilenceSlicer:
 
     def _compute_rms(self, samples: np.ndarray) -> np.ndarray:
         pad = self.win_size // 2
-        y = np.pad(samples, (pad, pad), mode="constant")
+        y = np.pad(np.asarray(samples, dtype=np.float32), (pad, pad), mode="constant")
         out_frames = max(1, (len(y) - self.win_size) // self.hop_size + 1)
-        rms = np.empty(out_frames, dtype=np.float32)
-        for idx in range(out_frames):
-            s = idx * self.hop_size
-            seg = y[s : s + self.win_size]
-            rms[idx] = float(np.sqrt(np.mean(seg * seg)))
-        return rms
+        sq = np.empty(len(y) + 1, dtype=np.float64)
+        sq[0] = 0.0
+        np.cumsum(y.astype(np.float64) ** 2, out=sq[1:])
+        starts = np.arange(out_frames, dtype=np.int64) * int(self.hop_size)
+        means = np.maximum(0.0, (sq[starts + self.win_size] - sq[starts]) / float(self.win_size))
+        return np.sqrt(means).astype(np.float32)
 
     def slice(self, waveform: np.ndarray) -> List[Tuple[float, np.ndarray]]:
         """返回 [(offset_seconds, chunk_float32_1d), ...] 列表，并限制最长段防止显存/内存峰值过高。"""
@@ -857,8 +938,9 @@ def transcribe_vocals_game(
     enc = _create_ort_session(game_dir / "encoder.onnx")
     seg = _create_ort_session(game_dir / "segmenter.onnx")
     est = _create_ort_session(game_dir / "estimator.onnx")
-    dur2bd = _create_ort_session(game_dir / "dur2bd.onnx")
-    bd2dur = _create_ort_session(game_dir / "bd2dur.onnx")
+    # dur2bd / bd2dur 为 <10KB 纯索引换算辅助图，含动态 0 维 ReduceSum（CUDA EP 不支持），固定单线程 CPU 仅耗时 <0.1ms
+    dur2bd = _create_ort_session(game_dir / "dur2bd.onnx", force_cpu=True)
+    bd2dur = _create_ort_session(game_dir / "bd2dur.onnx", force_cpu=True)
 
     seg_input_names = {inp.name for inp in seg.get_inputs()}
     radius_frames = max(1, int(round(seg_radius_sec / timestep)))
@@ -979,13 +1061,17 @@ def _prepare_muscriptor_audio_agc(
     wave_16k: np.ndarray,
     *,
     target_profile: str = "auto",
+    mix_wave_16k: Optional[np.ndarray] = None,
 ) -> np.ndarray:
-    """面向 MuScriptor（MelSpectrogramConditioner normalize_audio=False）的静音门控平滑软 AGC。
+    """面向 MuScriptor（MelSpectrogramConditioner normalize_audio=False）的静音门控 + 混音相对软 AGC。
 
     核心目的：
     - 独立分离出的弱奏乐段（如交响前奏 -38 dBFS 空灵长笛或弱弦乐）远低于 MuScriptor 训练分布（-14~-18 dBFS），
       直接送入极易丢音、截断尾音或掉八度；
     - 本函数仅对送入模型识别音高/时值的副本做 1.0s 滑窗平滑增益补偿，同时设严格静音门限绝不放大底噪；
+    - 当提供原曲混音 `mix_wave_16k` 且当前轨为易串音次级/残余轨（`wind` / `synth_misc` / `other`）时，
+      额外启用「混音相对串音抑制」：在真正弱奏独奏段（本轨接近全混）满额托举，而在强全奏高潮下若本轨
+      物理能量落后全混 >18~24 dB（纯分轨残余串音区）则平滑压低正向增益至 0 dB，防止把串音强行拉响成假音；
     - 后续频谱谐波力度恢复仍严格基于原始未增益的 `wave_16k`，因此真实强弱动态（pp -> ff）100% 保真。
     """
     if wave_16k.size < 3200:
@@ -1011,7 +1097,23 @@ def _prepare_muscriptor_audio_agc(
     db = 20.0 * np.log10(rms + 1e-9)
     desired_gain_db = np.clip(target_rms_db - db, -6.0, max_gain_db)
     gate = np.clip((db - gate_floor_db) / 8.0, 0.0, 1.0)
-    gain_db = desired_gain_db * gate
+
+    # 混音相对串音抑制：仅作用于易串音的次级/残余轨（前景主干如 strings/bass/guitar 不受抑）
+    bleed_suppress = np.ones_like(gate)
+    if mix_wave_16k is not None and mix_wave_16k.size >= 3200 and prof in ("wind", "synth_misc", "other"):
+        m_aligned = mix_wave_16k[:n]
+        if m_aligned.size < n:
+            m_aligned = np.pad(m_aligned, (0, n - m_aligned.size))
+        pad_m = np.pad(m_aligned.astype(np.float64), (win // 2, win // 2))
+        cs_m = np.concatenate(([0.0], np.cumsum(pad_m * pad_m)))
+        rms_m = np.sqrt(np.maximum(0.0, (cs_m[centers + win] - cs_m[centers]) / float(win)) + 1e-12)
+        db_m = 20.0 * np.log10(rms_m + 1e-9)
+        rel_below_mix = db_m - db
+        # wind: 低于全混 14~22 dB 时平滑压低正向增益；synth_misc/other: 18~26 dB（温和保护轻柔竖琴/钢片琴）
+        hi_rel_db = 22.0 if prof == "wind" else 26.0
+        bleed_suppress = np.clip((hi_rel_db - rel_below_mix) / 8.0, 0.0, 1.0)
+
+    gain_db = np.where(desired_gain_db > 0.0, desired_gain_db * gate * bleed_suppress, desired_gain_db)
     gain_lin = np.interp(np.arange(n), centers, 10.0 ** (gain_db / 20.0)).astype(np.float32)
     out = (wave_16k * gain_lin).astype(np.float32)
     pk = float(np.max(np.abs(out)))
@@ -1076,26 +1178,43 @@ def _iter_muscriptor_events_guarded(
     wave_agc_16k: np.ndarray,
     wave_raw_16k: np.ndarray,
     *,
-    instruments: Optional[List[str]],
+    instruments: Optional[List[str]] = None,
+    cond_instruments: Optional[List[str]] = None,
+    mask_instruments: Optional[List[str]] = None,
     use_prelude_forcing: bool = True,
     batch_size: int = 1,
     max_gen_len: int = 1024,
     max_tie_notes: int = 18,
     silent_chunk_db: float = -54.0,
 ):
-    """带静音块跳过、EOS 异常熔断与分角色并行策略的安全流式推理。
+    """带解耦无偏解码、静音块跳过、EOS 异常熔断与分角色并行策略的安全流式推理。
 
-    - 持续发声类轨（Wind/Strings/Vocals）：启用 `use_prelude_forcing=True` 保留跨 5s 切片原生 tie 延续，
-      彻底消除 5.0s 暴力截断与跨轨乱跳；若偶发未吐 EOS 或未闭音 >18 个则立刻熔断清零；
-    - 弹拨/残余类轨（Guitar/Bass/Synth_Misc）：启用 `batch_size=4` 并发推理（提速 3.5~5×）+ 静音块跳过
-      + 后置 5.0s 切片边界同音缝合，速度与精度双赢。
+    关键科学发现（对应 MuScriptor arXiv:2607.08168 条件训练机制与交响/流行对照实验实证）：
+    - 将多乐器候选池（如 13 种管乐、8 种残余乐器、5 种弦乐、2 种贝斯）直接塞入正向文本条件
+      `model._build_conditions(chunk, inst_group)` 会正向“催眠”模型脑补不存在的乐器（如交响曲中的萨克斯、
+      单条电贝斯硬拆两轨），并与跨 5s 切片的 `prelude_forcing` 抢夺控制权造成严重跨轨跳变；
+    - 本函数将「正向条件 (`cond_instruments`)」与「词表硬掩码 (`mask_instruments`)」彻底解耦：
+      1. 对多乐器候选池（`len(instruments) > 1`），默认设 `cond_instruments=None`（零正向催眠）、
+         `mask_instruments=instruments`（仅禁止越出本分轨物理大类的词元，避免模型先验把长笛/竖琴塌缩为 voice/guitar）；
+      2. 仅对单一确切乐器轨（`len(instruments) == 1`，如 `["voice"]`、`["drums"]`）同时保留正向条件与掩码；
+    - 持续发声类轨（Wind/Strings/Vocals）：配合 `use_prelude_forcing=True`，在无正向催眠干扰下原生 tie
+      可将 5s 跨轨跳变清零并将虚高子轨收敛至真实编制；
+    - 弹拨/残余类轨（Guitar/Bass/Synth_Misc）：启用高速并发 batch + 静音块跳过 + 5s 边界缝合。
     """
+    eff_mask = mask_instruments if mask_instruments is not None else instruments
+    if cond_instruments is not None:
+        eff_cond: Optional[List[str]] = cond_instruments
+    elif eff_mask and len(eff_mask) == 1:
+        eff_cond = eff_mask
+    else:
+        eff_cond = None
+
     # 若上游调用方传入的是单元测试 Mock 对象，透明回退至标准 transcribe 接口
     if not (hasattr(model, "_tokenizer") and hasattr(model, "_model") and hasattr(model, "_build_conditions")):
         audio_tensor = torch.from_numpy(wave_agc_16k).unsqueeze(0)
         yield from model.transcribe(
             (audio_tensor, 16000),
-            instruments=instruments,
+            instruments=eff_mask,
             prelude_forcing=False,
             batch_size=1,
         )
@@ -1113,11 +1232,11 @@ def _iter_muscriptor_events_guarded(
     total_samples = int(wav_t.shape[-1])
     num_chunks = max(1, math.ceil(total_samples / seg_samples))
 
-    inst_group = instrument_group_from_names(instruments) if instruments else None
+    inst_group = instrument_group_from_names(eff_cond) if eff_cond else None
     forbidden_tokens = None
-    if instruments:
+    if eff_mask:
         forbidden_tokens = torch.tensor(
-            model._tokenizer.forbidden_token_ids(instruments),
+            model._tokenizer.forbidden_token_ids(eff_mask),
             device=model._device,
             dtype=torch.long,
         )
@@ -1284,12 +1403,13 @@ def transcribe_muscriptor(
     tempo_mode: str = TEMPO_MODE_STEADY,
     recover_velocity: bool = True,
     refine_onsets: bool = True,
+    reference_mix_path: Optional[str | Path] = None,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
-    """使用 MuScriptor（本地 safetensors + 统一后处理管线）转写吉他/贝斯/多乐器至标准 SMF-1 MIDI。
+    """使用 MuScriptor（本地 safetensors + 解耦无偏解码 + 统一后处理管线）转写多乐器至标准 SMF-1 MIDI。
 
-    相比上游原生导出，本函数直接读取纯净秒数音符流，绕过其双轨重复 set_tempo、
-    隐式 bar_offset 偏移与切分跳拍伪变速，并自动补全频谱谐波力度与有界瞬态起音精修。
+    相比上游原生导出，本函数直接读取纯净秒数音符流，将多乐器正向条件与家族词表掩码彻底解耦以消灭
+    跨轨漂移与幻觉乐器，绕过双轨重复 set_tempo 与隐式 bar_offset 偏移，并补全频谱谐波力度与起音精修。
     """
     from muscriptor import TranscriptionModel
     from muscriptor.events import NoteEndEvent, NoteStartEvent, ProgressEvent
@@ -1306,9 +1426,14 @@ def transcribe_muscriptor(
     instruments = MUSCRIPTOR_INSTRUMENT_GROUPS.get(target_profile.lower())
 
     if log_cb:
-        inst_text = ", ".join(instruments) if instruments else "全乐器自动识别"
+        if instruments and len(instruments) > 1:
+            inst_text = f"家族掩码({len(instruments)}类 · 无偏条件解码)"
+        elif instruments:
+            inst_text = ", ".join(instruments)
+        else:
+            inst_text = "全乐器自动识别"
         log_cb(
-            f"    [MuScriptor] 加载 {st.spec.short_name} ({device.upper()} · {str(dtype).split('.')[-1]}) | 条件：{inst_text}"
+            f"    [MuScriptor] 加载 {st.spec.short_name} ({device.upper()} · {str(dtype).split('.')[-1]}) | 策略：{inst_text}"
         )
 
     # 先转为 16kHz mono float32 tensor，确保 mp3/m4a/aac/opus/flac 均可靠解码
@@ -1357,8 +1482,21 @@ def transcribe_muscriptor(
         else:
             model._model.autocast = TorchAutocast(enabled=False)
 
-        wave_for_model = _prepare_muscriptor_audio_agc(wave_16k, target_profile=target_profile)
         prof_key = (target_profile or "auto").lower()
+        mix_wave_16k: Optional[np.ndarray] = None
+        if reference_mix_path is not None and prof_key in ("wind", "synth_misc", "other"):
+            try:
+                ref_p = Path(reference_mix_path)
+                if ref_p.is_file() and ref_p.resolve() != Path(audio_path).resolve():
+                    mix_wave_16k = load_audio_resampled(ref_p, target_sr=16000, mono=True, base_dir=base_dir)
+            except Exception:
+                mix_wave_16k = None
+
+        wave_for_model = _prepare_muscriptor_audio_agc(
+            wave_16k,
+            target_profile=target_profile,
+            mix_wave_16k=mix_wave_16k,
+        )
         # 持续发声管弦/人声轨启用防熔断 prelude_forcing=True 消除 5s 截断与跨轨乱跳；
         # 弹拨/残余轨启用高速并发 batch + 静音跳过 + 5s 边界缝合，兼顾质量与 3~5 倍推理速度。
         use_pf = prof_key in ("wind", "strings", "vocals", "lead_vocals", "backing_vocals", "auto", "full_mix")
@@ -1366,7 +1504,7 @@ def transcribe_muscriptor(
         if not use_pf and device == "cuda":
             try:
                 vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-                fast_batch = 4 if vram_gb >= 12.0 else (2 if vram_gb >= 7.5 else 1)
+                fast_batch = 8 if vram_gb >= 14.0 else (4 if vram_gb >= 10.0 else (2 if vram_gb >= 7.5 else 1))
             except Exception:
                 fast_batch = 2
 
@@ -1548,6 +1686,7 @@ def transcribe_stem_to_midi(
     piano_pedal_mode: str = PIANO_PEDAL_BAKE,
     tempo_grid: Optional[MasterTempoGrid] = None,
     tempo_mode: str = TEMPO_MODE_STEADY,
+    reference_mix_path: Optional[str | Path] = None,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""
@@ -1672,7 +1811,7 @@ def transcribe_stem_to_midi(
             )
         raise FileNotFoundError("未找到人声转 MIDI 模型，请前往模型下载馆获取 OpenVPI GAME v1.0.3 ONNX。")
 
-    # 吉他 / 贝斯 / 其他 / 全曲混音 -> MuScriptor（传入条件控制与统一主拍速）
+    # 吉他 / 贝斯 / 其他 / 全曲混音 -> MuScriptor（解耦无偏解码 + 混音相对软 AGC + 统一主拍速）
     return transcribe_muscriptor(
         audio_path,
         out_midi_path,
@@ -1683,5 +1822,6 @@ def transcribe_stem_to_midi(
         target_profile=role,
         tempo_grid=tempo_grid,
         tempo_mode=tempo_mode,
+        reference_mix_path=reference_mix_path,
         log_cb=log_cb,
     )

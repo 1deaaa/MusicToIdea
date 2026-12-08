@@ -2509,6 +2509,102 @@ class OtherRefinementTests(unittest.TestCase):
             self.assertIn(sf_id, MODEL_SPECS)
             self.assertIn(sf_id, SOUNDFONT_CARD_GROUPS[0].variant_ids)
 
+    def test_muscriptor_decoupled_unbiased_decoding_and_mix_relative_agc(self) -> None:
+        """验证 MuScriptor 解耦无偏解码（多乐器候选池禁正向催眠、保家族硬掩码）与混音相对软 AGC。"""
+        import numpy as np
+        import torch
+        from core.midi_pipeline import _iter_muscriptor_events_guarded, _prepare_muscriptor_audio_agc
+
+        sr = 16000
+        t3 = np.linspace(0.0, 3.0, sr * 3, endpoint=False, dtype=np.float32)
+
+        # 1) 混音相对软 AGC：
+        #    前半 3s：独奏轻柔长笛（wind=-32dB, mix=-30dB，差仅 2dB -> 应大幅托举 >+10dB）
+        #    后半 3s：全奏高潮串音（wind=-32dB, mix=-8dB，差 24dB -> 应拒绝拉响，维持原低电平）
+        quiet_tone = (0.035 * np.sin(2.0 * np.pi * 880.0 * t3)).astype(np.float32)
+        loud_mix = (0.56 * np.sin(2.0 * np.pi * 440.0 * t3)).astype(np.float32)
+        solo_mix = (0.044 * np.sin(2.0 * np.pi * 880.0 * t3)).astype(np.float32)
+
+        wind_wave = np.concatenate([quiet_tone, quiet_tone])
+        mix_wave = np.concatenate([solo_mix, loud_mix])
+
+        agc_wind = _prepare_muscriptor_audio_agc(wind_wave, target_profile="wind", mix_wave_16k=mix_wave)
+        in_db = 20.0 * np.log10(float(np.sqrt(np.mean(quiet_tone ** 2))) + 1e-9)
+        solo_out_db = 20.0 * np.log10(float(np.sqrt(np.mean(agc_wind[4000 : sr * 3 - 4000] ** 2))) + 1e-9)
+        bleed_out_db = 20.0 * np.log10(float(np.sqrt(np.mean(agc_wind[sr * 3 + 8000 :] ** 2))) + 1e-9)
+        self.assertGreater(solo_out_db, in_db + 10.0)   # 真实轻柔独奏正常抬升
+        self.assertLess(bleed_out_db, in_db + 2.5)      # 落后全混 24 dB 的高潮串音绝不强行放大
+
+        # 前景核心轨（Strings）即使落后全混也不触发次级轨串音压抑
+        agc_str = _prepare_muscriptor_audio_agc(wind_wave, target_profile="strings", mix_wave_16k=mix_wave)
+        str_second_db = 20.0 * np.log10(float(np.sqrt(np.mean(agc_str[sr * 3 + 8000 :] ** 2))) + 1e-9)
+        self.assertGreater(str_second_db, in_db + 10.0)
+
+        # 2) 解耦无偏解码验证（用轻量桩模型拦截 _build_conditions 与 forbidden_token_ids 调用实参）
+        recorded_cond_groups = []
+        recorded_forbidden = []
+
+        class _FakeTokenizer:
+            eos_id = 1
+            frame_rate = 100
+            _vocab = None
+
+            def forbidden_token_ids(self, names):
+                recorded_forbidden.append(list(names))
+                return [99, 100]
+
+            def tie_section_token_ids(self, open_keys):
+                return []
+
+        class _FakeLM:
+            def generate(self, *, prompt, conditions, forbidden_tokens=None, **kwargs):
+                yield torch.tensor([1])  # 立即输出 EOS
+
+        class _FakeMuscModel:
+            _device = torch.device("cpu")
+            _tokenizer = _FakeTokenizer()
+            _model = _FakeLM()
+
+            def _build_conditions(self, chunk_t, inst_group):
+                recorded_cond_groups.append(inst_group)
+                return ["cond"]
+
+            def _instrument_for_program(self, prog):
+                return "flutes"
+
+        fake_m = _FakeMuscModel()
+        sig = (0.2 * np.sin(2.0 * np.pi * 440.0 * t3)).astype(np.float32)
+
+        with mock.patch(
+            "muscriptor.events.decode_model_tokens",
+            side_effect=lambda stream, *_a, **_kw: iter(() if list(stream) else ()),
+        ):
+            # 多乐器候选池（len > 1）：必须 inst_group=None（零正向催眠），但保留 forbidden_tokens（家族掩码）
+            list(
+                _iter_muscriptor_events_guarded(
+                    fake_m,
+                    sig,
+                    sig,
+                    instruments=["flutes", "oboe", "trumpet"],
+                    use_prelude_forcing=True,
+                )
+            )
+            self.assertEqual(recorded_cond_groups[-1], None)
+            self.assertEqual(recorded_forbidden[-1], ["flutes", "oboe", "trumpet"])
+
+            # 单一确切乐器轨（len == 1）：允许同时传正向条件与词表掩码
+            list(
+                _iter_muscriptor_events_guarded(
+                    fake_m,
+                    sig,
+                    sig,
+                    instruments=["voice"],
+                    use_prelude_forcing=True,
+                )
+            )
+            self.assertIsNotNone(recorded_cond_groups[-1])
+            self.assertEqual(recorded_forbidden[-1], ["voice"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

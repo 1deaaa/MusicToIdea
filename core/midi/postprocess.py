@@ -774,6 +774,89 @@ def _map_db_to_velocity(
     return np.clip(vels, 1, 127)
 
 
+def _compute_stft_mag_fast(
+    wave: np.ndarray,
+    sr: int,
+    n_fft: int,
+    hop: int,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """统一高分辨率 STFT 幅度谱计算：长音频自动启用 PyTorch CUDA GPU 加速，短样本/无独显无损回退 SciPy CPU。"""
+    n_fft = int(n_fft)
+    hop = max(1, int(hop))
+    if wave.size >= max(n_fft * 4, int(sr) * 4):
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                dev = torch.device("cuda")
+                with torch.no_grad():
+                    w_t = torch.from_numpy(np.ascontiguousarray(wave, dtype=np.float32)).to(dev)
+                    win = torch.hann_window(n_fft, periodic=True, device=dev, dtype=torch.float32)
+                    z = torch.stft(w_t, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, center=True, return_complex=True)
+                    mag = z.abs().cpu().numpy().astype(np.float32)
+                    del w_t, win, z
+                freqs = np.linspace(0.0, 0.5 * float(sr), mag.shape[0], dtype=np.float64)
+                times = np.arange(mag.shape[1], dtype=np.float64) * (float(hop) / float(sr))
+                return freqs, times, mag
+        except Exception:
+            pass
+
+    from scipy.signal import stft
+
+    freqs, times, zxx = stft(wave, fs=sr, window="hann", nperseg=n_fft, noverlap=n_fft - hop, boundary="zeros")
+    return freqs, times, np.abs(zxx).astype(np.float32)
+
+
+def _compute_onset_flux_fast(
+    wave: np.ndarray,
+    sr: int,
+    n_fft: int,
+    hop: int,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """计算对数频谱正半波通量起音包络（GPU 全链路完成 STFT+对数差分+频轴均值，仅回传 1D 包络）。"""
+    n_fft = int(n_fft)
+    hop = max(1, int(hop))
+    if wave.size >= max(n_fft * 8, int(sr) * 4):
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                dev = torch.device("cuda")
+                with torch.no_grad():
+                    w_t = torch.from_numpy(np.ascontiguousarray(wave, dtype=np.float32)).to(dev)
+                    win = torch.hann_window(n_fft, periodic=True, device=dev, dtype=torch.float32)
+                    z = torch.stft(w_t, n_fft=n_fft, hop_length=hop, win_length=n_fft, window=win, center=True, return_complex=True)
+                    log_mag = torch.log1p(100.0 * z.abs())
+                    diff = torch.clamp(log_mag[:, 1:] - log_mag[:, :-1], min=0.0)
+                    oenv = diff.mean(dim=0).cpu().numpy().astype(np.float32)
+                    n_t = int(z.shape[1])
+                    del w_t, win, z, log_mag, diff
+                times = np.arange(n_t, dtype=np.float64) * (float(hop) / float(sr))
+                env_times = 0.5 * (times[:-1] + times[1:])
+                return env_times, oenv
+        except Exception:
+            pass
+
+    from scipy.signal import stft
+
+    _f, times, zxx = stft(
+        wave,
+        fs=sr,
+        window="hann",
+        nperseg=n_fft,
+        noverlap=n_fft - hop,
+        boundary="zeros",
+        padded=True,
+    )
+    if times.size < 2:
+        return np.array([], dtype=np.float64), np.array([], dtype=np.float32)
+    log_mag = np.log1p(100.0 * np.abs(zxx).astype(np.float32))
+    diff = np.maximum(0.0, log_mag[:, 1:] - log_mag[:, :-1])
+    oenv = np.mean(diff, axis=0)
+    env_times = 0.5 * (times[:-1] + times[1:])
+    return env_times, oenv
+
+
 def estimate_harmonic_velocities(
     track: CanonicalTrack,
     waveform: np.ndarray,
@@ -827,14 +910,10 @@ def estimate_harmonic_velocities(
             aux_reason=str(track.aux_reason or ""),
         )
 
-    # 有音高乐器：高频率分辨率 STFT（n_fft=4096，约 3.9~5.4Hz/bin，轻松区分相邻半音）
-    from scipy.signal import stft
-
+    # 有音高乐器：高频率分辨率 STFT（n_fft=4096，约 3.9~5.4Hz/bin，轻松区分相邻半音，长音频自动走 GPU）
     n_fft = 4096 if sr >= 16000 else 2048
     hop = max(128, int(round(sr * 0.012)))
-    noverlap = n_fft - hop
-    freqs, times, zxx = stft(wave, fs=sr, window="hann", nperseg=n_fft, noverlap=noverlap, boundary="zeros")
-    mag = np.abs(zxx).astype(np.float32)  # [F, T]
+    freqs, times, mag = _compute_stft_mag_fast(wave, sr, n_fft, hop)  # [F, T]
     if mag.size == 0 or times.size == 0:
         return track
 
@@ -1260,7 +1339,7 @@ def consolidate_voice_leading_hops(
             for cand in sec_by_prog.values():
                 cand.notes.sort(key=lambda x: (x.start, x.pitch))
 
-        # 模态 B：流行弦乐合奏占主导（string_ensemble >= 55%）-> 吸收偶发零星独奏碎片（<25% 且非主力）
+        # 模态 B：流行/合奏弦乐占主导（string_ensemble >= 55%）-> 吸收偶发零星独奏碎片（<25% 且非主力）
         elif ens_idxs and section_idxs and bowed_total >= 120 and (ens_total / float(bowed_total)) >= 0.55:
             lead_ens = max((working[i] for i in ens_idxs), key=lambda t: len(t.notes))
             for si in section_idxs:
@@ -1275,6 +1354,35 @@ def consolidate_voice_leading_hops(
                             lead_ens.notes.append(n)
                     sec_tr.notes = []
             lead_ens.notes.sort(key=lambda x: (x.start, x.pitch))
+
+        # 模态 C：单主力独奏弦乐 + 极微碎片（无 ensemble 轨，且某独奏轨占 >=88%，其余碎片 <8% 且 <30 音，常见于流行弦乐垫音）
+        elif (not ens_idxs) and len(section_idxs) >= 2 and bowed_total >= 120:
+            sec_sorted = sorted(section_idxs, key=lambda i: len(working[i].notes), reverse=True)
+            lead_sec = working[sec_sorted[0]]
+            if (len(lead_sec.notes) / float(bowed_total)) >= 0.88:
+                for si in sec_sorted[1:]:
+                    sub_tr = working[si]
+                    if len(sub_tr.notes) < 30 and (len(sub_tr.notes) / float(bowed_total)) < 0.08:
+                        for n in sub_tr.notes:
+                            dup = any(
+                                pn.pitch == n.pitch and abs(pn.start - n.start) <= 0.10
+                                for pn in lead_sec.notes
+                            )
+                            if not dup:
+                                lead_sec.notes.append(n)
+                        sub_tr.notes = []
+                lead_sec.notes.sort(key=lambda x: (x.start, x.pitch))
+                # 若该单轨承载了明显的复音和声（>=20% 双音并发），说明实为弦乐合奏垫音而非单把独奏
+                if lead_sec.program in (40, 41) and len(lead_sec.notes) >= 120:
+                    ev_p = sorted([(n.start, 1) for n in lead_sec.notes] + [(n.end, -1) for n in lead_sec.notes])
+                    cur_c, p2 = 0, 0
+                    for _, d in ev_p:
+                        cur_c += d
+                        if d > 0 and cur_c >= 2:
+                            p2 += 1
+                    if (p2 / float(len(lead_sec.notes))) >= 0.20:
+                        lead_sec.program = 48
+                        lead_sec.name = "string ensemble"
 
     # 阶段 2：Bass 单轨音色锁定（避免同一条贝斯线在 electric bass 与 acoustic bass 之间每 5 秒来回切轨）
     bass_indices = [
@@ -1550,14 +1658,10 @@ def estimate_harmonic_velocities_grouped(
     adapt_min_vel = int(round(max_vel * (10.0 ** (-eff_span_db / 40.0))))
     adapt_min_vel = int(np.clip(adapt_min_vel, min_vel_bounds[0], min_vel_bounds[1]))
 
-    # 2. 全分轨共享一次高分辨率 STFT
-    from scipy.signal import stft
-
+    # 2. 全分轨共享一次高分辨率 STFT（长音频自动走 CUDA GPU）
     n_fft = 4096 if sr >= 16000 else 2048
     hop = max(128, int(round(sr * 0.012)))
-    noverlap = n_fft - hop
-    freqs, times, zxx = stft(wave, fs=sr, window="hann", nperseg=n_fft, noverlap=noverlap, boundary="zeros")
-    mag = np.abs(zxx).astype(np.float32)
+    freqs, times, mag = _compute_stft_mag_fast(wave, sr, n_fft, hop)
     if mag.size == 0 or times.size == 0:
         return list(tracks)
 
@@ -2102,12 +2206,13 @@ def apply_multistem_mix_intelligence(
         else:
             synth_is_residual = is_orchestral_context and has_acoustic_leads and synth_note_ratio < 0.38
 
-        # 交响低音提琴/大提琴已完备且无摇滚鼓密度/电吉他编制的纯交响判定（用于规则 4d 静音重复电贝斯分轨）
+        # 交响低音弦乐（大提琴/低音提琴，或总弦乐群中 <=E3 的低音声部）已完备且无摇滚鼓/电吉他时的纯交响判定
         low_orch_str_notes = [
             n
             for tr in working
-            if (not tr.is_drum) and tr.program in (42, 43)
+            if (not tr.is_drum) and (tr.program in (42, 43) or tr.program in (48, 49))
             for n in tr.notes
+            if (tr.program in (42, 43) or n.pitch <= 52)
         ]
         drum_notes_cnt = sum(len(tr.notes) for tr in working if tr.is_drum)
         song_dur_sec = max((n.end for tr in working for n in tr.notes), default=1.0)
@@ -2301,28 +2406,12 @@ def refine_onsets_to_audio(
     if float(np.max(np.abs(wave))) < 1e-5:
         return track
 
-    from scipy.signal import stft
-
-    # 使用短窗零相位居中 STFT（~32ms 窗、2.5ms 帧移）计算正半波对数频谱通量，
-    # 避免 librosa 默认 n_fft=2048 在 16kHz 下引入 +30ms 的窗长滞后偏移
+    # 使用短窗零相位居中 STFT（~32ms 窗、2.5ms 帧移）计算正半波对数频谱通量（长音频全链路走 CUDA GPU）
     n_fft = 512 if sr <= 22050 else 1024
     hop = max(32, int(round(sr * 0.0025)))
-    _f, times, zxx = stft(
-        wave,
-        fs=sr,
-        window="hann",
-        nperseg=n_fft,
-        noverlap=n_fft - hop,
-        boundary="zeros",
-        padded=True,
-    )
-    if times.size < 8:
+    env_times, oenv = _compute_onset_flux_fast(wave, sr, n_fft, hop)
+    if env_times.size < 7:
         return track
-    log_mag = np.log1p(100.0 * np.abs(zxx).astype(np.float32))
-    # 一阶前向/中心差分：对数能量上升最陡处精准落在真实起音时刻（±2.5ms）
-    diff = np.maximum(0.0, log_mag[:, 1:] - log_mag[:, :-1])
-    oenv = np.mean(diff, axis=0)
-    env_times = 0.5 * (times[:-1] + times[1:])
     frame_sec = float(env_times[1] - env_times[0]) if env_times.size > 1 else float(hop) / float(sr)
 
     # 按起始时间聚类成同步和弦簇

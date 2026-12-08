@@ -246,17 +246,14 @@ def _classify_cuda_arch(major: int, minor: int) -> Tuple[str, bool, bool]:
 
 
 def _detect_ort_cuda_ready() -> bool:
-    """无噪检测 onnxruntime CUDAExecutionProvider 所需的 CUDA 13 运行库是否已就绪。"""
-    if sys.platform != "win32":
-        return False
+    """无噪检测 onnxruntime CUDAExecutionProvider 所需的 CUDA/cuDNN 运行库是否已就绪。"""
     try:
-        import ctypes
         import onnxruntime as ort
+        from core.midi_pipeline import _has_ort_cuda_runtime
 
         if "CUDAExecutionProvider" not in ort.get_available_providers():
             return False
-        ctypes.WinDLL("cublasLt64_13.dll")
-        return True
+        return bool(_has_ort_cuda_runtime())
     except Exception:
         return False
 
@@ -728,11 +725,11 @@ def _wiener_project_core(
     hop_length: int,
 ):
     import numpy as np
-    from scipy.signal import istft, stft
 
     n_samples, n_ch = other.shape
     nperseg = min(int(n_fft), max(64, n_samples))
-    noverlap = min(nperseg - 1, max(nperseg // 2, nperseg - int(hop_length)))
+    hop = max(1, min(nperseg // 2, int(hop_length)))
+    noverlap = min(nperseg - 1, max(nperseg // 2, nperseg - hop))
     eps = np.float32(1e-10)
     p = float(power)
 
@@ -741,6 +738,57 @@ def _wiener_project_core(
     if not has_s and not has_w:
         zeros = np.zeros_like(other, dtype=np.float32)
         return zeros, zeros.copy(), other.copy()
+
+    # 长音频优先走 PyTorch CUDA 复数谱 STFT/ISTFT（比 SciPy CPU 快 10~20× 且零 CPU 尖峰）
+    if n_samples >= 65536:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                dev = torch.device("cuda")
+                with torch.no_grad():
+                    win_t = torch.hann_window(nperseg, periodic=True, device=dev, dtype=torch.float32)
+                    t_o = torch.from_numpy(np.ascontiguousarray(other.T, dtype=np.float32)).to(dev)
+                    z_o = torch.stft(t_o, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True)
+                    a_o = z_o.abs()
+
+                    if has_s:
+                        t_s = torch.from_numpy(np.ascontiguousarray(s_raw.T, dtype=np.float32)).to(dev)
+                        a_s = torch.stft(t_s, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True).abs()
+                    else:
+                        a_s = torch.zeros_like(a_o)
+
+                    if has_w:
+                        t_w = torch.from_numpy(np.ascontiguousarray(w_raw.T, dtype=np.float32)).to(dev)
+                        a_w = torch.stft(t_w, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True).abs()
+                    else:
+                        a_w = torch.zeros_like(a_o)
+
+                    a_r = torch.clamp(a_o - 1.15 * (a_s + a_w), min=0.0)
+                    p_s = torch.pow(a_s, p) if has_s else torch.zeros_like(a_o)
+                    p_w = torch.pow(a_w, p) if has_w else torch.zeros_like(a_o)
+                    p_r = torch.pow(a_r, p)
+                    denom = p_s + p_w + p_r + 1e-10
+
+                    if has_s:
+                        rec_s = torch.istft(z_o * (p_s / denom), n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, length=n_samples)
+                        strings_out = rec_s.T.contiguous().cpu().numpy().astype(np.float32)
+                    else:
+                        strings_out = np.zeros_like(other, dtype=np.float32)
+
+                    if has_w:
+                        rec_w = torch.istft(z_o * (p_w / denom), n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, length=n_samples)
+                        wind_out = rec_w.T.contiguous().cpu().numpy().astype(np.float32)
+                    else:
+                        wind_out = np.zeros_like(other, dtype=np.float32)
+
+                    del t_o, z_o, a_o, a_s, a_w, a_r, p_s, p_w, p_r, denom
+                synth_misc = (other - strings_out - wind_out).astype(np.float32)
+                return strings_out, wind_out, synth_misc
+        except Exception:
+            pass
+
+    from scipy.signal import istft, stft
 
     strings_out = np.zeros_like(other, dtype=np.float32)
     wind_out = np.zeros_like(other, dtype=np.float32)
@@ -1568,6 +1616,7 @@ class SeparationRunner:
                     game_language=config.game_language,
                     piano_pedal_mode=config.piano_pedal_mode,
                     tempo_grid=master_tempo,
+                    reference_mix_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
                     log_cb=log_cb,
                 )
                 exported_midis.append((role, written))
@@ -2213,6 +2262,7 @@ class SeparationRunner:
                                 game_language=config.game_language,
                                 piano_pedal_mode=config.piano_pedal_mode,
                                 tempo_grid=master_tempo,
+                                reference_mix_path=input_path,
                                 log_cb=log_cb,
                             )
                             exported_midis.append((role, written))

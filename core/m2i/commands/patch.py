@@ -20,7 +20,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--patch",
         required=True,
-        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes）",
+        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes/dedup_against_tracks/adjust_durations）",
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")

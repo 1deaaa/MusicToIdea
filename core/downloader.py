@@ -65,9 +65,8 @@ IMPORT_FILENAME_ALIASES = {
     "transkun_2.0.pt": "transkun_v2",
     "musescore_general.sf3": "musescore_general_sf3",
     "musescore_general.sf2": "musescore_general_sf3",
-    "generaluser-gs.sf2": "generaluser_gs_sf2",
-    "generaluser_gs.sf2": "generaluser_gs_sf2",
-    "generaluser gs v2.0.sf2": "generaluser_gs_sf2",
+    "sgm-v2.01-yamahagrand-guit-bass-v2.7.sf2": "sgm_yamaha_grand_sf2",
+    "orpheus_18.06.2020.sf2": "orpheus_hd_sf2",
 }
 
 

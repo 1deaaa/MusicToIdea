@@ -126,6 +126,7 @@ export class PianoRollRenderer {
       onMutateEnd: () => {},
       onAudition: () => {},
       onZoomChange: () => {},
+      onViewChange: () => {},
       onCreateNote: () => null,
       onDeleteNotes: () => {},
     };
@@ -914,6 +915,17 @@ export class PianoRollRenderer {
     this.requestRender();
   }
 
+  getHorizontalViewMetrics() {
+    const doc = this.callbacks.getDocument();
+    const viewW = Math.max(80, this._width - this.KEYS_WIDTH);
+    const visibleSec = viewW / Math.max(10, this.pxPerSec);
+    const wfDur = Number(this.callbacks.getWaveformPeaks?.()?.duration || 0);
+    const docDur = Math.max(8, Number(doc?.duration || 0), wfDur);
+    const totalSec = Math.max(docDur + 4, this.scrollX + visibleSec);
+    const maxScrollX = Math.max(0, totalSec - visibleSec);
+    return { scrollX: this.scrollX, visibleSec, totalSec, maxScrollX };
+  }
+
   _startLoop() {
     const tick = () => {
       const playing = this.callbacks.isPlaying();
@@ -942,6 +954,9 @@ export class PianoRollRenderer {
         this._dirty = false;
         this._renderRoll();
         this._renderLane();
+        if (typeof this.callbacks.onViewChange === "function") {
+          this.callbacks.onViewChange(this.getHorizontalViewMetrics());
+        }
       }
       this._rafId = requestAnimationFrame(tick);
     };

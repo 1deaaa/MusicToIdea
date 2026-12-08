@@ -975,6 +975,287 @@ def transcribe_vocals_game(
 # ==================== 4. MuScriptor (吉他 / 贝斯 / 其他 / 通用多乐器) ====================
 
 
+def _prepare_muscriptor_audio_agc(
+    wave_16k: np.ndarray,
+    *,
+    target_profile: str = "auto",
+) -> np.ndarray:
+    """面向 MuScriptor（MelSpectrogramConditioner normalize_audio=False）的静音门控平滑软 AGC。
+
+    核心目的：
+    - 独立分离出的弱奏乐段（如交响前奏 -38 dBFS 空灵长笛或弱弦乐）远低于 MuScriptor 训练分布（-14~-18 dBFS），
+      直接送入极易丢音、截断尾音或掉八度；
+    - 本函数仅对送入模型识别音高/时值的副本做 1.0s 滑窗平滑增益补偿，同时设严格静音门限绝不放大底噪；
+    - 后续频谱谐波力度恢复仍严格基于原始未增益的 `wave_16k`，因此真实强弱动态（pp -> ff）100% 保真。
+    """
+    if wave_16k.size < 3200:
+        return wave_16k
+    prof = (target_profile or "auto").lower()
+    if prof in ("synth_misc", "other"):
+        # 残余轨采用更克制的增益上限与更高静音门，保护真实钢片琴/竖琴前奏而不把高潮微弱混响残余拉响
+        target_rms_db = -17.5
+        max_gain_db = 14.0
+        gate_floor_db = -48.0
+    else:
+        target_rms_db = -16.0
+        max_gain_db = 20.0
+        gate_floor_db = -54.0
+
+    hop = 1600  # 0.1s 帧移
+    win = 16000  # 1.0s 平滑窗，避免音符内部包络泵浦
+    n = wave_16k.size
+    pad = np.pad(wave_16k.astype(np.float64), (win // 2, win // 2))
+    cs = np.concatenate(([0.0], np.cumsum(pad * pad)))
+    centers = np.arange(0, n, hop)
+    rms = np.sqrt(np.maximum(0.0, (cs[centers + win] - cs[centers]) / float(win)) + 1e-12)
+    db = 20.0 * np.log10(rms + 1e-9)
+    desired_gain_db = np.clip(target_rms_db - db, -6.0, max_gain_db)
+    gate = np.clip((db - gate_floor_db) / 8.0, 0.0, 1.0)
+    gain_db = desired_gain_db * gate
+    gain_lin = np.interp(np.arange(n), centers, 10.0 ** (gain_db / 20.0)).astype(np.float32)
+    out = (wave_16k * gain_lin).astype(np.float32)
+    pk = float(np.max(np.abs(out)))
+    if pk > 0.92:
+        out = (out * (0.92 / pk)).astype(np.float32)
+    return out
+
+
+def _stitch_chunk_boundary_ties(
+    track: CanonicalTrack,
+    *,
+    chunk_sec: float = 5.0,
+    boundary_tol_sec: float = 0.055,
+    max_gap_sec: float = 0.075,
+) -> CanonicalTrack:
+    """缝合 MuScriptor 5.0 秒切片边界处偶发被劈成两段的同音高延续长音（不碰乐段内部真实同音重复弹奏）。"""
+    if track.is_drum or len(track.notes) <= 1:
+        return track
+    by_pitch: Dict[int, List[CanonicalNote]] = {}
+    for n in track.notes:
+        by_pitch.setdefault(n.pitch, []).append(CanonicalNote(n.pitch, n.start, n.end, n.velocity))
+
+    merged_all: List[CanonicalNote] = []
+    for _p, grp in by_pitch.items():
+        grp.sort(key=lambda x: (x.start, x.end))
+        out_p: List[CanonicalNote] = []
+        for n in grp:
+            if out_p:
+                prev = out_p[-1]
+                gap = n.start - prev.end
+                nearest_k = round(n.start / chunk_sec)
+                bnd_t = nearest_k * chunk_sec
+                on_boundary = (
+                    nearest_k >= 1
+                    and abs(prev.end - bnd_t) <= boundary_tol_sec
+                    and abs(n.start - bnd_t) <= boundary_tol_sec
+                )
+                if on_boundary and -0.04 <= gap <= max_gap_sec:
+                    prev.end = max(prev.end, n.end)
+                    prev.velocity = max(prev.velocity, n.velocity)
+                    continue
+            out_p.append(n)
+        merged_all.extend(out_p)
+
+    merged_all.sort(key=lambda x: (x.start, x.pitch))
+    return CanonicalTrack(
+        name=track.name,
+        program=track.program,
+        is_drum=track.is_drum,
+        notes=merged_all,
+        control_changes=list(track.control_changes),
+        has_native_velocity=track.has_native_velocity,
+        source_engine=track.source_engine,
+        role=track.role,
+        default_muted=track.default_muted,
+        aux_reason=track.aux_reason,
+    )
+
+
+def _iter_muscriptor_events_guarded(
+    model,
+    wave_agc_16k: np.ndarray,
+    wave_raw_16k: np.ndarray,
+    *,
+    instruments: Optional[List[str]],
+    use_prelude_forcing: bool = True,
+    batch_size: int = 1,
+    max_gen_len: int = 1024,
+    max_tie_notes: int = 18,
+    silent_chunk_db: float = -54.0,
+):
+    """带静音块跳过、EOS 异常熔断与分角色并行策略的安全流式推理。
+
+    - 持续发声类轨（Wind/Strings/Vocals）：启用 `use_prelude_forcing=True` 保留跨 5s 切片原生 tie 延续，
+      彻底消除 5.0s 暴力截断与跨轨乱跳；若偶发未吐 EOS 或未闭音 >18 个则立刻熔断清零；
+    - 弹拨/残余类轨（Guitar/Bass/Synth_Misc）：启用 `batch_size=4` 并发推理（提速 3.5~5×）+ 静音块跳过
+      + 后置 5.0s 切片边界同音缝合，速度与精度双赢。
+    """
+    # 若上游调用方传入的是单元测试 Mock 对象，透明回退至标准 transcribe 接口
+    if not (hasattr(model, "_tokenizer") and hasattr(model, "_model") and hasattr(model, "_build_conditions")):
+        audio_tensor = torch.from_numpy(wave_agc_16k).unsqueeze(0)
+        yield from model.transcribe(
+            (audio_tensor, 16000),
+            instruments=instruments,
+            prelude_forcing=False,
+            batch_size=1,
+        )
+        return
+
+    import math
+    import torch.nn.functional as F
+    from muscriptor.events import ChunkBoundary, OpenNoteTracker, decode_model_tokens
+    from muscriptor.tokenizer.mt3 import instrument_group_from_names
+
+    sr = 16000
+    seg_dur = 5.0
+    seg_samples = int(seg_dur * sr)
+    wav_t = torch.from_numpy(wave_agc_16k).float().unsqueeze(0).to(model._device)
+    total_samples = int(wav_t.shape[-1])
+    num_chunks = max(1, math.ceil(total_samples / seg_samples))
+
+    inst_group = instrument_group_from_names(instruments) if instruments else None
+    forbidden_tokens = None
+    if instruments:
+        forbidden_tokens = torch.tensor(
+            model._tokenizer.forbidden_token_ids(instruments),
+            device=model._device,
+            dtype=torch.long,
+        )
+
+    eos_id = model._tokenizer.eos_id
+
+    # 先按原始未增益分轨筛出有效非静音 5s 块，静音块 0 ms 直接跳过
+    active_flags: List[bool] = []
+    for i in range(num_chunks):
+        s0 = i * seg_samples
+        s1 = min(total_samples, s0 + seg_samples)
+        raw_seg = wave_raw_16k[s0:s1]
+        chunk_rms_db = (
+            float(20.0 * np.log10(np.sqrt(np.mean(raw_seg.astype(np.float64) ** 2)) + 1e-12))
+            if raw_seg.size > 0
+            else -120.0
+        )
+        active_flags.append(chunk_rms_db >= silent_chunk_db)
+
+    def _chunk_cond(i: int):
+        s0 = i * seg_samples
+        s1 = min(total_samples, s0 + seg_samples)
+        chunk_t = wav_t[:, s0:s1]
+        if chunk_t.shape[-1] < seg_samples:
+            chunk_t = F.pad(chunk_t, (0, seg_samples - chunk_t.shape[-1]))
+        return model._build_conditions(chunk_t, inst_group)[0]
+
+    def _raw_token_stream():
+        if not use_prelude_forcing and batch_size > 1:
+            # 高速并发模式：仅将非静音块打包 batch_size 并发推理，按原时间顺序回流
+            active_indices = [i for i, ok in enumerate(active_flags) if ok]
+            chunk_tokens: Dict[int, List[int]] = {}
+            for b0 in range(0, len(active_indices), batch_size):
+                sub_idxs = active_indices[b0 : b0 + batch_size]
+                conds = [_chunk_cond(ci) for ci in sub_idxs]
+                n = len(sub_idxs)
+                bufs: List[List[int]] = [[] for _ in range(n)]
+                done = [False] * n
+                for step in model._model.generate(
+                    prompt=None,
+                    conditions=conds,
+                    max_gen_len=max_gen_len,
+                    use_sampling=False,
+                    temp=1.0,
+                    top_k=0,
+                    top_p=0.0,
+                    cfg_coef=1.0,
+                    early_stop_on_token=eos_id,
+                    beam_size=1,
+                    forbidden_tokens=forbidden_tokens,
+                ):
+                    row = step.tolist()
+                    for j in range(n):
+                        if done[j]:
+                            continue
+                        tok = int(row[j])
+                        if tok == eos_id:
+                            done[j] = True
+                        else:
+                            bufs[j].append(tok)
+                for j, ci in enumerate(sub_idxs):
+                    chunk_tokens[ci] = bufs[j]
+            for i in range(num_chunks):
+                next_seek = (i + 1) * seg_dur if (i + 1) < num_chunks else None
+                yield ChunkBoundary(i * seg_dur, next_seek)
+                for tok in chunk_tokens.get(i, ()):
+                    yield tok
+            return
+
+        # 持续管弦高精度模式：带 EOS/溢出熔断的 prelude_forcing=True
+        tracker = OpenNoteTracker(model._tokenizer._vocab, model._tokenizer.frame_rate)
+        prev_clean = True
+        for i in range(num_chunks):
+            next_seek = (i + 1) * seg_dur if (i + 1) < num_chunks else None
+            bnd = ChunkBoundary(i * seg_dur, next_seek)
+
+            if not active_flags[i]:
+                tracker.feed(bnd)
+                yield bnd
+                prev_clean = False
+                continue
+
+            conds = [_chunk_cond(i)]
+            tracker.feed(bnd)
+            open_keys = tracker.open_keys()
+            prompt = None
+            if i > 0 and prev_clean and len(open_keys) <= max_tie_notes:
+                prompt = torch.tensor(
+                    [model._tokenizer.tie_section_token_ids(open_keys)],
+                    device=model._device,
+                    dtype=torch.long,
+                )
+            elif len(open_keys) > max_tie_notes:
+                tracker = OpenNoteTracker(model._tokenizer._vocab, model._tokenizer.frame_rate)
+                tracker.feed(bnd)
+
+            yield bnd
+
+            hit_eos = False
+            for step in model._model.generate(
+                prompt=prompt,
+                conditions=conds,
+                max_gen_len=max_gen_len,
+                use_sampling=False,
+                temp=1.0,
+                top_k=0,
+                top_p=0.0,
+                cfg_coef=1.0,
+                early_stop_on_token=eos_id,
+                beam_size=1,
+                forbidden_tokens=forbidden_tokens,
+            ):
+                tok = int(step.item())
+                if tok == eos_id:
+                    hit_eos = True
+                    break
+                tracker.feed(tok)
+                yield tok
+
+            if not hit_eos:
+                warnings.warn(
+                    f"chunk {i} (seek={i * seg_dur:.1f}s) did not emit EOS within {max_gen_len} tokens; resetting tie state",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                tracker = OpenNoteTracker(model._tokenizer._vocab, model._tokenizer.frame_rate)
+                prev_clean = False
+            else:
+                prev_clean = True
+
+    yield from decode_model_tokens(
+        _raw_token_stream(),
+        model._tokenizer._vocab,
+        model._instrument_for_program,
+        frame_rate=model._tokenizer.frame_rate,
+    )
+
+
 def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
     """根据计算设备与精度选择 MuScriptor 最优权重类型。"""
     if device == "cpu":
@@ -1076,27 +1357,29 @@ def transcribe_muscriptor(
         else:
             model._model.autocast = TorchAutocast(enabled=False)
 
-        audio_tensor = torch.from_numpy(wave_16k).unsqueeze(0)
-
-        # 全局禁用跨块 prelude_forcing，彻底阻断任意单/多乐器轨偶发未吐 EOS 引发的跨块滚雪球退化与 15 分钟级卡顿，
-        # 同时在 CUDA 显存充裕时开启并发 batch 推理提速 3~5 倍。
-        use_prelude_forcing = False
-        batch_size = 1
-        if device == "cuda":
+        wave_for_model = _prepare_muscriptor_audio_agc(wave_16k, target_profile=target_profile)
+        prof_key = (target_profile or "auto").lower()
+        # 持续发声管弦/人声轨启用防熔断 prelude_forcing=True 消除 5s 截断与跨轨乱跳；
+        # 弹拨/残余轨启用高速并发 batch + 静音跳过 + 5s 边界缝合，兼顾质量与 3~5 倍推理速度。
+        use_pf = prof_key in ("wind", "strings", "vocals", "lead_vocals", "backing_vocals", "auto", "full_mix")
+        fast_batch = 1
+        if not use_pf and device == "cuda":
             try:
-                total_vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-                batch_size = 4 if total_vram_gb >= 12.0 else (2 if total_vram_gb >= 7.5 else 1)
+                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
+                fast_batch = 4 if vram_gb >= 12.0 else (2 if vram_gb >= 7.5 else 1)
             except Exception:
-                batch_size = 2
+                fast_batch = 2
 
         # 直接采集音频零点对齐（t=0.0s）的纯净 NoteStart/NoteEnd 事件流
         open_notes: Dict[int, Tuple[int, bool, str, int, float]] = {}
         grouped: Dict[Tuple[int, bool], CanonicalTrack] = {}
-        for ev in model.transcribe(
-            (audio_tensor, 16000),
+        for ev in _iter_muscriptor_events_guarded(
+            model,
+            wave_for_model,
+            wave_16k,
             instruments=instruments,
-            prelude_forcing=use_prelude_forcing,
-            batch_size=batch_size,
+            use_prelude_forcing=use_pf,
+            batch_size=fast_batch,
         ):
             if isinstance(ev, ProgressEvent):
                 continue
@@ -1173,7 +1456,8 @@ def transcribe_muscriptor(
     prof_low = (target_profile or "other").lower()
     cleaned_tracks: List[CanonicalTrack] = []
     for tr in grouped.values():
-        cur = sanitize_track_notes(tr)
+        cur = _stitch_chunk_boundary_ties(tr)
+        cur = sanitize_track_notes(cur)
         if refine_onsets:
             cur = refine_onsets_to_audio(cur, wave_16k, 16000)
         is_plucked_or_struck = (

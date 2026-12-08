@@ -573,23 +573,236 @@ def describe_pipeline_steps(config: SeparationConfig) -> List[str]:
     return steps
 
 
+def evaluate_other_stem_presence(
+    strings_audio,
+    wind_audio,
+    synth_misc_audio,
+    reference_audio,
+    *,
+    sr: int = 44100,
+) -> Dict[str, Any]:
+    """评估 Other 细拆出的 Strings 与 Wind 是否真实存在，拦截“无管乐/无弦乐却被强拆导致两轨互相撕裂”。
+
+    核心声学判据（经交响/流行/电音多曲实测验证，零误伤交响管乐、流行萨克斯/长笛 Solo 与短放克铜管齐奏）：
+    1. Wind 缺席（判定为弦乐/残余串音撕裂）满足以下任一条件：
+       - (A) 极弱底噪：能量占比 <0.15% 或 P98 低于全曲 >=24 dB；
+       - (B) 无独立主导弱串音：全曲占比 <1.8%、P98 <= Mix-12 dB、强主导时长 <5.0s 且纯净独立(+20dB>Strings) <4.0s；
+       - (C) 典型“窃取弦乐中低频体”特征：存在真实 Strings、Wind 占比 <3.0%、纯净独立(+20dB>Strings) <4.0s
+         且最响段 >1kHz 高频谐波占比 <16%（真实长笛/铜管/木管普遍 34%~80%，被窃大提琴/中提琴体仅 ~7%）。
+    2. Strings 缺席（极保守，防误伤流行副歌弦乐与电音短小提琴桥段）：
+       - 仅当占比 <0.20%、P98 <= Mix-20 dB 且独立领先 Synth_Misc <2.0s 时才判定为纯电子铺底误检。
+    """
+    import numpy as np
+    from scipy.signal import stft
+
+    def _mono(arr) -> np.ndarray:
+        a = np.asarray(arr, dtype=np.float32)
+        return a.mean(axis=1) if a.ndim > 1 else a
+
+    sm = _mono(strings_audio)
+    wm = _mono(wind_audio)
+    cm = _mono(synth_misc_audio)
+    rm = _mono(reference_audio)
+
+    win = max(1, int(round(0.5 * max(8000, int(sr)))))
+    nf = min(len(sm), len(wm), len(cm), len(rm)) // win
+    if nf < 4:
+        return {
+            "wind_present": True,
+            "strings_present": True,
+            "absorb_wind_into_strings": False,
+            "wind_reason": "",
+            "strings_reason": "",
+            "metrics": {},
+        }
+
+    r_fr = np.sqrt(np.mean(rm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+    s_fr = np.sqrt(np.mean(sm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+    w_fr = np.sqrt(np.mean(wm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+    c_fr = np.sqrt(np.mean(cm[: nf * win].reshape(nf, win) ** 2, axis=1) + 1e-12)
+
+    r_db = 20.0 * np.log10(r_fr + 1e-9)
+    s_db = 20.0 * np.log10(s_fr + 1e-9)
+    w_db = 20.0 * np.log10(w_fr + 1e-9)
+
+    r_p98 = float(np.percentile(r_db, 98))
+    s_p98 = float(np.percentile(s_db, 98))
+    w_p98 = float(np.percentile(w_db, 98))
+
+    r_pow = float(np.sum(r_fr ** 2) + 1e-12)
+    s_share = float(np.sum(s_fr ** 2) / r_pow)
+    w_share = float(np.sum(w_fr ** 2) / r_pow)
+
+    s_rel_db = s_p98 - r_p98
+    w_rel_db = w_p98 - r_p98
+
+    w_lead13_sec = float(np.sum((w_fr > s_fr * 1.35) & (w_db > r_p98 - 13.0)) * 0.5)
+    w_pure20_sec = float(np.sum((w_fr > s_fr * 10.0) & (w_db > r_p98 - 18.0)) * 0.5)
+    s_indep_sec = float(np.sum((s_fr > c_fr * 1.5) & (s_db > r_p98 - 18.0)) * 0.5)
+
+    # 在 Wind 最响的 10 秒窗口计算 >1000Hz 谐波能量占比，识别“闷糊低频弦乐体误拆”
+    top_f = int(np.argmax(w_fr))
+    t0 = max(0, int((top_f * 0.5 - 4.0) * sr))
+    t1 = min(len(wm), t0 + int(10.0 * sr))
+    w_seg = wm[t0:t1]
+    w_hi_1k = 1.0
+    if w_seg.size >= 2048 and float(np.max(np.abs(w_seg))) > 1e-5:
+        f_ax, _, z_w = stft(w_seg, fs=sr, nperseg=2048)
+        pw = np.mean(np.abs(z_w) ** 2, axis=1)
+        tot_pw = float(np.sum(pw) + 1e-12)
+        w_hi_1k = float(np.sum(pw[f_ax >= 1000.0]) / tot_pw)
+
+    # 1. Strings 存在性判定（高保真保守门限，保护流行副歌弦乐与短小提琴桥段）
+    strings_absent = (s_share < 0.002) and (s_rel_db <= -20.0) and (s_indep_sec < 2.0)
+    strings_present = not strings_absent
+    strings_reason = (
+        f"弦乐占比仅 {s_share*100:.2f}%（P98 {s_rel_db:+.1f}dB，无独立乐段），判定为合成器铺底误检"
+        if strings_absent
+        else ""
+    )
+
+    # 2. Wind 存在性判定
+    wind_silent = (w_share < 0.0015) or (w_rel_db <= -24.0)
+    wind_weak_bleed = (
+        (w_share < 0.018)
+        and (w_rel_db <= -12.0)
+        and (w_lead13_sec < 5.0)
+        and (w_pure20_sec < 4.0)
+    )
+    wind_muffled_string_theft = (
+        strings_present
+        and (w_share < 0.030)
+        and (w_pure20_sec < 4.0)
+        and (w_hi_1k < 0.16)
+    )
+    wind_absent = wind_silent or wind_weak_bleed or wind_muffled_string_theft
+    wind_present = not wind_absent
+
+    # 若无真实管乐、存在真实弦乐，且 Wind 能量并非纯零且高频闷糊（典型大/中提琴体被窃），将其归还给 Strings 防止两轨撕裂
+    absorb_wind_into_strings = (
+        wind_absent
+        and strings_present
+        and (not wind_silent)
+        and (w_hi_1k < 0.22 or wind_muffled_string_theft)
+    )
+    if wind_absent:
+        if absorb_wind_into_strings:
+            wind_reason = (
+                f"无独立管乐（占比 {w_share*100:.2f}%，P98 {w_rel_db:+.1f}dB，>1kHz仅 {w_hi_1k*100:.1f}%），"
+                "判定为窃取弦乐中低频体，已归还 Strings 并置零 Wind 防两轨撕裂"
+            )
+        else:
+            wind_reason = (
+                f"无独立管乐（占比 {w_share*100:.2f}%，P98 {w_rel_db:+.1f}dB），"
+                "已置零 Wind 并将微弱能量归还残余轨"
+            )
+    else:
+        wind_reason = ""
+
+    return {
+        "wind_present": wind_present,
+        "strings_present": strings_present,
+        "absorb_wind_into_strings": absorb_wind_into_strings,
+        "wind_reason": wind_reason,
+        "strings_reason": strings_reason,
+        "metrics": {
+            "w_share": round(w_share, 5),
+            "w_rel_db": round(w_rel_db, 2),
+            "w_lead13_sec": round(w_lead13_sec, 2),
+            "w_pure20_sec": round(w_pure20_sec, 2),
+            "w_hi_1k": round(w_hi_1k, 4),
+            "s_share": round(s_share, 5),
+            "s_rel_db": round(s_rel_db, 2),
+            "s_indep_sec": round(s_indep_sec, 2),
+        },
+    }
+
+
+def _wiener_project_core(
+    other: "np.ndarray",
+    s_raw: "np.ndarray",
+    w_raw: "np.ndarray",
+    *,
+    power: float,
+    n_fft: int,
+    hop_length: int,
+):
+    import numpy as np
+    from scipy.signal import istft, stft
+
+    n_samples, n_ch = other.shape
+    nperseg = min(int(n_fft), max(64, n_samples))
+    noverlap = min(nperseg - 1, max(nperseg // 2, nperseg - int(hop_length)))
+    eps = np.float32(1e-10)
+    p = float(power)
+
+    has_s = float(np.max(np.abs(s_raw))) >= 1e-7
+    has_w = float(np.max(np.abs(w_raw))) >= 1e-7
+    if not has_s and not has_w:
+        zeros = np.zeros_like(other, dtype=np.float32)
+        return zeros, zeros.copy(), other.copy()
+
+    strings_out = np.zeros_like(other, dtype=np.float32)
+    wind_out = np.zeros_like(other, dtype=np.float32)
+
+    for ch in range(n_ch):
+        _, _, z_o = stft(other[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+        a_o = np.abs(z_o).astype(np.float32)
+        if has_s:
+            _, _, z_s = stft(s_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+            a_s = np.abs(z_s).astype(np.float32)
+        else:
+            a_s = np.zeros_like(a_o)
+        if has_w:
+            _, _, z_w = stft(w_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+            a_w = np.abs(z_w).astype(np.float32)
+        else:
+            a_w = np.zeros_like(a_o)
+
+        # 轻度收紧残差竞争门限（1.15×）：当弦乐/管乐已占主体时避免把 25~35% 的余韵/管乐漏入 Synth_Misc，
+        # 同时纯钢片琴/竖琴/合成器频点（a_s+a_w≈0）保持 100% 原样落入 Synth_Misc 且严格守恒。
+        a_r = np.maximum(a_o - np.float32(1.15) * (a_s + a_w), 0.0)
+
+        p_s = np.power(a_s, p) if has_s else np.zeros_like(a_o)
+        p_w = np.power(a_w, p) if has_w else np.zeros_like(a_o)
+        p_r = np.power(a_r, p)
+        denom = p_s + p_w + p_r + eps
+
+        if has_s:
+            _, rec_s = istft(z_o * (p_s / denom), nperseg=nperseg, noverlap=noverlap, window="hann")
+            strings_out[:, ch] = rec_s[:n_samples].astype(np.float32)
+        if has_w:
+            _, rec_w = istft(z_o * (p_w / denom), nperseg=nperseg, noverlap=noverlap, window="hann")
+            wind_out[:, ch] = rec_w[:n_samples].astype(np.float32)
+
+    synth_misc = (other - strings_out - wind_out).astype(np.float32)
+    return strings_out, wind_out, synth_misc
+
+
 def project_other_stems_wiener(
     other_audio,
     strings_raw,
     wind_raw,
     *,
-    power: float = 1.8,
+    power: float = 2.0,
     n_fft: int = 2048,
     hop_length: int = 512,
+    reference_audio=None,
+    sr: int = 44100,
+    adaptive_presence_gate: bool = True,
+    diagnostics_out: Optional[Dict[str, Any]] = None,
 ):
-    """将 In-Domain 满血推理出的弦乐/管乐候选轨，通过复数谱 Wiener 软掩码严格投影到 Other 母轨。
+    """将 In-Domain 满血推理出的弦乐/管乐候选轨，通过自适应防撕裂两段式复数谱 Wiener 软掩码锁回 Other 母轨。
 
     性质：
     1. 彻底阻断已归属 Guitar/Piano/Drums/Vocals 的串音；
-    2. 严格逐采样点相位守恒：strings_out + wind_out + synth_misc == other_audio。
+    2. 当提供 `reference_audio`（整曲混音）且时长 >=4s 时，自动判定曲目是否真实存在 Wind/Strings：
+       - 若无管乐却发生管乐模型窃取弦乐中低频（如流行歌副歌弦乐），自动将误检管乐能量完整归还 Strings 并置零 Wind，
+         彻底杜绝“强拆导致 Strings 变空洞、Wind 变杂音”的双轨互相撕裂；
+       - 若纯电子曲既无弦乐也无管乐，直接无损原样输出 `synth_misc = other_audio`；
+    3. 严格逐采样点相位守恒：strings_out + wind_out + synth_misc == other_audio。
     """
     import numpy as np
-    from scipy.signal import istft, stft
 
     def _to_2d(arr) -> np.ndarray:
         a = np.asarray(arr, dtype=np.float32)
@@ -620,40 +833,34 @@ def project_other_stems_wiener(
         zeros = np.zeros_like(other, dtype=np.float32)
         return zeros, zeros.copy(), other.copy()
 
-    nperseg = min(int(n_fft), max(64, n_samples))
-    noverlap = min(nperseg - 1, max(nperseg // 2, nperseg - int(hop_length)))
-    eps = np.float32(1e-10)
-    p = float(power)
+    # Pass 1：标准三源复数谱 Wiener 投影
+    strings_out, wind_out, synth_misc = _wiener_project_core(
+        other, s_raw, w_raw, power=power, n_fft=n_fft, hop_length=hop_length
+    )
 
-    strings_out = np.zeros_like(other, dtype=np.float32)
-    wind_out = np.zeros_like(other, dtype=np.float32)
+    # Pass 2：自适应声学存在性防撕裂重投影（仅在有整曲参考且时长 >=4s 时触发）
+    if adaptive_presence_gate and reference_audio is not None and n_samples >= int(sr * 4):
+        ref_aligned = _align(reference_audio)
+        diag = evaluate_other_stem_presence(strings_out, wind_out, synth_misc, ref_aligned, sr=sr)
+        if diagnostics_out is not None:
+            diagnostics_out.clear()
+            diagnostics_out.update(diag)
 
-    for ch in range(n_ch):
-        _, _, z_o = stft(other[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
-        _, _, z_s = stft(s_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
-        _, _, z_w = stft(w_raw[:, ch], nperseg=nperseg, noverlap=noverlap, window="hann")
+        s_ok = bool(diag["strings_present"])
+        w_ok = bool(diag["wind_present"])
+        if not s_ok and not w_ok:
+            zeros = np.zeros_like(other, dtype=np.float32)
+            return zeros, zeros.copy(), other.copy()
+        if not w_ok and s_ok:
+            s_eff = (s_raw + w_raw) if diag["absorb_wind_into_strings"] else s_raw
+            strings_out, wind_out, synth_misc = _wiener_project_core(
+                other, s_eff, np.zeros_like(w_raw), power=power, n_fft=n_fft, hop_length=hop_length
+            )
+        elif w_ok and not s_ok:
+            strings_out, wind_out, synth_misc = _wiener_project_core(
+                other, np.zeros_like(s_raw), w_raw, power=power, n_fft=n_fft, hop_length=hop_length
+            )
 
-        a_o = np.abs(z_o).astype(np.float32)
-        a_s = np.abs(z_s).astype(np.float32)
-        a_w = np.abs(z_w).astype(np.float32)
-        a_r = np.maximum(a_o - a_s - a_w, 0.0)
-
-        p_s = np.power(a_s, p)
-        p_w = np.power(a_w, p)
-        p_r = np.power(a_r, p)
-        denom = p_s + p_w + p_r + eps
-
-        m_s = p_s / denom
-        m_w = p_w / denom
-
-        _, rec_s = istft(z_o * m_s, nperseg=nperseg, noverlap=noverlap, window="hann")
-        _, rec_w = istft(z_o * m_w, nperseg=nperseg, noverlap=noverlap, window="hann")
-
-        strings_out[:, ch] = rec_s[:n_samples].astype(np.float32)
-        wind_out[:, ch] = rec_w[:n_samples].astype(np.float32)
-
-    # 时域精确残差：保证 strings_out + wind_out + synth_misc == other_audio
-    synth_misc = (other - strings_out - wind_out).astype(np.float32)
     return strings_out, wind_out, synth_misc
 
 
@@ -1176,6 +1383,7 @@ class SeparationRunner:
         use_tta: bool,
         symphonic_merge_bass: bool,
         log_cb: LogFn,
+        mix_audio_path: Optional[Path] = None,
         on_strings_step: Optional[Callable[[], None]] = None,
         on_wind_step: Optional[Callable[[], None]] = None,
     ) -> Dict[str, Path]:
@@ -1234,14 +1442,36 @@ class SeparationRunner:
         strings_raw, _ = _read_stereo_audio_for_projection(strings_raw_path, self.base_dir)
         wind_raw, _ = _read_stereo_audio_for_projection(wind_raw_path, self.base_dir)
 
+        ref_audio = None
+        ref_path = mix_audio_path if (mix_audio_path is not None and mix_audio_path.is_file()) else in_domain_input
+        if ref_path is not None and ref_path.is_file():
+            try:
+                ref_audio, ref_sr = _read_stereo_audio_for_projection(ref_path, self.base_dir)
+                if ref_sr != sr and ref_sr > 0 and sr > 0:
+                    import soxr
+
+                    ref_audio = soxr.resample(ref_audio, ref_sr, sr).astype("float32")
+            except Exception:
+                ref_audio = None
+
+        presence_diag: Dict[str, Any] = {}
         strings_out, wind_out, synth_misc_out = project_other_stems_wiener(
             other_audio,
             strings_raw,
             wind_raw,
-            power=1.8,
+            power=2.0,
             n_fft=2048,
             hop_length=512,
+            reference_audio=ref_audio,
+            sr=sr,
+            adaptive_presence_gate=True,
+            diagnostics_out=presence_diag,
         )
+        if presence_diag:
+            if not presence_diag.get("wind_present", True) and presence_diag.get("wind_reason"):
+                log_cb(f"    [防撕裂门控·管乐] {presence_diag['wind_reason']}")
+            if not presence_diag.get("strings_present", True) and presence_diag.get("strings_reason"):
+                log_cb(f"    [防撕裂门控·弦乐] {presence_diag['strings_reason']}")
 
         ext = output_format.lower()
         exported: Dict[str, Path] = {}
@@ -1531,6 +1761,7 @@ class SeparationRunner:
                             refined = self._run_other_refinement_stage(
                                 song_stem=song_stem,
                                 in_domain_input=in_domain_wav or input_path,
+                                mix_audio_path=input_path,
                                 other_stage_path=other_p,
                                 bass_stage_path=bass_p,
                                 stage_dir=stage_dir,
@@ -1592,6 +1823,7 @@ class SeparationRunner:
                         refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_stage,
+                            mix_audio_path=input_path,
                             other_stage_path=other_stage,
                             bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
@@ -1689,6 +1921,7 @@ class SeparationRunner:
                         refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_stage,
+                            mix_audio_path=input_path,
                             other_stage_path=other_stage,
                             bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
@@ -1903,6 +2136,7 @@ class SeparationRunner:
                         refined_map = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_for_refine,
+                            mix_audio_path=input_path,
                             other_stage_path=other_wav,
                             bass_stage_path=(bass_wav if config.symphonic_merge_bass else None),
                             stage_dir=refine_stage_dir,

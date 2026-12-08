@@ -1481,8 +1481,10 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
             validate_soundfont_file,
         )
 
-        self.assertIn("musescore_general_sf3", SOUNDFONT_MODEL_ORDER)
-        self.assertIn("generaluser_gs_sf2", SOUNDFONT_MODEL_ORDER)
+        self.assertEqual(
+            SOUNDFONT_MODEL_ORDER,
+            ("musescore_general_sf3", "sgm_yamaha_grand_sf2", "orpheus_hd_sf2"),
+        )
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -2239,6 +2241,273 @@ class OtherRefinementTests(unittest.TestCase):
             )
             map_b = {tr.name: tr for tr in res_b}
             self.assertFalse(map_b["flute"].default_muted)
+
+    def test_soft_agc_and_residual_stem_bleed_suppression(self) -> None:
+        """验证 MuScriptor 静音门控软 AGC 与跨分轨 Synth_Misc 残余串音音符级去重。"""
+        import numpy as np
+        import soundfile as sf
+        from core.midi.postprocess import suppress_residual_stem_bleed_notes
+        from core.midi.schema import CanonicalNote, CanonicalTrack
+        from core.midi_pipeline import _prepare_muscriptor_audio_agc
+
+        sr = 16000
+        # 1) 软 AGC：前半 3s 为 -36dB 轻柔独奏笛子，后半 3s 为 -66dB 纯静音底噪
+        t3 = np.linspace(0.0, 3.0, sr * 3, endpoint=False, dtype=np.float32)
+        quiet_flute = (0.022 * np.sin(2.0 * np.pi * 880.0 * t3)).astype(np.float32)
+        silence_floor = (0.0005 * np.sin(2.0 * np.pi * 220.0 * t3)).astype(np.float32)
+        wave = np.concatenate([quiet_flute, silence_floor])
+        agc = _prepare_muscriptor_audio_agc(wave, target_profile="wind")
+        flute_in_db = 20.0 * np.log10(float(np.sqrt(np.mean(quiet_flute ** 2))) + 1e-9)
+        flute_out_db = 20.0 * np.log10(float(np.sqrt(np.mean(agc[: sr * 3] ** 2))) + 1e-9)
+        sil_out_db = 20.0 * np.log10(float(np.sqrt(np.mean(agc[sr * 3 + 8000 :] ** 2))) + 1e-9)
+        self.assertGreater(flute_out_db, flute_in_db + 12.0)  # 弱笛子明显抬升至健康电平
+        self.assertLess(sil_out_db, -55.0)  # 纯底噪绝不放大
+
+        # 2) 跨分轨残余去重：0..4s 为真实前景钢片琴/竖琴（misc响），4..8s 为高潮管弦串音（core远响于misc）
+        t8 = np.linspace(0.0, 8.0, sr * 8, endpoint=False, dtype=np.float32)
+        s_tone = np.sin(2.0 * np.pi * 440.0 * t8).astype(np.float32)
+        wind_wav = np.zeros_like(s_tone)
+        misc_wav = np.zeros_like(s_tone)
+        wind_wav[: sr * 4] = 0.08 * s_tone[: sr * 4]
+        misc_wav[: sr * 4] = 0.14 * s_tone[: sr * 4]  # 0..4s misc 是主角
+        wind_wav[sr * 4 :] = 0.55 * s_tone[sr * 4 :]  # 4..8s 管弦全奏高潮
+        misc_wav[sr * 4 :] = 0.10 * s_tone[sr * 4 :]  # 4..8s misc 落后 >14 dB
+
+        with tempfile.TemporaryDirectory() as td:
+            tdir = Path(td)
+            p_wind = tdir / "wind.wav"
+            p_misc = tdir / "misc.wav"
+            sf.write(str(p_wind), wind_wav, sr)
+            sf.write(str(p_misc), misc_wav, sr)
+
+            tr_wind = CanonicalTrack(
+                name="flutes",
+                program=73,
+                role="wind",
+                notes=[
+                    CanonicalNote(76, 1.0, 2.0, 75),
+                    CanonicalNote(76, 5.0, 6.0, 108),  # 高潮长笛主音
+                ],
+            )
+            tr_harp = CanonicalTrack(
+                name="orchestral harp",
+                program=46,
+                role="synth_misc",
+                notes=[
+                    CanonicalNote(79, 1.0, 1.8, 82),  # 0..4s 真实前景竖琴独音 -> 必保留
+                    CanonicalNote(76, 1.02, 1.8, 80), # 0..4s 前景 misc 响于 wind -> 必保留
+                    CanonicalNote(76, 5.04, 5.8, 72), # 4..8s 高潮重复长笛串音 -> 必剔除
+                    CanonicalNote(64, 6.2, 6.8, 52),  # 4..8s 落后>14dB 弱混响汤底鬼音 -> 必剔除
+                    CanonicalNote(88, 6.5, 7.2, 92),  # 4..8s 高潮极亮独立高音竖琴 -> 必保留
+                ],
+            )
+            cleaned = suppress_residual_stem_bleed_notes(
+                [tr_wind, tr_harp],
+                stem_audio_paths={"wind": p_wind, "synth_misc": p_misc},
+                role_energy_share={"wind": 0.88, "synth_misc": 0.12},
+            )
+            harp_out = [t for t in cleaned if t.name == "orchestral harp"][0]
+            kept_starts = [(round(n.start, 2), n.pitch) for n in harp_out.notes]
+            self.assertEqual(kept_starts, [(1.0, 79), (1.02, 76), (6.5, 88)])
+
+            # 3) 纯电子舞曲（synth_share >= 0.28）绝不误删任何音符
+            edm_cleaned = suppress_residual_stem_bleed_notes(
+                [tr_wind, tr_harp],
+                stem_audio_paths={"wind": p_wind, "synth_misc": p_misc},
+                role_energy_share={"wind": 0.45, "synth_misc": 0.55},
+            )
+            edm_harp = [t for t in edm_cleaned if t.name == "orchestral harp"][0]
+            self.assertEqual(len(edm_harp.notes), 5)
+
+    def test_adaptive_other_stem_presence_gate_prevents_tearing(self) -> None:
+        """验证 Other 细拆自适应存在性防撕裂门控：拦截流行无管乐强拆撕裂弦乐、纯电音无损归还 Synth_Misc，且零误伤真铜管/交响。"""
+        import numpy as np
+        from core.pipeline import evaluate_other_stem_presence, project_other_stems_wiener
+
+        sr = 16000
+        dur = 12.0
+        t = np.linspace(0.0, dur, int(sr * dur), endpoint=False, dtype=np.float32)
+        mix_ref = (0.60 * np.sin(2.0 * np.pi * 220.0 * t) + 0.35 * np.sin(2.0 * np.pi * 880.0 * t)).astype(np.float32)
+
+        # 场景 1：流行测试一模型 —— 真实副歌弦乐 + 管乐模型误拆出的弱闷糊中低频弦乐体（350Hz, -16dB, 无 >1kHz）
+        s_body = (0.09 * np.sin(2.0 * np.pi * 1400.0 * t) + 0.06 * np.sin(2.0 * np.pi * 2200.0 * t)).astype(np.float32)
+        w_stolen = (0.065 * np.sin(2.0 * np.pi * 350.0 * t)).astype(np.float32)
+        other_pop = (s_body + w_stolen).astype(np.float32)
+        diag_pop: dict = {}
+        s_out, w_out, c_out = project_other_stems_wiener(
+            other_pop,
+            s_body,
+            w_stolen,
+            reference_audio=mix_ref,
+            sr=sr,
+            adaptive_presence_gate=True,
+            diagnostics_out=diag_pop,
+        )
+        self.assertTrue(diag_pop["strings_present"])
+        self.assertFalse(diag_pop["wind_present"])
+        self.assertTrue(diag_pop["absorb_wind_into_strings"])
+        # Wind 彻底归零，且被窃低中频完整归还 Strings，同时严格满足相位守恒
+        self.assertLess(float(np.max(np.abs(w_out))), 1e-6)
+        self.assertGreater(float(np.sqrt(np.mean(s_out ** 2))), float(np.sqrt(np.mean(s_body ** 2))) * 1.15)
+        self.assertLess(float(np.max(np.abs((s_out + w_out + c_out)[:, 0] - other_pop))), 1e-5)
+
+        # 场景 2：纯电子舞曲（既无弦乐也无管乐）-> 无损原样返回 synth_misc == other
+        other_edm = (0.35 * np.sin(2.0 * np.pi * 660.0 * t)).astype(np.float32)
+        s_tiny = (0.01 * np.sin(2.0 * np.pi * 660.0 * t)).astype(np.float32)
+        w_tiny = (0.002 * np.sin(2.0 * np.pi * 400.0 * t)).astype(np.float32)
+        diag_edm: dict = {}
+        s2, w2, c2 = project_other_stems_wiener(
+            other_edm,
+            s_tiny,
+            w_tiny,
+            reference_audio=mix_ref,
+            sr=sr,
+            adaptive_presence_gate=True,
+            diagnostics_out=diag_edm,
+        )
+        self.assertFalse(diag_edm["strings_present"])
+        self.assertFalse(diag_edm["wind_present"])
+        self.assertLess(float(np.max(np.abs(s2))), 1e-6)
+        self.assertLess(float(np.max(np.abs(w2))), 1e-6)
+        self.assertLess(float(np.max(np.abs(c2[:, 0] - other_edm))), 1e-6)
+
+        # 场景 3：放克流行含 5 秒纯净独立明亮铜管齐奏（此时 Strings 静音，Wind > +20dB 且富含 >1kHz 谐波）-> 必保留 Wind
+        w_brass = np.zeros_like(t)
+        i0, i1 = int(2.0 * sr), int(7.5 * sr)
+        w_brass[i0:i1] = (0.14 * np.sin(2.0 * np.pi * 520.0 * t[i0:i1]) + 0.14 * np.sin(2.0 * np.pi * 1560.0 * t[i0:i1])).astype(np.float32)
+        s_bridge = np.zeros_like(t)
+        s_bridge[int(8.0 * sr) :] = (0.10 * np.sin(2.0 * np.pi * 1320.0 * t[int(8.0 * sr) :])).astype(np.float32)
+        other_funk = (w_brass + s_bridge).astype(np.float32)
+        diag_funk: dict = {}
+        s3, w3, c3 = project_other_stems_wiener(
+            other_funk,
+            s_bridge,
+            w_brass,
+            reference_audio=mix_ref,
+            sr=sr,
+            adaptive_presence_gate=True,
+            diagnostics_out=diag_funk,
+        )
+        self.assertTrue(diag_funk["wind_present"])
+        self.assertTrue(diag_funk["strings_present"])
+        self.assertGreater(float(np.sqrt(np.mean(w3[i0:i1] ** 2))), 0.08)
+
+    def test_orchestral_convergence_physical_ranges_and_hd_soundfonts(self) -> None:
+        """验证物理音域硬校验、交响/流行双模态弓弦收敛、Bass 音色锁定、同族管乐碎轨收敛、静音属性保真与高清音源注册。"""
+        from core.midi.postprocess import (
+            consolidate_voice_leading_hops,
+            enforce_instrument_physical_ranges,
+            sanitize_track_notes,
+        )
+        from core.midi.schema import CanonicalNote, CanonicalTrack
+        from core.model_catalog import MODEL_SPECS, SOUNDFONT_CARD_GROUPS, SOUNDFONT_MODEL_ORDER
+
+        # 1) 物理音域硬校验：Timpani G6/D6 泛音鬼音被拦截，Clarinet C2/F2 越界低音无损转交圆号，Flutes B7 泛音被拦截
+        tr_timp = CanonicalTrack(
+            name="timpani",
+            program=47,
+            role="synth_misc",
+            notes=[
+                CanonicalNote(38, 1.0, 1.4, 90),  # D2 合法定音鼓
+                CanonicalNote(43, 2.0, 2.4, 92),  # G2 合法定音鼓
+                CanonicalNote(86, 5.0, 5.3, 80),  # D6 物理不可能
+                CanonicalNote(91, 5.5, 5.8, 82),  # G6 物理不可能
+            ],
+        )
+        res_timp = enforce_instrument_physical_ranges([tr_timp], stem_role="synth_misc")
+        self.assertEqual([n.pitch for n in res_timp[0].notes], [38, 43])
+
+        tr_horn = CanonicalTrack(
+            name="french horn",
+            program=60,
+            role="wind",
+            notes=[CanonicalNote(53, i * 0.5, i * 0.5 + 0.4, 88) for i in range(40)],
+        )
+        tr_clar = CanonicalTrack(
+            name="clarinet",
+            program=71,
+            role="wind",
+            notes=[
+                CanonicalNote(64, 1.0, 1.5, 86),  # E4 合法
+                CanonicalNote(36, 6.0, 6.8, 85),  # C2 低于单簧管物理下限 -> 应转交圆号
+                CanonicalNote(41, 7.0, 7.8, 85),  # F2 低于单簧管物理下限 -> 应转交圆号
+            ],
+        )
+        tr_fl = CanonicalTrack(
+            name="flutes",
+            program=73,
+            role="wind",
+            notes=[CanonicalNote(76, 1.0, 1.5, 90), CanonicalNote(107, 2.0, 2.3, 75)],
+        )
+        res_wind_rng = enforce_instrument_physical_ranges([tr_horn, tr_clar, tr_fl], stem_role="wind")
+        wmap = {t.name: t for t in res_wind_rng}
+        self.assertEqual([n.pitch for n in wmap["clarinet"].notes], [64])
+        self.assertIn(41, [n.pitch for n in wmap["french horn"].notes])
+        self.assertEqual([n.pitch for n in wmap["flutes"].notes], [76])
+
+        # 2) 弓弦双模态收敛：交响 5 轨 -> 消除第 5 轨 string_ensemble 归位四部弓弦；流行铺底 -> 合并为 1 条 string ensemble
+        sym_str = [
+            CanonicalTrack(name="violin", program=40, role="strings", notes=[CanonicalNote(76, i * 0.4, i * 0.4 + 0.3, 90) for i in range(80)]),
+            CanonicalTrack(name="viola", program=41, role="strings", notes=[CanonicalNote(60, i * 0.4, i * 0.4 + 0.3, 85) for i in range(60)]),
+            CanonicalTrack(name="cello", program=42, role="strings", notes=[CanonicalNote(48, i * 0.4, i * 0.4 + 0.3, 85) for i in range(60)]),
+            CanonicalTrack(name="contrabass", program=43, role="strings", notes=[CanonicalNote(36, i * 0.4, i * 0.4 + 0.3, 85) for i in range(50)]),
+            CanonicalTrack(
+                name="string ensemble",
+                program=48,
+                role="strings",
+                notes=[CanonicalNote(79, 40.0, 41.0, 88), CanonicalNote(40, 40.0, 41.0, 84)],
+            ),
+        ]
+        res_sym_str = consolidate_voice_leading_hops(sym_str, stem_role="strings")
+        snames = {t.name for t in res_sym_str}
+        self.assertNotIn("string ensemble", snames)
+        self.assertEqual(snames, {"violin", "viola", "cello", "contrabass"})
+
+        pop_str = [
+            CanonicalTrack(name="string ensemble", program=48, role="strings", notes=[CanonicalNote(64, i * 0.4, i * 0.4 + 0.3, 88) for i in range(160)]),
+            CanonicalTrack(name="viola", program=41, role="strings", notes=[CanonicalNote(60, 10.0 + i * 0.5, 10.3 + i * 0.5, 82) for i in range(18)]),
+            CanonicalTrack(name="cello", program=42, role="strings", notes=[CanonicalNote(48, 20.0 + i * 0.5, 20.3 + i * 0.5, 82) for i in range(18)]),
+        ]
+        res_pop_str = consolidate_voice_leading_hops(pop_str, stem_role="strings")
+        self.assertEqual([t.name for t in res_pop_str], ["string ensemble"])
+        self.assertGreaterEqual(len(res_pop_str[0].notes), 190)
+
+        # 3) Bass 单轨音色锁定：无复调 5s 切换合并为 1 条主贝斯轨
+        tr_eb = CanonicalTrack(name="electric bass", program=33, role="bass", notes=[CanonicalNote(40, i * 0.5, i * 0.5 + 0.35, 92) for i in range(60)])
+        tr_ab = CanonicalTrack(name="acoustic bass", program=32, role="bass", notes=[CanonicalNote(43, 35.0 + i * 0.5, 35.35 + i * 0.5, 88) for i in range(15)])
+        res_bass = consolidate_voice_leading_hops([tr_eb, tr_ab], stem_role="bass")
+        self.assertEqual([t.name for t in res_bass], ["electric bass"])
+        self.assertEqual(len(res_bass[0].notes), 75)
+
+        # 4) 同子家族微碎片收敛（铜管碎片归入圆号，木管碎片归入长笛，绝不跨铜/木家族）
+        tr_fl_big = CanonicalTrack(name="flutes", program=73, role="wind", notes=[CanonicalNote(76, i * 0.3, i * 0.3 + 0.25, 90) for i in range(160)])
+        tr_eh_tiny = CanonicalTrack(name="english horn", program=69, role="wind", notes=[CanonicalNote(67, 50.0 + i * 0.5, 50.3 + i * 0.5, 84) for i in range(14)])
+        tr_hn_big = CanonicalTrack(name="french horn", program=60, role="wind", notes=[CanonicalNote(57, i * 0.3, i * 0.3 + 0.25, 90) for i in range(150)])
+        tr_tp_tiny = CanonicalTrack(name="trumpet", program=56, role="wind", notes=[CanonicalNote(69, 60.0 + i * 0.5, 60.3 + i * 0.5, 88) for i in range(16)])
+        res_wconv = consolidate_voice_leading_hops([tr_fl_big, tr_eh_tiny, tr_hn_big, tr_tp_tiny], stem_role="wind")
+        self.assertEqual({t.name for t in res_wconv}, {"flutes", "french horn"})
+
+        # 5) sanitize_track_notes 必须完整保留 default_muted 与 aux_reason
+        tr_muted = CanonicalTrack(
+            name="acoustic guitar",
+            program=24,
+            role="guitar",
+            notes=[CanonicalNote(60, 1.0, 1.5, 70)],
+            default_muted=True,
+            aux_reason="极弱串音/伴随轨",
+        )
+        san = sanitize_track_notes(tr_muted)
+        self.assertTrue(san.default_muted)
+        self.assertEqual(san.aux_reason, "极弱串音/伴随轨")
+
+        # 6) 高清免费音源目录完整性检查（全项目仅保留 MuseScore 38M / SGM 528M / Orpheus 1.2G 三档）
+        self.assertEqual(
+            SOUNDFONT_MODEL_ORDER,
+            ("musescore_general_sf3", "sgm_yamaha_grand_sf2", "orpheus_hd_sf2"),
+        )
+        for sf_id in ("musescore_general_sf3", "sgm_yamaha_grand_sf2", "orpheus_hd_sf2"):
+            self.assertIn(sf_id, MODEL_SPECS)
+            self.assertIn(sf_id, SOUNDFONT_CARD_GROUPS[0].variant_ids)
 
 
 if __name__ == "__main__":

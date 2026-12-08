@@ -158,6 +158,7 @@ class ScoreEditorApp {
 
     this._wireCallbacks();
     this._bindControls();
+    this._bindHorizontalScrollbar();
     this._bindKeyboard();
     this._startClockTicker();
     this._startActivityMeterLoop();
@@ -243,6 +244,11 @@ class ScoreEditorApp {
       rollContainer: q("roll-container"),
       rollCanvas: q("roll-canvas"),
       emptyOverlay: q("empty-overlay"),
+      hscrollBar: q("roll-hscroll-bar"),
+      hscrollTrack: q("roll-hscroll-track"),
+      hscrollThumb: q("roll-hscroll-thumb"),
+      hscrollPlayhead: q("roll-hscroll-playhead"),
+      hscrollLabel: q("roll-hscroll-label"),
       lanePanel: q("lane-panel"),
       laneWrap: q("lane-canvas-wrap"),
       laneCanvas: q("lane-canvas"),
@@ -488,6 +494,10 @@ class ScoreEditorApp {
       },
       onZoomChange: (pct) => {
         this.el.statusZoom.textContent = `缩放 ${pct}%`;
+        this._syncHorizontalScrollbar();
+      },
+      onViewChange: (metrics) => {
+        this._syncHorizontalScrollbar(metrics);
       },
       onCreateNote: (noteSpec, opts = {}) => {
         const tr = this._activeTrack();
@@ -1145,12 +1155,25 @@ class ScoreEditorApp {
       const auxBadgeHtml = tr.is_aux
         ? `<span class="track-aux-badge" title="${escapeHtml(tr.aux_reason || "残余/辅助轨，默认静音，点击 M 可随时开启")}">辅助</span>`
         : "";
+      const volPct = Number.isFinite(Number(tr.volume)) ? Math.max(0, Math.min(150, Math.round(Number(tr.volume)))) : 100;
+      const isActive = idx === this.activeTrackIndex;
+      const volChipHtml = !isActive && volPct !== 100
+        ? `<span class="track-vol-chip" title="此轨单轨音量">${volPct}%</span>`
+        : "";
+      const volRowHtml = isActive
+        ? `<div class="track-vol-row" data-act="vol-row">
+             <span class="track-vol-lbl" data-act="vol-reset" title="双击重置此轨音量为 100%">音量</span>
+             <input class="track-vol-slider" data-act="vol-slider" type="range" min="0" max="150" value="${volPct}" title="调节此乐器单轨音量（0% ~ 150%，双击恢复 100%）" />
+             <span class="track-vol-val">${volPct}%</span>
+           </div>`
+        : "";
       item.innerHTML = `
         <div class="track-play-glow"></div>
         <div class="track-top">
           <span class="track-swatch" style="background:${pal.fill}"></span>
           <span class="track-name" title="${escapeHtml(tr.name)}">${escapeHtml(tr.name)}</span>
           ${auxBadgeHtml}
+          ${volChipHtml}
           <span class="track-count">${tr.notes.length}</span>
           <button class="track-del-btn" data-act="delete" title="删除此乐器轨 (可 Ctrl+Z 撤销)">×</button>
         </div>
@@ -1161,7 +1184,41 @@ class ScoreEditorApp {
             <button class="ms-btn ${tr.solo ? "solo" : ""}" data-act="solo" title="独奏此轨">S</button>
           </div>
         </div>
+        ${volRowHtml}
       `;
+
+      // 单轨音量滑块实时响应（阻止冒泡避免触发卡片重绘，支持双击复位 100%）
+      const volSlider = item.querySelector(".track-vol-slider");
+      const volValEl = item.querySelector(".track-vol-val");
+      const volLblEl = item.querySelector(".track-vol-lbl");
+      if (volSlider) {
+        const applyVol = (nextVal) => {
+          const clean = Math.max(0, Math.min(150, Math.round(Number(nextVal) || 0)));
+          tr.volume = clean;
+          volSlider.value = String(clean);
+          if (volValEl) volValEl.textContent = `${clean}%`;
+          this.audioEngine.syncTrackVolume(idx);
+        };
+        volSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
+        volSlider.addEventListener("click", (e) => e.stopPropagation());
+        volSlider.addEventListener("input", (e) => {
+          e.stopPropagation();
+          applyVol(e.target.value);
+        });
+        volSlider.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          applyVol(100);
+          this.showToast(`「${tr.name}」音量已重置为 100%`);
+        });
+        if (volLblEl) {
+          volLblEl.addEventListener("click", (e) => e.stopPropagation());
+          volLblEl.addEventListener("dblclick", (e) => {
+            e.stopPropagation();
+            applyVol(100);
+            this.showToast(`「${tr.name}」音量已重置为 100%`);
+          });
+        }
+      }
 
       const glowEl = item.querySelector(".track-play-glow");
       if (glowEl && this._trackGlowLevels[idx] > 0.01) {
@@ -1208,6 +1265,10 @@ class ScoreEditorApp {
           this.roll.requestRender();
           return;
         }
+        if (act === "vol-row" || act === "vol-slider" || act === "vol-reset") {
+          ev.stopPropagation();
+          return;
+        }
         this.activeTrackIndex = idx;
         this.roll.selectedIds.clear();
         this._scheduleUiContextSync(false);
@@ -1224,6 +1285,135 @@ class ScoreEditorApp {
 
   _syncTrackInspector() {
     // 乐器属性已直接融合到每张轨道卡片与右键选择器中
+  }
+
+  _bindHorizontalScrollbar() {
+    const track = this.el.hscrollTrack;
+    const thumb = this.el.hscrollThumb;
+    if (!track || !thumb) return;
+
+    let dragState = null;
+
+    const scrollToClientX = (clientX, { grabOffsetPx = null } = {}) => {
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 4) return;
+      const m = this.roll.getHorizontalViewMetrics();
+      const thumbW = thumb.getBoundingClientRect().width || 32;
+      const travel = Math.max(1, rect.width - thumbW);
+      let leftPx;
+      if (grabOffsetPx !== null) {
+        leftPx = clientX - rect.left - grabOffsetPx;
+      } else {
+        leftPx = clientX - rect.left - thumbW * 0.5;
+      }
+      const ratio = Math.max(0, Math.min(1, leftPx / travel));
+      this.roll.scrollX = ratio * m.maxScrollX;
+      this.roll.requestRender();
+    };
+
+    thumb.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const thumbRect = thumb.getBoundingClientRect();
+      dragState = {
+        pointerId: e.pointerId,
+        grabOffsetPx: e.clientX - thumbRect.left,
+      };
+      thumb.classList.add("dragging");
+      try {
+        thumb.setPointerCapture(e.pointerId);
+      } catch (_err) {
+        // 忽略
+      }
+    });
+
+    const onMove = (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      scrollToClientX(e.clientX, { grabOffsetPx: dragState.grabOffsetPx });
+    };
+
+    const onUp = (e) => {
+      if (!dragState || e.pointerId !== dragState.pointerId) return;
+      dragState = null;
+      thumb.classList.remove("dragging");
+      try {
+        thumb.releasePointerCapture(e.pointerId);
+      } catch (_err) {
+        // 忽略
+      }
+    };
+
+    thumb.addEventListener("pointermove", onMove);
+    thumb.addEventListener("pointerup", onUp);
+    thumb.addEventListener("pointercancel", onUp);
+
+    track.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || e.target === thumb) return;
+      e.preventDefault();
+      scrollToClientX(e.clientX);
+      const thumbRect = thumb.getBoundingClientRect();
+      dragState = {
+        pointerId: e.pointerId,
+        grabOffsetPx: e.clientX - thumbRect.left,
+      };
+      thumb.classList.add("dragging");
+      try {
+        thumb.setPointerCapture(e.pointerId);
+      } catch (_err) {
+        // 忽略
+      }
+    });
+
+    // 在滑块栏上滚轮也能顺滑横向移动全局时间轴
+    this.el.hscrollBar?.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const m = this.roll.getHorizontalViewMetrics();
+        const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+        const stepSec = Math.max(0.4, m.visibleSec * 0.18) * Math.sign(delta);
+        this.roll.scrollX = Math.max(0, Math.min(m.maxScrollX, this.roll.scrollX + stepSec));
+        this.roll.requestRender();
+      },
+      { passive: false }
+    );
+  }
+
+  _syncHorizontalScrollbar(metrics = null) {
+    const track = this.el.hscrollTrack;
+    const thumb = this.el.hscrollThumb;
+    const playEl = this.el.hscrollPlayhead;
+    const lblEl = this.el.hscrollLabel;
+    if (!track || !thumb || !this.roll) return;
+
+    const m = metrics || this.roll.getHorizontalViewMetrics();
+    const trackW = track.clientWidth;
+    if (trackW <= 4) return;
+
+    const visRatio = Math.max(0.03, Math.min(1, m.visibleSec / Math.max(1, m.totalSec)));
+    const thumbW = Math.max(28, Math.min(trackW, Math.round(trackW * visRatio)));
+    const travel = Math.max(0, trackW - thumbW);
+    const posRatio = m.maxScrollX > 1e-4 ? Math.max(0, Math.min(1, m.scrollX / m.maxScrollX)) : 0;
+    const leftPx = Math.round(travel * posRatio);
+
+    thumb.style.width = `${thumbW}px`;
+    thumb.style.transform = `translate3d(${leftPx}px, 0, 0)`;
+
+    const playT = this.audioEngine ? this.audioEngine.getPlayheadTime() : 0;
+    if (playEl) {
+      const pRatio = Math.max(0, Math.min(1, playT / Math.max(1, m.totalSec)));
+      playEl.style.left = `${Math.round(trackW * pRatio)}px`;
+    }
+
+    if (lblEl) {
+      const fmt = (sec) => {
+        const s = Math.max(0, Math.floor(sec));
+        return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+      };
+      const songDur = Math.max(0, Number(this.doc?.duration || 0), Number(this.audioEngine?.refWaveformDuration || 0));
+      lblEl.textContent = `${fmt(m.scrollX)} / ${fmt(songDur)}`;
+    }
   }
 
   addNewTrackWithInstrument(inst) {

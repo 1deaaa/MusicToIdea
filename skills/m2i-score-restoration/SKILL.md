@@ -54,21 +54,26 @@ description: 基于权威乐理、管弦配器学与 MIR 声学双证的大模�
 - **场景 A（抢救被整轨静音的真实短段落）**：如流行/电子歌曲中存在 4–8 小节真实铜管齐奏（Brass Stab）或短长笛/萨克斯间奏，因全曲能量占比极低被默认静音。
   1. 用 `m2i inspect --track "<轨名>"` 观察其音符是否集中在特定乐段（例如第 5–12 小节密度高、音高规整成和声齐奏），且在对应分轨音频上跑 `m2i audit --track "<轨名>" --audio "<对应分轨.wav>" --scope matched_stem`；
   2. 若确认某几个小节真实存在且和声匹配，则先用 `keep_bars` 仅保留这几个真实小节（清除其余 90% 的串音小节），再用 `unmute_track` 重新开启！
-- **场景 B（净化开启轨中的串音空档）**：如交响乐中的木管/钢琴/电贝斯在静默或弦乐独奏段出现了极弱串音，经 `m2i audit` 确认对应小节属于 `bleed_bars` 或 `midi_only_pcs`，用 `delete_bars` 或带 `max_velocity` / `pitch_classes` 过滤的 `prune_notes` 精准剔除。
+- **场景 B（净化开启轨中的串音空档与残余重复）**：
+  - 若 `m2i lint` 报 `cross_track_bleed_duplicates`（例如交响曲中 `Synth_Misc` 的 `orchestral harp` 在前奏是真实钢片琴/竖琴，但在高潮全奏段落混入了 40%+ 的管弦残余二次重复），**绝不粗暴整轨静音**！改用 `dedup_against_tracks` 仅在高潮/稠密小节区间（如 `bars: "40-120"`）剥离与核心轨重复的音符，完好保住前奏与间奏的真实竖琴/钢片琴；
+  - 若某开启轨在静默或弦乐独奏段出现了极弱串音，经 `m2i audit` 确认对应小节属于 `bleed_bars` 或 `midi_only_pcs`，用 `delete_bars` 或带 `max_velocity` / `pitch_classes` 过滤的 `prune_notes` 精准剔除。
 
 ---
 
-### S3 · 配器与声部归属整合（终结跨轨乱跳与音色错配）
+### S3 · 配器归属、弦乐/管乐时值与音色精修
 > 联动只读技能：`skills/mc-orchestration/SKILL.md`（及 `reference.md` 音域/编制表）、`skills/mc-texture-layering/SKILL.md`、`skills/mc-style-cinematic/SKILL.md`。
 
 1. **跨轨旋律乱跳整合**：检查同声学子家族（弓弦 / 木管 / 铜管 / 吉他 / 贝斯）是否存在 2–4 小节的短碎片在两把同族乐器间反复横跳（如双簧管与英国管交替、独奏小提琴与中提琴交替）：
    - 核对主载轨的物理舒适音域（Tessitura，见 [`reference.md`](reference.md) 第三节）与时间空闲状态；
    - 用 `move_notes`（按小节迁移）或 `merge_tracks`（整轨无损吸收且自动去重）合并回真正的主奏乐器。
-2. **断裂长音缝合**：若弓弦或管乐持续旋律在 5 秒切片边界或强混响处被劈裂为多段短音，用 `legato_stitch`（容差 `0.12–0.16s`）恢复连奏呼吸。
+2. **弦乐/管乐个别音符时值与断裂长音精修**：
+   - 当 `m2i lint` 提示 `clipped_sustained_durations` 或人耳/代理听觉发现弦乐连奏段个别音符时值过短被截断时：先对照原声包络确认是真实跳弓（Spiccato）还是转谱截断；
+   - 确认属异常截断的乐段，用 `adjust_durations`（如 `min_duration_sec: 0.14` / `legato_fill_gap_sec: 0.08`）按小节精准恢复饱满时值，绝不破坏未选中段落的真实断奏颗粒感；同音高 5 秒切片断裂用 `legato_stitch`（容差 `0.12–0.16s`）缝合。
 3. **编制化音色校准**：
    - 交响大编制多复音小提琴群（若仍为 `40 Violin` 且并发和声厚重）→ `set_program: 48`（`String Ensemble 1`）；
-   - 流行/电子中误标为 `46 Orchestral Harp` 的拨弦合成器或杂散高频泛音 → 结合分轨音频与 `audit` 判断应静音、换 `81/88/89` 还是保留；
-   - 交响乐中若同时出现 `acoustic bass (32)` 与 `electric bass (33)`（非跨界摇滚交响）且与 `contrabass (43)` 高度重叠 → 核查分轨与低频掩蔽，必要时合并去重或调整音色为 `43 Contrabass`。
+   - 交响前奏空灵钢片琴/钟琴被转成 `46 Orchestral Harp` 时，可按实际音色特征评估是否改为 `8 Celesta` 或保留竖琴；
+   - 交响乐中若同时出现 `acoustic bass (32)`、`electric bass (33)` 与 `contrabass (43)` 高度重叠 → 清理高频串音后合并去重入 `contrabass (43)`，消除非交响电贝斯拨弦与低中频浑浊；
+   - 交响无演唱纯器乐曲中 `Vocals (GAME)` 误检的超音域小提琴（`> C6`）或低音大提琴串音（`< C3`）→ 经分轨 `audit` 核验后精准 `prune_notes` 或整轨静音。
 
 ---
 

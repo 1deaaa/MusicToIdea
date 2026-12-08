@@ -479,6 +479,54 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             self.assertEqual(oboe_pitches.count(69), 1)  # 断裂长音已缝合为 1 音
             self.assertEqual(oboe_pitches.count(72), 2)  # Bar2 拉回的 72 + Bar3 合并入的 72
 
+            # 3) 验证新增原子操作：dedup_against_tracks + adjust_durations 与新增 lint 诊断
+            tr_vln = CanonicalTrack(
+                name="violin",
+                program=48,
+                role="strings",
+                notes=[
+                    CanonicalNote(72 + (i % 5), i * 0.25, i * 0.25 + 0.05, 86)  # 50ms 截断短音
+                    for i in range(30)
+                ],
+            )
+            tr_fl = CanonicalTrack(
+                name="flutes",
+                program=73,
+                role="wind",
+                notes=[CanonicalNote(84 + (i % 4), i * 0.5, i * 0.5 + 0.4, 88) for i in range(24)],
+            )
+            # 竖琴前半为独立音符，后半 20 音完全复制 violin 的同音同起音（触发 cross_track_bleed_duplicates）
+            harp_notes = [CanonicalNote(60, i * 0.5, i * 0.5 + 0.35, 80) for i in range(4)] + [
+                CanonicalNote(72 + (i % 5), i * 0.25 + 0.02, i * 0.25 + 0.20, 72) for i in range(10, 30)
+            ]
+            tr_harp = CanonicalTrack(name="orchestral harp", program=46, role="synth_misc", notes=harp_notes)
+            src2 = root / "orch_bleed.mid"
+            out2 = root / "orch_clean.mid"
+            export_canonical_tracks_to_midi([tr_vln, tr_fl, tr_harp], src2, tempo_grid=grid)
+
+            lint2 = run_cli(["lint", "--file", str(src2)], repo_root=root)
+            codes2 = {iss["code"] for iss in lint2.data["issues"]}
+            self.assertIn("cross_track_bleed_duplicates", codes2)
+            self.assertIn("clipped_sustained_durations", codes2)
+
+            patch2 = root / "patch2.json"
+            patch2.write_text(
+                json.dumps(
+                    {
+                        "operations": [
+                            {"op": "dedup_against_tracks", "track": "orchestral harp", "reference_tracks": ["violin"], "onset_tol_sec": 0.12},
+                            {"op": "adjust_durations", "track": "violin", "min_duration_sec": 0.16, "legato_fill_gap_sec": 0.10},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            r_p2 = run_cli(["patch", "--file", str(src2), "--patch", str(patch2), "--out", str(out2), "--no-audit"], repo_root=root)
+            self.assertTrue(r_p2.ok, r_p2.error)
+            re2 = {t.name: t for t in read_midi_to_canonical_tracks(out2)}
+            self.assertEqual(len(re2["orchestral harp"].notes), 4)  # 仅保留独立 4 音，20 个串音重复全部清除
+            self.assertGreaterEqual(min(n.end - n.start for n in re2["violin"].notes), 0.15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

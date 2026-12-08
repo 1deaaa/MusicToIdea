@@ -498,6 +498,119 @@ def apply_score_patch(
             dirty_indices.add(ti)
             op_results.append(PatchOpResult(idx, op, f"向 {tr.name} 补全 {added} 个漏检音符", added, [tr.name]))
 
+        elif op == "dedup_against_tracks":
+            ti = _resolve_single_track(working, raw_op.get("track"))
+            ref_selectors = raw_op.get("reference_tracks") or []
+            if isinstance(ref_selectors, str):
+                ref_selectors = [ref_selectors]
+            ref_indices: Set[int] = set()
+            if ref_selectors:
+                for sel in ref_selectors:
+                    ref_indices.update(resolve_track_indices(working, str(sel)))
+            else:
+                # 缺省对照所有其他开启发声的非鼓轨
+                ref_indices = {
+                    ri for ri, rtr in enumerate(working)
+                    if ri != ti and not rtr.is_drum and not rtr.default_muted
+                }
+            ref_indices.discard(ti)
+            bars = parse_bar_set(raw_op.get("bars"))
+            tol = float(raw_op.get("onset_tol_sec", 0.12))
+            inside_sustain = bool(raw_op.get("inside_sustain", False))
+            max_vel = int(raw_op["max_velocity"]) if raw_op.get("max_velocity") is not None else None
+
+            ref_by_pitch: Dict[int, List[Tuple[float, float]]] = {}
+            for ri in ref_indices:
+                for rn in working[ri].notes:
+                    ref_by_pitch.setdefault(rn.pitch, []).append((rn.start, rn.end))
+            for ivs in ref_by_pitch.values():
+                ivs.sort()
+
+            tr = working[ti]
+            kept: List[CanonicalNote] = []
+            removed = 0
+            for n in tr.notes:
+                in_scope = (bars is None or _note_bar(n, grid) in bars) and (max_vel is None or n.velocity <= max_vel)
+                is_dup = False
+                if in_scope:
+                    for cs, ce in ref_by_pitch.get(n.pitch, ()):
+                        if cs > n.start + tol:
+                            break
+                        if abs(cs - n.start) <= tol or (inside_sustain and cs - 0.06 <= n.start <= ce + 0.06):
+                            is_dup = True
+                            break
+                if is_dup:
+                    removed += 1
+                else:
+                    kept.append(n)
+            tr.notes = kept
+            dirty_indices.add(ti)
+            op_results.append(
+                PatchOpResult(
+                    idx,
+                    op,
+                    f"对照参考轨清除 {tr.name} 中 {removed} 个跨轨残余重复音（范围 {raw_op.get('bars') or '全曲'}）",
+                    removed,
+                    [tr.name],
+                )
+            )
+
+        elif op == "adjust_durations":
+            ti = _resolve_single_track(working, raw_op.get("track"))
+            bars = parse_bar_set(raw_op.get("bars"))
+            scale = float(raw_op.get("scale", 1.0))
+            min_dur = float(raw_op["min_duration_sec"]) if raw_op.get("min_duration_sec") is not None else None
+            max_dur = float(raw_op["max_duration_sec"]) if raw_op.get("max_duration_sec") is not None else None
+            fill_gap = float(raw_op["legato_fill_gap_sec"]) if raw_op.get("legato_fill_gap_sec") is not None else None
+            min_p = int(raw_op["min_pitch"]) if raw_op.get("min_pitch") is not None else None
+            max_p = int(raw_op["max_pitch"]) if raw_op.get("max_pitch") is not None else None
+
+            tr = working[ti]
+            tr.notes.sort(key=lambda x: (x.start, x.pitch))
+            adjusted = 0
+            # 为每个音高预计算下一个同音起始时刻，防止延长时值导致重叠碰撞
+            next_same_start: Dict[int, float] = {}
+            by_p_idx: Dict[int, List[int]] = {}
+            for ni, n in enumerate(tr.notes):
+                by_p_idx.setdefault(n.pitch, []).append(ni)
+            for idxs in by_p_idx.values():
+                for k in range(len(idxs) - 1):
+                    next_same_start[idxs[k]] = tr.notes[idxs[k + 1]].start
+
+            for ni, n in enumerate(tr.notes):
+                if bars is not None and _note_bar(n, grid) not in bars:
+                    continue
+                if min_p is not None and n.pitch < min_p:
+                    continue
+                if max_p is not None and n.pitch > max_p:
+                    continue
+                old_end = n.end
+                dur = max(0.025, (n.end - n.start) * scale)
+                if min_dur is not None:
+                    dur = max(dur, min_dur)
+                if max_dur is not None:
+                    dur = min(dur, max_dur)
+                new_end = n.start + dur
+                if fill_gap is not None and ni + 1 < len(tr.notes):
+                    nxt_any = tr.notes[ni + 1].start
+                    if 0.0 < (nxt_any - new_end) <= fill_gap:
+                        new_end = max(new_end, nxt_any - 0.01)
+                if ni in next_same_start:
+                    new_end = min(new_end, max(n.start + 0.025, next_same_start[ni] - 0.008))
+                if abs(new_end - old_end) >= 0.005:
+                    n.end = new_end
+                    adjusted += 1
+            dirty_indices.add(ti)
+            op_results.append(
+                PatchOpResult(
+                    idx,
+                    op,
+                    f"精修 {tr.name} 中 {adjusted} 个音符时值（范围 {raw_op.get('bars') or '全曲'}）",
+                    adjusted,
+                    [tr.name],
+                )
+            )
+
         else:
             raise ValueError(f"未知的精修操作类型 `{op}`。")
 

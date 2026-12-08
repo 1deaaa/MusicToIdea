@@ -14,7 +14,8 @@
 | **4. 泛音鬼音（Overtone Ghost）** | `lint` 报 `transcription_artifacts` 或 `audit` 报 `midi_only_pcs` | 恰好位于强低音上方 `+12 / +19 / +24` 半音，弱力度、无独立乐句延续 | 确认该音级不是当前和弦真实三音/七音/九音 | `prune_notes(track, bars, pitches/pitch_classes, max_velocity)` |
 | **5. 孤立八度错位（Octave Error）** | `lint` 报 `register_out_of_range` 或局部频段分布失衡 | 音级（Pitch Class）符合和声，但单音突兀跳离上下文 ±12 半音并破坏声部进行 | 确认不是真实八度大跳乐句（如贝斯 Disco 八度跳、钢琴左手八度伴奏） | `transpose_notes(track, bars, pitches, semitones=±12)` |
 | **6. 低频二度打架（< C3 Masking）** | `lint` 报 `low_end_masking_clash` 且 `audit` 粗糙度 `>= 0.35` | `mc-texture-layering`：C3(48) 以下小/大二度落入临界频带严重掩蔽；核对和弦真实低音根音 | 现代电子重低音滑音/交响定音鼓滚奏慎动 | 保留真贝斯根音；将副轨误检低音 `prune_notes` 或 `transpose_notes(+12)` |
-| **7. 断裂长音 / 局部漏音** | 弓弦/管乐长音被 5s 边界劈裂；或 `dropout_bars` 报 `audio_only_pcs` | `mc-counterpoint` / `m2i diff` 对照同类段落确认该处应持续或存在旋律主音 | 严禁把真实断奏（Spiccato / Staccato）误缝成连奏 | 断裂长音用 `legato_stitch(max_gap_sec=0.14)`；明确漏音用 `add_notes` |
+| **7. 断裂长音 / 个别音符时值过短 / 漏音** | `lint` 报 `clipped_sustained_durations`；或 `dropout_bars` 报 `audio_only_pcs` | `mc-counterpoint` / `m2i diff` 对照同类段落确认该处应连奏或存在旋律主音 | 严禁把真实跳弓（Spiccato）误拉长成糊音 | 断裂同音用 `legato_stitch(max_gap_sec=0.14)`；截断短音按段用 `adjust_durations`；漏音用 `add_notes` |
+| **8. `Synth_Misc` 残余轨二次重复叠加** | `lint` 报 `cross_track_bleed_duplicates`（重合率 >= 30%） | `Synth_Misc` 在高潮期承接了分离漏出的管乐/弦乐余韵，被二次转谱为假竖琴/风琴 | 严禁误删前奏/间奏的真实钢片琴、竖琴或电子主音 | 用 `dedup_against_tracks(track, reference_tracks, bars)` 仅在稠密段落精准剥离重复 |
 
 ---
 
@@ -64,6 +65,8 @@
     { "op": "merge_tracks", "from_track": "electric bass", "to_track": "contrabass", "dedup_tol_sec": 0.06 },
     { "op": "transpose_notes", "track": "cello", "bars": "33", "pitches": [30], "semitones": 12 },
     { "op": "legato_stitch", "track": "cello", "bars": "1-32", "max_gap_sec": 0.14 },
+    { "op": "dedup_against_tracks", "track": "orchestral harp", "reference_tracks": ["violin", "flutes", "french horn"], "bars": "40-120", "onset_tol_sec": 0.12 },
+    { "op": "adjust_durations", "track": "violin", "bars": "17-24", "min_duration_sec": 0.14, "legato_fill_gap_sec": 0.08 },
     { "op": "set_program", "track": "violin", "program": 48 },
     { "op": "scale_velocity", "track": "trombone", "bars": "45-52", "factor": 0.88, "max_vel": 110 },
     { "op": "add_notes", "track": "violin", "notes": [{ "pitch": 76, "bar": 24, "beat": 1.0, "duration_beats": 2.0, "velocity": 86 }] },

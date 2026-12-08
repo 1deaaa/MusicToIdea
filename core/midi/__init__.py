@@ -13,11 +13,13 @@ from core.midi.postprocess import (
     calibrate_piano_velocities_from_audio,
     consolidate_voice_leading_hops,
     deduplicate_cross_track_overlaps,
+    enforce_instrument_physical_ranges,
     estimate_harmonic_velocities,
     estimate_harmonic_velocities_grouped,
     refine_onsets_to_audio,
     repair_premature_offsets_from_audio,
     sanitize_track_notes,
+    suppress_residual_stem_bleed_notes,
 )
 from core.midi.schema import (
     CanonicalCC,
@@ -52,6 +54,7 @@ __all__ = [
     "calibrate_piano_velocities_from_audio",
     "consolidate_voice_leading_hops",
     "deduplicate_cross_track_overlaps",
+    "enforce_instrument_physical_ranges",
     "estimate_harmonic_velocities",
     "estimate_harmonic_velocities_grouped",
     "estimate_master_tempo",

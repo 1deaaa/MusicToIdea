@@ -46,6 +46,7 @@ export class MidiAudioEngine {
     this._activeNotes = new Map();
     this._channelPrograms = new Map();
     this._channelMuted = new Map();
+    this._channelVolumes = new Map();
     this._allocatedChannels = 16;
     this._fallbackVoicesByTrack = new Map();
     this._loopEnabled = false;
@@ -166,6 +167,7 @@ export class MidiAudioEngine {
       this.activeSoundFontLabel = sfMeta.label || sfMeta.filename;
       this._channelPrograms.clear();
       this._channelMuted.clear();
+      this._channelVolumes.clear();
       this._onStatusChange("ready", this.activeSoundFontLabel);
       return true;
     } catch (err) {
@@ -388,11 +390,48 @@ export class MidiAudioEngine {
       const effectiveMuted = Boolean(tr.muted) || (hasSolo && !tr.solo);
       const ch = channels[i];
       this._setChannelMuted(ch, effectiveMuted, { force });
+      this._syncChannelVolume(ch, this._getTrackVolumePct(tr), { force });
       if (effectiveMuted) {
         this._stopFallbackVoicesForTrack(i);
       } else {
         this._syncChannelProgram(ch, tr.program, tr.is_drum);
       }
+    }
+  }
+
+  _getTrackVolumePct(tr) {
+    const v = Number(tr?.volume);
+    if (!Number.isFinite(v)) return 100;
+    return Math.max(0, Math.min(150, Math.round(v)));
+  }
+
+  /** 将单轨百分比音量 (0..150, 默认 100) 实时同步至 SpessaSynth CC7（正在延音的乐器即时平滑生效） */
+  _syncChannelVolume(channel, volumePct, { force = false } = {}) {
+    if (!this.sfLoaded || !this.synth) return;
+    const ch = Math.max(0, Math.round(channel));
+    const pct = Math.max(0, Math.min(150, Math.round(volumePct)));
+    const cc7 = pct <= 100 ? pct : Math.min(127, Math.round(100 + (pct - 100) * 0.54));
+    if (!force && this._channelVolumes.get(ch) === cc7) return;
+    this._ensureSynthChannels(ch + 1);
+    try {
+      this.synth.controllerChange(ch, 7, cc7);
+    } catch (_err) {
+      // 忽略瞬时异常
+    }
+    this._channelVolumes.set(ch, cc7);
+  }
+
+  /** 外部滑块拖动单轨音量时立即同步目标轨道通道增益（零卡顿、不中断播放） */
+  syncTrackVolume(trackIndex, { force = false } = {}) {
+    const doc = this._getDocument();
+    const tracks = doc?.tracks || [];
+    if (trackIndex < 0 || trackIndex >= tracks.length) return;
+    const channels = this._assignTrackChannels(tracks);
+    const ch = channels[trackIndex];
+    const pct = this._getTrackVolumePct(tracks[trackIndex]);
+    this._syncChannelVolume(ch, pct, { force });
+    if (pct <= 0) {
+      this._stopFallbackVoicesForTrack(trackIndex);
     }
   }
 
@@ -515,6 +554,7 @@ export class MidiAudioEngine {
         const effectiveMuted = Boolean(tr.muted) || (hasSolo && !tr.solo);
         this._setChannelMuted(ch, effectiveMuted, { force: true });
         this._syncChannelProgram(ch, tr.program, tr.is_drum, { force: true });
+        this._syncChannelVolume(ch, this._getTrackVolumePct(tr), { force: true });
         if (this.sfLoaded && this.synth) {
           // 复位延音踏板并回放 seek 点之前最新一条 CC64 状态
           let lastCc64 = 0;
@@ -692,6 +732,10 @@ export class MidiAudioEngine {
       if (effectiveMuted) continue;
       this._syncChannelProgram(ch, tr.program, tr.is_drum);
 
+      const volPct = this._getTrackVolumePct(tr);
+      this._syncChannelVolume(ch, volPct);
+      if (volPct <= 0) continue;
+
       // 调度 CC（如 CC64 延音踏板）
       if (this.sfLoaded && this.synth && Array.isArray(tr.control_changes)) {
         for (const cc of tr.control_changes) {
@@ -704,6 +748,7 @@ export class MidiAudioEngine {
 
       // 调度音符事件
       const notes = tr.notes || [];
+      const velBoost = volPct > 100 ? 1 + ((volPct - 100) / 100) * 0.55 : 1.0;
       for (const n of notes) {
         if (n.start > winStart && n.start <= winEnd) {
           const onCtx = Math.max(this.ctx.currentTime + 0.002, this._songToCtxTime(n.start));
@@ -712,10 +757,12 @@ export class MidiAudioEngine {
           const offCtx = onCtx + durReal;
 
           if (this.sfLoaded && this.synth) {
-            this.synth.noteOn(ch, n.pitch, n.velocity, { time: onCtx });
+            const effVel = Math.max(1, Math.min(127, Math.round(n.velocity * velBoost)));
+            this.synth.noteOn(ch, n.pitch, effVel, { time: onCtx });
             this.synth.noteOff(ch, n.pitch, { time: offCtx });
           } else {
-            this._triggerFallbackVoice(n.pitch, n.velocity, tr.is_drum, onCtx, durReal, tr.program, i);
+            const fbVel = Math.max(1, Math.min(127, Math.round(n.velocity * (volPct / 100))));
+            this._triggerFallbackVoice(n.pitch, fbVel, tr.is_drum, onCtx, durReal, tr.program, i);
           }
         }
       }

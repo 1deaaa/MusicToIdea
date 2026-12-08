@@ -585,15 +585,15 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
     # ==================== III. 跨平台 MIDI 专业音源 (SoundFont) ====================
     "musescore_general_sf3": ModelSpec(
         model_id="musescore_general_sf3",
-        short_name="MuseScore General",
-        display_name="跨平台通用交响与原声乐器音源 (MuseScore General SF3)",
-        role_summary="取代 Windows 老旧内置波表的首选跨平台音源。Ogg 压缩 SF3 仅约 38 MB，覆盖全套 128 种 GM 乐器与鼓组，钢琴、弦乐、木管均衡耐听。",
+        short_name="MuseScore General (38M)",
+        display_name="轻量极速全乐器音源 (MuseScore General · 38 MB)",
+        role_summary="全曲风通用（完整 128 种标准乐器 + 鼓组），体积极小、秒开即听。适合快速核对旋律/和弦音高，或轻薄本/低内存环境流畅使用；追求更饱满真实的音色时建议升级至 SGM 或 Orpheus。",
         filename="MuseScore_General.sf3",
         yaml_filename="",
         registration_name="MuseScore General SF3",
         size_bytes=39_900_972,
         min_size_bytes=30_000_000,
-        metrics_badge="MIDI 校谱首选 · 38 MB",
+        metrics_badge="轻量极速 · 38 MB",
         cn_urls=(
             "https://hf-mirror.com/MuScriptor/assets/resolve/main/MuseScore_General.sf3",
             "https://ftp.osuosl.org/pub/musescore/soundfont/MuseScore_General/MuseScore_General.sf3",
@@ -609,38 +609,65 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         relative_subdir="soundfonts",
         license_id="MIT",
         is_non_commercial=False,
-        license_notice="开源协议：MIT（MuseScore General，基于 FluidR3 演进，可自由分发与商用创作）。",
-        track_role="跨平台标准全乐器音源 · 默认推荐",
-        usage_hint="下载后校谱试听台自动切换至 SpessaSynth 真实采样渲染；也支持直接拖入任意本地 .sf2 / .sf3 音色库。",
+        license_notice="开源协议：MIT（MuseScore General，可自由分发与商用创作）。",
+        track_role="怎么选：想秒装秒听、只需快速核对音高与节奏（或低内存设备）选它",
+        usage_hint="全曲风轻量入门档；下载后校谱试听台自动启用，也支持直接拖入任意本地 .sf2 / .sf3 音色库。",
     ),
-    "generaluser_gs_sf2": ModelSpec(
-        model_id="generaluser_gs_sf2",
-        short_name="GeneralUser GS 2.0",
-        display_name="流行/摇滚乐队与鼓组增强音源 (GeneralUser GS v2.0 SF2)",
-        role_summary="S. Christian Collins 经典 2.0 重制版，仅 31 MB 却具备丰富 SF2 调制器，电吉他、贝斯、鼓组与流行合成器质感尤为出色。",
-        filename="GeneralUser-GS.sf2",
+    "sgm_yamaha_grand_sf2": ModelSpec(
+        model_id="sgm_yamaha_grand_sf2",
+        short_name="SGM Yamaha Grand (528M)",
+        display_name="全曲风高音质均衡音源 (SGM Yamaha Grand · 528 MB)",
+        role_summary="大多数音乐创作者的一步到位首选。完整覆盖 128 种 GM 乐器与鼓组，内置高品质雅马哈音乐会大钢琴与升级吉他/贝斯，流行、摇滚、ACG、电子与交响乐都饱满自然，且加载流畅不挑内存。",
+        filename="SGM-v2.01-YamahaGrand-Guit-Bass-v2.7.sf2",
         yaml_filename="",
-        registration_name="GeneralUser GS v2.0",
-        size_bytes=32_319_396,
-        min_size_bytes=25_000_000,
-        metrics_badge="流行/乐队/鼓组强项 · 31 MB",
+        registration_name="SGM v2.01 YamahaGrand SF2",
+        size_bytes=553_961_000,
+        min_size_bytes=450_000_000,
+        metrics_badge="全曲风主力推荐 · 528 MB",
         cn_urls=(
-            "https://gh-proxy.com/https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
-            "https://ghproxy.net/https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
+            "https://hf-mirror.com/datasets/projectlosangeles/soundfonts4u/resolve/main/SGM-v2.01-YamahaGrand-Guit-Bass-v2.7.sf2",
         ),
         global_urls=(
-            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2",
+            "https://huggingface.co/datasets/projectlosangeles/soundfonts4u/resolve/main/SGM-v2.01-YamahaGrand-Guit-Bass-v2.7.sf2",
         ),
-        upstream_repo="S. Christian Collins / GeneralUser GS v2.0",
+        upstream_repo="SGM-V2.01 / SoundFonts4U (CC-BY)",
         default_overlap=1,
         category=CATEGORY_SOUNDFONT,
         model_format="soundfont",
         relative_subdir="soundfonts",
-        license_id="Free (GS 2.0)",
+        license_id="CC-BY",
         is_non_commercial=False,
-        license_notice="GeneralUser GS License v2.0：免费用于个人及商业音乐创作；由 SpessaSynth 完整还原其调制器与混响表现。",
-        track_role="流行 / 摇滚 / 鼓组增强音源",
-        usage_hint="与 MuseScore General 并存，在校谱试听台顶部音源下拉菜单中一键即时切换。",
+        license_notice="社区免费共享 GM 音源（基于 SGM-V2.01 + SoundFonts4U 整合），支持国内 hf-mirror 高速直下。",
+        track_role="怎么选：只想装一个音源通吃流行/摇滚/钢琴/ACG/交响，追求音质与流畅度平衡选它",
+        usage_hint="日常编曲与校谱的综合主力推荐；下载后校谱试听台自动优先加载，可随时在顶部一键切换。",
+    ),
+    "orpheus_hd_sf2": ModelSpec(
+        model_id="orpheus_hd_sf2",
+        short_name="Orpheus 旗舰 (1.2G)",
+        display_name="超高清写实旗舰音源 (Orpheus · 1.2 GB)",
+        role_summary="面向追求极致听感与原声细节的创作者。同样完整支持全曲风 128 种乐器与鼓组，采样规格最高，交响弦乐群、管乐、钢琴与原声乐器的厚度与层次感最接近真实乐团（建议 16 GB 以上内存）。",
+        filename="Orpheus_18.06.2020.sf2",
+        yaml_filename="",
+        registration_name="Orpheus HD SF2",
+        size_bytes=1_288_280_000,
+        min_size_bytes=1_100_000_000,
+        metrics_badge="超高清写实旗舰 · 1.2 GB",
+        cn_urls=(
+            "https://hf-mirror.com/datasets/projectlosangeles/soundfonts4u/resolve/main/Orpheus_18.06.2020.sf2",
+        ),
+        global_urls=(
+            "https://huggingface.co/datasets/projectlosangeles/soundfonts4u/resolve/main/Orpheus_18.06.2020.sf2",
+        ),
+        upstream_repo="Orpheus SoundFont / SoundFonts4U",
+        default_overlap=1,
+        category=CATEGORY_SOUNDFONT,
+        model_format="soundfont",
+        relative_subdir="soundfonts",
+        license_id="Free (Community)",
+        is_non_commercial=False,
+        license_notice="社区免费共享超高清 GM 音源（由用户按需从 hf-mirror / HuggingFace 自行下载）。",
+        track_role="怎么选：常听交响/影视配乐、追求最高原声写实度且电脑内存 ≥16 GB 选它",
+        usage_hint="体积约 1.2 GB，首次打开试听台载入需数秒；下载后可在顶部音源栏与 SGM / MuseScore 自由切换。",
     ),
 }
 
@@ -666,7 +693,8 @@ MIDI_MODEL_ORDER: Tuple[str, ...] = (
 )
 SOUNDFONT_MODEL_ORDER: Tuple[str, ...] = (
     "musescore_general_sf3",
-    "generaluser_gs_sf2",
+    "sgm_yamaha_grand_sf2",
+    "orpheus_hd_sf2",
 )
 # 保持既有 MODEL_ORDER 与 ALL_MODEL_ORDER 向后兼容（仅分离 + 转谱模型）
 MODEL_ORDER: Tuple[str, ...] = SEPARATION_MODEL_ORDER
@@ -763,12 +791,17 @@ MIDI_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
 SOUNDFONT_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
     ModelCardGroup(
         group_id="soundfont_group",
-        title="跨平台 MIDI 专业音源库 (SoundFont SF3 / SF2)",
+        title="跨平台 MIDI 专业音源库 (全曲风通用 · 三档精选)",
         category=CATEGORY_SOUNDFONT,
-        variant_ids=("musescore_general_sf3", "generaluser_gs_sf2"),
+        variant_ids=(
+            "musescore_general_sf3",
+            "sgm_yamaha_grand_sf2",
+            "orpheus_hd_sf2",
+        ),
         variant_labels=(
-            ("musescore_general_sf3", "MuseScore General · 38M（MIT · 均衡推荐）"),
-            ("generaluser_gs_sf2", "GeneralUser GS 2.0 · 31M（流行/乐队/鼓组）"),
+            ("musescore_general_sf3", "MuseScore General · 38M（轻量极速 · 核对音高/低内存）"),
+            ("sgm_yamaha_grand_sf2", "SGM Yamaha Grand · 528M（全曲风均衡推荐 · 日常主力）"),
+            ("orpheus_hd_sf2", "Orpheus · 1.2G（超高清写实 · 交响/原声旗舰）"),
         ),
         default_variant_id="musescore_general_sf3",
     ),
@@ -1077,7 +1110,12 @@ def discover_soundfonts(models_dir: str | Path) -> List[Dict[str, object]]:
         size_bytes = entry.stat().st_size
         priority = 0
         if spec is not None:
-            priority = 1 if spec.model_id == "musescore_general_sf3" else 2
+            _sf_prio = {
+                "orpheus_hd_sf2": 0,
+                "sgm_yamaha_grand_sf2": 0,
+                "musescore_general_sf3": 1,
+            }
+            priority = _sf_prio.get(spec.model_id, 2)
         else:
             priority = 3
         found.append(

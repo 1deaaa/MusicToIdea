@@ -188,6 +188,96 @@ def lint_midi_project(
             )
         )
 
+    # 3. 跨轨残余重复叠影检查（识别 Synth_Misc / 副轨与核心主轨存在大量同音高同起音重复，指导 AI 用 dedup_against_tracks 净化）
+    non_drum_indices = [i for i, tr in enumerate(tracks) if not tr.is_drum and len(by_track.get(i, [])) >= 20]
+    if len(non_drum_indices) >= 3:
+        # 仅将主力轨（非 synth_misc/other 或音符数排前）纳入参照集
+        sorted_by_cnt = sorted(non_drum_indices, key=lambda i: len(by_track[i]), reverse=True)
+        for ti in non_drum_indices:
+            tr = tracks[ti]
+            t_notes = [n for n in by_track[ti] if not n.artifact_flags]
+            if len(t_notes) < 20:
+                continue
+            # 构造其他更主力或核心分轨的音高起始索引
+            ref_by_pitch: Dict[int, List[float]] = {}
+            ref_names: List[str] = []
+            for rj in sorted_by_cnt:
+                if rj == ti:
+                    continue
+                rtr = tracks[rj]
+                # 只对比核心轨或音符量更大的同级轨，避免双向互报
+                is_stronger = (len(by_track[rj]) > len(by_track[ti])) or (
+                    tr.role in ("synth_misc", "other") and rtr.role not in ("synth_misc", "other")
+                )
+                if not is_stronger:
+                    continue
+                ref_names.append(rtr.name)
+                for rn in by_track[rj]:
+                    if not rn.artifact_flags:
+                        ref_by_pitch.setdefault(rn.pitch, []).append(rn.start_sec)
+            if not ref_by_pitch:
+                continue
+            for arr in ref_by_pitch.values():
+                arr.sort()
+            dup_hits = 0
+            for tn in t_notes:
+                cands = ref_by_pitch.get(tn.pitch)
+                if not cands:
+                    continue
+                # 二分检查 ±0.11s 同起音重复
+                lo_i, hi_i = 0, len(cands) - 1
+                found = False
+                while lo_i <= hi_i:
+                    mid = (lo_i + hi_i) // 2
+                    diff = cands[mid] - tn.start_sec
+                    if abs(diff) <= 0.11:
+                        found = True
+                        break
+                    if diff < 0:
+                        lo_i = mid + 1
+                    else:
+                        hi_i = mid - 1
+                if found:
+                    dup_hits += 1
+            dup_ratio = dup_hits / float(len(t_notes))
+            if dup_hits >= 15 and dup_ratio >= 0.30:
+                issues.append(
+                    LintIssue(
+                        severity="warning" if dup_ratio >= 0.45 else "info",
+                        code="cross_track_bleed_duplicates",
+                        track_name=tr.name,
+                        location="全段",
+                        message=(
+                            f"有 {dup_hits}/{len(t_notes)} 音（{dup_ratio * 100:.0f}%）与其他核心轨同音同起音重合，"
+                            "疑似分轨残余二次重复识别（可用 `m2i patch` `dedup_against_tracks` 按段净化）。"
+                        ),
+                    )
+                )
+
+    # 4. 弦乐/管乐异常截断短音提示（区分真实短断奏与过比例 <80ms 暴力截断）
+    sustained_progs = set(range(40, 44)) | {48, 49} | set(range(56, 76))
+    for ti, tr in enumerate(tracks):
+        if tr.is_drum or tr.program not in sustained_progs:
+            continue
+        t_notes = [n for n in by_track.get(ti, []) if not n.artifact_flags]
+        if len(t_notes) < 25:
+            continue
+        clipped = [n for n in t_notes if (n.end_sec - n.start_sec) < 0.08]
+        clip_ratio = len(clipped) / float(len(t_notes))
+        if len(clipped) >= 10 and clip_ratio >= 0.22:
+            issues.append(
+                LintIssue(
+                    severity="info",
+                    code="clipped_sustained_durations",
+                    track_name=tr.name,
+                    location=format_bar_beat(clipped[0].bar, clipped[0].beat),
+                    message=(
+                        f"有 {len(clipped)}/{len(t_notes)} 音（{clip_ratio * 100:.0f}%）时值短于 80ms，"
+                        "请结合原声确认是真实跳弓/吐音还是转谱截断（可用 `adjust_durations` 或 `legato_stitch` 修复）。"
+                    ),
+                )
+            )
+
     return {
         "key": key.name,
         "issue_count": len(issues),

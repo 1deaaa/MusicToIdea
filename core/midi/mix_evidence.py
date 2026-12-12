@@ -2,17 +2,17 @@
 
 import json
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import numpy as np
 import torch
 
-from .recovery import Onsets
+from .schema import CanonicalNote
 
 
-def detect_mix_onsets(
+def detect_notes(
     wave: np.ndarray, weights: Path, check_cancelled: Callable[[], None] | None = None,
-) -> Onsets:
+) -> Iterator[CanonicalNote]:
     """以重叠窗做局部复核，分段核心区互斥，不重复计入接缝音符。"""
     from dettato.transcriber import Transcriber
     from dettato.transcriber.model import LaneNet
@@ -34,7 +34,8 @@ def detect_mix_onsets(
         left = max(0, start - 8 * sr)
         maps, _ = model.run(wave[left:end + 8 * sr])
         notes = model.notes(maps)
-        for pitch, t in zip(notes["pitch"], notes["onset"]):
+        for pitch, t, end_time in zip(notes["pitch"], notes["onset"], notes["offset"]):
             absolute = left / sr + float(t)
             if start / sr <= absolute < end / sr:
-                yield int(pitch), absolute
+                stop = min(len(wave) / sr, left / sr + float(end_time))
+                yield CanonicalNote(int(pitch), absolute, max(absolute + 0.025, stop))

@@ -60,7 +60,7 @@ from ui.widgets import (
 )
 
 
-RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("dettato_drums", "dettato_notes", "game_small", "muscriptor_small", "beat_this")
+RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("adtof_drums", "dettato_drums", "dettato_notes", "game_small", "muscriptor_small", "beat_this")
 
 
 def _format_eta(seconds: Optional[float]) -> str:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import threading
@@ -19,7 +20,6 @@ from core.model_catalog import (
     ALL_MODEL_ORDER,
     CATEGORY_SEPARATION,
     MODEL_SPECS,
-    MUSCRIPTOR_CONFIG_JSONS,
     ModelSpec,
     auto_register_models,
     get_model_status,
@@ -172,6 +172,10 @@ def _validate_single_file(spec: ModelSpec, file_path: Path, *, verify_onnx: bool
     """根据模型格式执行对应的完整性与容器结构校验。"""
     fmt = spec.model_format
     if fmt == "safetensors":
+        if spec.sha256:
+            with file_path.open("rb") as fh:
+                if hashlib.file_digest(fh, "sha256").hexdigest() != spec.sha256:
+                    return False, "权重校验值与指定模型不符，请检查文件或重新下载。"
         return validate_safetensors_file(file_path, min_size_bytes=spec.min_size_bytes)
     if fmt == "soundfont":
         return validate_soundfont_file(file_path, min_size_bytes=spec.min_size_bytes)
@@ -539,6 +543,10 @@ def match_model_id_for_file(file_path: str | Path, target_model_id: Optional[str
     if lower_name == "model.safetensors":
         if target_model_id in MODEL_SPECS and MODEL_SPECS[target_model_id].model_format == "safetensors":
             return target_model_id
+        if src.is_file():
+            for mid, spec in MODEL_SPECS.items():
+                if spec.sha256 and src.stat().st_size == spec.size_bytes:
+                    return mid
         detected = inspect_muscriptor_safetensors_variant(src)
         if detected:
             return detected
@@ -647,10 +655,10 @@ def import_local_model_file(
         finally:
             part_path.unlink(missing_ok=True)
 
-    if spec.model_format == "safetensors" and matched_id in MUSCRIPTOR_CONFIG_JSONS:
-        cfg_file = target_dir / "config.json"
-        if not cfg_file.is_file():
-            cfg_file.write_text(MUSCRIPTOR_CONFIG_JSONS[matched_id], encoding="utf-8")
+    for filename, _, _, offline_text in spec.companion_files:
+        cfg_file = target_dir / filename
+        if offline_text and not cfg_file.is_file():
+            cfg_file.write_text(offline_text, encoding="utf-8")
 
     if spec.category == CATEGORY_SEPARATION:
         auto_register_models(root)

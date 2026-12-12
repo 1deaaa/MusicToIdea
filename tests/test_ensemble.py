@@ -1,0 +1,51 @@
+"""人声复核、乐组音色与鼓件路由的独立回归样本。"""
+
+import unittest
+
+from core.midi.choir import resolve_vocal_phrases
+from core.midi.percussion import combine_kit, kit_coverage
+from core.midi.postprocess import _drum_attack_count, assign_section_programs
+from core.midi.schema import CanonicalNote, CanonicalTrack
+
+
+def note(key, time):
+    return CanonicalNote(key, time, time + 0.25, 77)
+
+
+class EnsembleTests(unittest.TestCase):
+    def test_solo_stays_intact_despite_octave_aliases(self):
+        mono = [note(60 + i, i) for i in range(6)]
+        doubled = mono + [note(72 + i, i) for i in range(6)]
+        self.assertEqual(resolve_vocal_phrases(mono, doubled), mono)
+        self.assertEqual(resolve_vocal_phrases(mono, mono * 2), mono)
+
+    def test_choir_and_remote_solo(self):
+        solo = note(65, 17)
+        mono = [note(43, i) for i in range(4)] + [solo]
+        choir = [note(p, i) for i in range(4) for p in (57, 64, 69)]
+        self.assertEqual(resolve_vocal_phrases(mono, choir), choir + [solo])
+        self.assertEqual(resolve_vocal_phrases(mono, choir[:6]), mono)
+        self.assertEqual(resolve_vocal_phrases([], []), [])
+
+    def test_kit_aliases_and_missing_kicks(self):
+        primary = [note(35, i) for i in range(9)]
+        hits = [(False, i + dt, key, .8) for i in range(9) for dt, key in [(0, 36), (.01, 42)]]
+        self.assertEqual(kit_coverage(primary, hits), 1.0)
+        self.assertEqual(kit_coverage([], hits), 0.0)
+        self.assertEqual(_drum_attack_count([CanonicalTrack("Kit", is_drum=True,
+                         notes=[note(k, t) for _, t, k, _ in hits])]), 9)
+        fused = combine_kit(primary, [note(36, .02), note(36, .4), note(40, .4)])
+        self.assertEqual([n.start for n in fused[:3]], [0, .4, 1])
+
+    def test_section_programs_preserve_single_lines_and_drums(self):
+        chords = [note(p, i) for i in range(80) for p in (48, 55, 60, 64)]
+        solo = [note(55, i) for i in range(250)]
+        tracks = [
+            CanonicalTrack("Cello", program=42, role="strings", notes=chords),
+            CanonicalTrack("Violin", program=40, role="strings", notes=solo),
+            CanonicalTrack("Viola", program=41, role="strings", notes=solo),
+            CanonicalTrack("Horn", program=60, role="wind", notes=chords),
+            CanonicalTrack("Kit", program=60, role="drums", notes=chords, is_drum=True),
+        ]
+        assign_section_programs(tracks)
+        self.assertEqual([tr.program for tr in tracks], [48, 40, 41, 61, 60])

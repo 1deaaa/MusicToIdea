@@ -774,11 +774,11 @@ class MidiAndHardwareTests(unittest.TestCase):
 
             # 4. 缺省目标与全曲一键 SOTA 依赖检查
             missing = get_missing_models_for_midi_targets(("piano", "drums"), mdir)
-            self.assertEqual([m.model_id for m in missing], ["dettato_drums"])
+            self.assertEqual([m.model_id for m in missing], ["adtof_drums", "dettato_drums"])
             missing_auto_sota = get_missing_models_for_direct_midi("auto", mdir, skip_separation=False)
             self.assertEqual(
                 {m.model_id for m in missing_auto_sota},
-                {"leap_xe", "sw_fixed", "dettato_drums", "game_medium", "muscriptor_medium"},
+                {"leap_xe", "sw_fixed", "dettato_notes", "adtof_drums", "dettato_drums", "game_medium", "muscriptor_medium"},
             )
             missing_auto_skip = get_missing_models_for_direct_midi("auto", mdir, skip_separation=True)
             self.assertEqual([m.model_id for m in missing_auto_skip], ["muscriptor_medium"])

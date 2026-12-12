@@ -1,6 +1,7 @@
 """本地打击乐推理，按模型分支保留鼓件与有调定音鼓的语义。"""
 
 import json
+from bisect import bisect_left
 from pathlib import Path
 from typing import Callable
 
@@ -28,7 +29,39 @@ def decode_hits(model, probabilities: dict, offset: float = 0.0):
             yield True, offset + float(frame) / FPS, TIMPANI_KEYS[lane], float(scores[frame, lane])
 
 
-def detect_percussion(wave: np.ndarray, weights: Path, log: Callable | None = None) -> list[CanonicalTrack]:
+def combine_kit(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -> list[CanonicalNote]:
+    """保留五类原有叠击，仅用独立检测到的底鼓补缺，避免同一击被多种鼓件重复渲染。"""
+    result = list(primary)
+    starts = sorted(n.start for n in primary)
+    for note in candidates:
+        if note.pitch not in (35, 36):
+            continue
+        nearest = bisect_left(starts, note.start - 0.06)
+        if nearest == len(starts) or starts[nearest] > note.start + 0.06:
+            result.append(note)
+    return sorted(result, key=lambda n: (n.start, n.pitch))
+
+
+def kit_coverage(primary: list[CanonicalNote], hits: list[tuple[bool, float, int, float]]) -> float:
+    """按击打时刻衡量五类鼓组的覆盖程度，同一击的多个别名只投一票。"""
+    starts = sorted(n.start for n in primary)
+    total = matched = 0
+    last = -1.0
+    for t in sorted(t for _, t, _, _ in hits):
+        if t - last <= 0.035:
+            continue
+        total += 1
+        last = t
+        i = bisect_left(starts, t - 0.05)
+        if i < len(starts) and starts[i] <= t + 0.05:
+            matched += 1
+    return matched / total if total >= 8 else 0.0
+
+
+def detect_percussion(
+    wave: np.ndarray, weights: Path, log: Callable | None = None, *,
+    kit_detector: Callable[[np.ndarray], CanonicalTrack] | None = None,
+) -> list[CanonicalTrack]:
     """读取项目权重，不调用在线模型加载接口。长录音用重叠上下文限制注意力内存。"""
     from dettato.drums import DrumTranscriber
     from dettato.drums.features import SR, features
@@ -49,12 +82,31 @@ def detect_percussion(wave: np.ndarray, weights: Path, log: Callable | None = No
         if np.max(np.abs(segment)) < 1e-5:
             continue
         probs = model.probabilities(features(segment).astype(np.float32))
+        hits = list(decode_hits(model, probs))
+        primary = kit_detector(segment).notes if kit_detector is not None else []
+        # 乐器路由会把轻打的鼓组误判为管弦乐。独立鼓组模型能解释多数起音时，
+        # 采用其鼓件，避免踏板镲、闭镲、开镲等别名在同一击反复叠加。
+        covered = kit_coverage(primary, hits) >= 0.65
+        use_kit = kit_detector is not None and (covered or probs["router"] < model.th_router)
         if log:
-            log(f"    [Dettato] {device} · {start / SR:.0f} 秒起，管弦路由分数 {probs['router']:.3f}")
-        for pitched, t, key, strength in decode_hits(model, probs, left / SR):
-            if not start / SR <= t < end / SR:
-                continue
-            track = tuned if pitched else kit
+            route = "架子鼓联合识别" if use_kit else "Dettato"
+            log(f"    [打击乐] {device} · {start / SR:.0f} 秒起，管弦分数 {probs['router']:.3f} · {route}")
+        segment_kit = []
+        for pitched, t, key, strength in hits:
             velocity = max(1, min(127, round(127 * strength)))
-            track.notes.append(CanonicalNote(key, t, t + 0.1, velocity))
+            if pitched:
+                if use_kit:
+                    continue
+                absolute = t + left / SR
+                if start / SR <= absolute < end / SR:
+                    tuned.notes.append(CanonicalNote(key, absolute, absolute + 0.1, velocity))
+            else:
+                segment_kit.append(CanonicalNote(key, t, t + 0.1, velocity))
+        if use_kit:
+            segment_kit = primary if covered else combine_kit(primary, segment_kit)
+            kit.name = "Drums (ADTOF + Dettato)"
+            kit.source_engine = "adtof+dettato"
+        for n in segment_kit:
+            if start / SR <= n.start + left / SR < end / SR:
+                kit.notes.append(CanonicalNote(n.pitch, n.start + left / SR, n.end + left / SR, n.velocity))
     return [tr for tr in (kit, tuned) if tr.notes] or [kit]

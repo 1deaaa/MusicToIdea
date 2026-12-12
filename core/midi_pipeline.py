@@ -700,42 +700,15 @@ def _estimate_velocity(waveform: np.ndarray, sr: int, onset_s: float, strength: 
     return int(round(48 + loudness_norm * 74))
 
 
-def transcribe_drums_adtof(
-    audio_path: str | Path,
-    out_midi_path: str | Path,
-    *,
-    models_dir: str | Path,
-    base_dir: Optional[Path] = None,
-    thresholds: Sequence[float] = ADTOF_DEFAULT_THRESHOLDS,
-    tempo_grid: Optional[MasterTempoGrid] = None,
-    tempo_mode: str = TEMPO_MODE_STEADY,
-    log_cb: Optional[LogFn] = None,
-) -> Path:
-    """使用 ADTOF Frame_RNN ONNX 将鼓组音频转写为标准 GM Channel 10 鼓组 MIDI。"""
-    st = get_model_status("adtof_drums", models_dir)
-    if not st.is_ready:
-        raise FileNotFoundError(f"未检测到 ADTOF 鼓组模型: {st.reason}")
-
-    if log_cb:
-        log_cb("    [ADTOF ONNX] 正在识别底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲瞬态...")
-
-    wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
-    peak_amp = float(np.max(np.abs(wave))) if wave.size > 0 else 0.0
-    if wave.size == 0 or peak_amp < 1e-5:
-        empty_drum = CanonicalTrack(
-            name="Drums (ADTOF)",
-            program=0,
-            is_drum=True,
-            has_native_velocity=False,
-            source_engine="adtof",
-            role="drums",
-        )
-        return export_canonical_tracks_to_midi([empty_drum], out_midi_path, tempo_grid=tempo_grid)
-
+def _detect_adtof(wave: np.ndarray, weights: Path, thresholds=ADTOF_DEFAULT_THRESHOLDS) -> CanonicalTrack:
+    """常规架子鼓的五类高精度起音检测，保留原始声学力度标定。"""
+    peak_amp = float(np.max(np.abs(wave))) if wave.size else 0.0
+    if peak_amp < 1e-5:
+        return CanonicalTrack("Drums (ADTOF)", is_drum=True, role="drums", source_engine="adtof")
     if peak_amp > 1.0:
         wave = wave / peak_amp
 
-    sess = _create_ort_session(st.ckpt_path)
+    sess = _create_ort_session(weights)
     acts = sess.run(None, {"waveform": wave[None, :].astype(np.float32)})[0]
     hits = pick_adtof_drum_hits(acts, thresholds=thresholds, labels=ADTOF_DRUM_LABELS, fps=100)
 
@@ -763,6 +736,30 @@ def transcribe_drums_adtof(
     drum_track = estimate_harmonic_velocities(drum_track, wave, 44100)
     drum_track = sanitize_track_notes(drum_track, min_duration_sec=0.04)
 
+    return drum_track
+
+
+def transcribe_drums_adtof(
+    audio_path: str | Path,
+    out_midi_path: str | Path,
+    *,
+    models_dir: str | Path,
+    base_dir: Optional[Path] = None,
+    thresholds: Sequence[float] = ADTOF_DEFAULT_THRESHOLDS,
+    tempo_grid: Optional[MasterTempoGrid] = None,
+    tempo_mode: str = TEMPO_MODE_STEADY,
+    log_cb: Optional[LogFn] = None,
+) -> Path:
+    """使用 ADTOF Frame_RNN ONNX 将鼓组音频转写为标准 GM Channel 10 鼓组 MIDI。"""
+    st = get_model_status("adtof_drums", models_dir)
+    if not st.is_ready:
+        raise FileNotFoundError(f"未检测到 ADTOF 鼓组模型: {st.reason}")
+
+    if log_cb:
+        log_cb("    [ADTOF ONNX] 正在识别底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲瞬态...")
+
+    wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
+    drum_track = _detect_adtof(wave, st.ckpt_path, thresholds)
     grid = tempo_grid
     if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
         wave_16k = soxr.resample(wave.astype(np.float32), 44100, 16000)
@@ -901,6 +898,7 @@ def transcribe_vocals_game(
     est_threshold: float = 0.2,
     d3pm_steps: int = 8,
     track_name: str = "Vocals (GAME)",
+    choir_weights: Optional[Path] = None,
     tempo_grid: Optional[MasterTempoGrid] = None,
     tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
@@ -1043,6 +1041,20 @@ def transcribe_vocals_game(
         source_engine="game",
         role="vocals",
     )
+    # 先完成 GAME 推理并释放 ONNX 会话，再启动独立复音检测。
+    del enc, seg, est, dur2bd, bd2dur
+    if choir_weights is not None:
+        from core.midi.choir import resolve_vocal_phrases
+        from core.midi.mix_evidence import detect_notes
+
+        mono = vocal_track.notes
+        wave_16k = soxr.resample(wave, sr, 16000) if sr != 16000 else wave
+        vocal_track.notes = resolve_vocal_phrases(mono, detect_notes(wave_16k, choir_weights))
+        if vocal_track.notes != mono:
+            vocal_track.name = "Vocals (GAME + Dettato)"
+            vocal_track.source_engine = "game+dettato"
+            if log_cb:
+                log_cb(f"    [合唱复核] {len(mono)} 个单旋律音符 → {len(vocal_track.notes)} 个声部音符")
     vocal_track = estimate_harmonic_velocities(vocal_track, wave, sr, min_vel=48, max_vel=115)
     vocal_track = sanitize_track_notes(vocal_track)
 
@@ -1645,7 +1657,7 @@ def transcribe_muscriptor(
 
 def mix_onset_provider(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
     """只有出现合并缺口才载入独立检测器，推理不访问模型仓库。"""
-    from core.midi.mix_evidence import detect_mix_onsets
+    from core.midi.mix_evidence import detect_notes
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1657,7 +1669,7 @@ def mix_onset_provider(audio_path, models_dir, base_dir=None, log_cb=None, check
         if log_cb:
             log_cb("    [Dettato] 正在复核合谱缺失的音符…")
         wave = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
-        return detect_mix_onsets(wave, status.ckpt_path, check_cancelled)
+        return ((n.pitch, n.start) for n in detect_notes(wave, status.ckpt_path, check_cancelled))
 
     return collect
 
@@ -1735,9 +1747,13 @@ def transcribe_stem_to_midi(
             narrow = rate is not None and rate < 40000
             if narrow and log_cb:
                 log_cb("    [打击乐] 输入低于 40 kHz，高频鼓件的识别率可能下降。")
-            if not narrow or not get_model_status("adtof_drums", models_dir).is_ready:
+            kit = get_model_status("adtof_drums", models_dir)
+            if not narrow or not kit.is_ready:
                 wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
-                tracks = detect_percussion(wave, enhanced.ckpt_path, log_cb)
+                tracks = detect_percussion(
+                    wave, enhanced.ckpt_path, log_cb,
+                    kit_detector=(lambda samples: _detect_adtof(samples, kit.ckpt_path)) if kit.is_ready else None,
+                )
                 grid = tempo_grid
                 if grid is None and len(wave) >= 44100:
                     grid = estimate_master_tempo(
@@ -1780,6 +1796,8 @@ def transcribe_stem_to_midi(
 
         if has_game:
             track_title = STEM_MIDI_META.get(role, ("Vocals", 52, False))[0] + " (GAME)"
+            detector = get_model_status("dettato_notes", models_dir)
+            choir_weights = detector.ckpt_path if role == "vocals" and detector.is_ready else None
             game_out = transcribe_vocals_game(
                 audio_path,
                 out_midi_path,
@@ -1787,12 +1805,13 @@ def transcribe_stem_to_midi(
                 base_dir=base_dir,
                 language=game_language,
                 track_name=track_title,
+                choir_weights=choir_weights,
                 tempo_grid=tempo_grid,
                 tempo_mode=tempo_mode,
                 log_cb=log_cb,
             )
             # 自检单声部 GAME 对多声部交响合唱的漏音情况：对比音频真实歌声活跃时长 vs MIDI 音符覆盖时长
-            if has_musc and role == "vocals":
+            if has_musc and role == "vocals" and choir_weights is None:
                 try:
                     w_chk = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
                     win = int(0.5 * 16000)

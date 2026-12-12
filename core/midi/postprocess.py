@@ -1806,6 +1806,7 @@ _GM_INTRINSIC_LOUDNESS_TRIM: Dict[int, float] = {
     56: 0.88,  # Trumpet（穿透力极强）
     57: 0.80,  # Trombone（SF3 中实测 -25.3 dBFS，天生高出弦乐 +10 dB）
     58: 0.82,  # Tuba（SF3 中实测 -26.4 dBFS）
+    61: 0.80,  # 铜管合奏
     60: 0.88,  # French Horn（偏响 +5.7 dB）
     68: 0.84,  # Oboe（尖锐偏响 +7.8 dB）
     70: 0.86,  # Bassoon（偏响 +6.0 dB）
@@ -1982,6 +1983,46 @@ def suppress_residual_stem_bleed_notes(
     return out
 
 
+def assign_section_programs(tracks: Sequence[CanonicalTrack]) -> None:
+    """仅在总谱的工作副本里设置合奏音色，独立分轨保留原演奏法。"""
+    string_sections = sum(
+        1 for tr in tracks if tr.role == "strings" and len(tr.notes) >= 80
+    )
+    for tr in tracks:
+        if tr.is_drum or len(tr.notes) < 200 or tr.default_muted:
+            continue
+        strings = tr.program in (40, 41, 42) and tr.role == "strings"
+        brass = tr.program in (56, 57, 60) and tr.role == "wind"
+        if not (strings or brass):
+            continue
+        events = [(n.start, 1) for n in tr.notes] + [(n.end, -1) for n in tr.notes]
+        active = doubles = chords = 0
+        for _, change in sorted(events):
+            active += change
+            if change > 0:
+                doubles += active >= 2
+                chords += active >= 3
+        count = len(tr.notes)
+        if strings and string_sections >= 3 and (
+            chords / count >= 0.25 or
+            (tr.program == 40 and (chords / count >= 0.08 or doubles / count >= 0.22))
+        ):
+            tr.program = 48
+        elif brass and chords / count >= 0.25:
+            tr.program = 61
+
+
+def _drum_attack_count(tracks: Sequence[CanonicalTrack]) -> int:
+    """同一击叠加不同鼓件时只计一次节奏密度，避免影响低音声部判断。"""
+    previous = -1.0
+    count = 0
+    for t in sorted(n.start for tr in tracks if tr.is_drum and not tr.default_muted for n in tr.notes):
+        if t - previous > 0.035:
+            previous = t
+            count += 1
+    return count
+
+
 def apply_multistem_mix_intelligence(
     tracks: Sequence[CanonicalTrack],
     *,
@@ -2122,33 +2163,8 @@ def apply_multistem_mix_intelligence(
         if kept:
             working = kept
 
-    # 2.5 交响大编制弦乐群防“独奏小提琴锯木头”音色自适应：
-    # 当总谱包含 >=3 条弓弦轨且 Solo Violin(40) 承载了大量复音群奏（>=200 音且 3+ 并发 >=8% 或 2+ 并发 >=22%）时，
-    # 说明它实际对应乐团小提琴群而非单把独奏，切换为温润丰满的 GM 48 (String Ensemble 1) 消除锯木头刺耳感。
-    string_track_cnt = sum(
-        1 for tr in working if (tr.role == "strings" or tr.program in _ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 80
-    )
-    if string_track_cnt >= 3:
-        for tr in working:
-            if tr.program == 40 and len(tr.notes) >= 200:
-                ev_pts: List[Tuple[float, int]] = []
-                for n in tr.notes:
-                    ev_pts.append((n.start, 1))
-                    ev_pts.append((n.end, -1))
-                ev_pts.sort()
-                cur_p = 0
-                poly2_hits = 0
-                poly3_hits = 0
-                for _, d in ev_pts:
-                    cur_p += d
-                    if d > 0:
-                        if cur_p >= 2:
-                            poly2_hits += 1
-                        if cur_p >= 3:
-                            poly3_hits += 1
-                n_len = float(len(tr.notes))
-                if (poly3_hits / n_len) >= 0.08 or (poly2_hits / n_len) >= 0.22:
-                    tr.program = 48
+    # 独奏采样同时承担多条声部会放大尖峰。依据实际复音比例选择合奏音色。
+    assign_section_programs(working)
 
     # 3. 跨分轨原曲物理响度锚定 + GM 固有响度均衡（主角 scale=1.0 绝不削峰，次要轨温和自然退让）
     if balance_velocities and len(working) >= 2:
@@ -2214,7 +2230,7 @@ def apply_multistem_mix_intelligence(
             for n in tr.notes
             if (tr.program in (42, 43) or n.pitch <= 52)
         ]
-        drum_notes_cnt = sum(len(tr.notes) for tr in working if tr.is_drum)
+        drum_notes_cnt = _drum_attack_count(working)
         song_dur_sec = max((n.end for tr in working for n in tr.notes), default=1.0)
         drum_density = drum_notes_cnt / max(10.0, song_dur_sec)
         active_guitar_cnt = sum(

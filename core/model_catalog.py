@@ -86,6 +86,7 @@ class ModelSpec:
     required_archive_files: Tuple[str, ...] = ()
     companion_files: Tuple[Tuple[str, Tuple[str, ...], Tuple[str, ...], str], ...] = ()
     bundled_package_file: Optional[Tuple[str, str]] = None
+    sha256: str = ""
 
     @property
     def size_mb_text(self) -> str:
@@ -339,9 +340,10 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         size_bytes=61_227_952,
         min_size_bytes=61_227_952,
         metrics_badge="原曲与分轨联合复核",
-        cn_urls=("https://hf-mirror.com/kobimusic/dettato/resolve/main/model.safetensors",),
-        global_urls=("https://huggingface.co/kobimusic/dettato/resolve/main/model.safetensors",),
+        cn_urls=("https://hf-mirror.com/kobimusic/dettato/resolve/a0d1e354d282c4ed458b83b287065587979b053e/model.safetensors",),
+        global_urls=("https://huggingface.co/kobimusic/dettato/resolve/a0d1e354d282c4ed458b83b287065587979b053e/model.safetensors",),
         upstream_repo="kobimusic/dettato",
+        sha256="696d22c5341c6e3df1bdb5670cb7945b65aa36f06811dfa5dfe73dc06cd53be5",
         category=CATEGORY_MIDI,
         model_format="safetensors",
         relative_subdir="midi/dettato-notes",
@@ -355,16 +357,17 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         model_id="dettato_drums",
         short_name="Dettato Drums",
         display_name="打击乐增强 · Dettato Drums",
-        role_summary="自动区分鼓组和管弦打击乐，单独输出有音高的定音鼓。下载后优先使用，低采样率可另用 ADTOF。",
+        role_summary="自动区分鼓组和管弦打击乐，单独输出有音高的定音鼓。常规鼓组与 ADTOF 联合检测。",
         filename="dettato-drums.safetensors",
         yaml_filename="",
         registration_name="Dettato Drums",
         size_bytes=20_195_244,
         min_size_bytes=20_195_244,
         metrics_badge="鼓组与管弦打击乐",
-        cn_urls=("https://hf-mirror.com/kobimusic/dettato-drums/resolve/main/model.safetensors",),
-        global_urls=("https://huggingface.co/kobimusic/dettato-drums/resolve/main/model.safetensors",),
+        cn_urls=("https://hf-mirror.com/kobimusic/dettato-drums/resolve/97801f2328e32e4c87b12586aa81121f62cacacb/model.safetensors",),
+        global_urls=("https://huggingface.co/kobimusic/dettato-drums/resolve/97801f2328e32e4c87b12586aa81121f62cacacb/model.safetensors",),
         upstream_repo="kobimusic/dettato-drums",
+        sha256="fbdf6243f721dc2e445270671a9361104028d331b6b9d4641ce24102cdef9613",
         category=CATEGORY_MIDI,
         model_format="safetensors",
         relative_subdir="midi/dettato-drums",
@@ -934,7 +937,7 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         title="整首歌曲自动扒谱",
         subtitle="自动先拆出人声、钢琴、鼓、吉他与贝斯，各自转成 MIDI 并合成多轨总谱",
         engine_label="自动分轨 + 多专精引擎（Transkun / Dettato / GAME / MuScriptor）",
-        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "dettato_drums", "game_medium", "muscriptor_medium"),
+        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", "muscriptor_medium"),
     ),
     "piano": MidiTargetSpec(
         target_id="piano",
@@ -947,15 +950,15 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         target_id="drums",
         title="鼓组单轨扒谱",
         subtitle="识别底鼓、军鼓、通鼓、踩镲与吊镲节奏并写入标准鼓组轨道",
-        engine_label="Dettato Drums（鼓组与定音鼓）",
-        recommended_models=("dettato_drums",),
+        engine_label="ADTOF + Dettato（鼓组与定音鼓）",
+        recommended_models=("adtof_drums", "dettato_drums"),
     ),
     "vocals": MidiTargetSpec(
         target_id="vocals",
         title="人声主旋律扒谱",
         subtitle="提取演唱音高与节拍切分，支持中文、粤语、日语与英语人声",
-        engine_label="OpenVPI GAME v1.0.3 ONNX（人声专精）",
-        recommended_models=("game_large", "game_medium", "game_small"),
+        engine_label="GAME + Dettato（独唱与合唱）",
+        recommended_models=("game_large", "game_medium", "game_small", "dettato_notes"),
     ),
     "guitar": MidiTargetSpec(
         target_id="guitar",
@@ -1569,14 +1572,20 @@ def get_missing_models_for_midi_targets(
             seen.add(mid)
             missing_ids.append(mid)
 
+    roles = {role.lower() for role in targets}
+    needs_notes = "vocals" in roles or len(roles - {"drums"}) >= 2
+    if needs_notes and not get_model_status("dettato_notes", models_dir).is_ready:
+        _add("dettato_notes")
+
     for target in targets:
         t = target.lower()
         if t == "piano":
             if not get_model_status("transkun_v2", models_dir).is_ready:
                 _add("transkun_v2")
         elif t == "drums":
-            if not get_model_status("dettato_drums", models_dir).is_ready:
-                _add("dettato_drums")
+            for drum_id in ("adtof_drums", "dettato_drums"):
+                if not get_model_status(drum_id, models_dir).is_ready:
+                    _add(drum_id)
         elif t in ("vocals", "lead_vocals", "backing_vocals"):
             if get_best_available_game_model(models_dir) is None:
                 _add("game_medium")
@@ -1647,12 +1656,13 @@ def get_stem_sota_routing_table(
     """返回各音轨与唯一最佳 SOTA 模型的对应关系及当前本地就绪状态。"""
     transkun_ready = get_model_status("transkun_v2", models_dir).is_ready
     enhanced = get_model_status("dettato_drums", models_dir).is_ready
+    notes_ready = get_model_status("dettato_notes", models_dir).is_ready
     game_st = get_best_available_game_model(models_dir)
     mus_st = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant)
     return [
         ("钢琴轨", "Transkun V2", transkun_ready),
-        ("鼓组轨", "Dettato Drums", enhanced),
-        ("人声轨", game_st.spec.short_name if game_st else "GAME v1.0.3 ONNX", game_st is not None),
+        ("鼓组轨", "ADTOF + Dettato", enhanced and get_model_status("adtof_drums", models_dir).is_ready),
+        ("人声轨", (game_st.spec.short_name if game_st else "GAME") + " + Dettato", game_st is not None and notes_ready),
         ("吉他/贝斯/其他", mus_st.spec.short_name if mus_st else "MuScriptor", mus_st is not None),
     ]
 

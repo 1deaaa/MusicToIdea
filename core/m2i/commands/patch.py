@@ -12,6 +12,7 @@ from core.m2i.document import load_score, parse_bar_range
 from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import apply_score_patch
 from core.m2i.registry import CommandContext, CommandResult, register_command
+from core.midi.event_patch import prepare_note_edits
 from core.midi.exporter import export_canonical_tracks_to_midi
 from core.midi_editor_service import find_matching_reference_audio
 
@@ -98,6 +99,10 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     # 1. 执行纯函数外科修谱
     res = apply_score_patch(score.tracks, score.tempo_grid, operations, note_id_map=score.note_id_map)
 
+    events = None
+    if res.note_delta and score.source_mode == "file":
+        events = prepare_note_edits(score.file_path, score.tracks, res.note_delta)
+
     # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
     before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
     after_active = [t for t in res.tracks if not t.default_muted] or list(res.tracks)
@@ -153,7 +158,11 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             out_p = Path(args.out).expanduser().resolve()
             if score.file_path and out_p == score.file_path.resolve():
                 raise ValueError("请为精修版指定不同的输出文件名。")
-            export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
+            if events is not None:
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                events.save(str(out_p))
+            else:
+                export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
             saved_path = str(out_p)
         if args.apply_live:
             if score.live_client is None:

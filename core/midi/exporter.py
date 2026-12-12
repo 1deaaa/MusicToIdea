@@ -120,8 +120,9 @@ def export_canonical_tracks_to_midi(
     conductor.append(mido.MetaMessage("end_of_track", time=0))
     midi.tracks.append(conductor)
 
-    # 分配 MIDI 通道：鼓组严格锁定 Channel 9 (GM 10)，其余乐器依次分配 0..8, 10..15
-    available_channels = list(range(0, 9)) + list(range(10, 16))
+    # 每个端口有 15 个旋律通道和 1 个鼓通道。避免超出首个端口后反复覆盖最后一轨的音色。
+    channels = (*range(9), *range(10, 16))
+    melodic_index = drum_index = 0
     effective_tracks = list(tracks) if tracks else [CanonicalTrack(name="Empty Score", program=0)]
 
     for tr_data in effective_tracks:
@@ -129,13 +130,19 @@ def export_canonical_tracks_to_midi(
         midi.tracks.append(tr)
 
         if tr_data.is_drum:
+            port = drum_index
+            drum_index += 1
             channel = 9
             program = 0
         else:
-            channel = available_channels.pop(0) if available_channels else 15
+            port, slot = divmod(melodic_index, len(channels))
+            melodic_index += 1
+            channel = channels[slot]
             program = int(max(0, min(127, tr_data.program)))
 
         tr.append(mido.MetaMessage("track_name", name=str(tr_data.name or "Track"), time=0))
+        if port:
+            tr.append(mido.MetaMessage("midi_port", port=port, time=0))
         if tr_data.default_muted:
             reason_clean = str(tr_data.aux_reason or "辅助轨（默认静音）").replace("\n", " ").strip()
             encoded_reason = quote(reason_clean, safe="")

@@ -1,8 +1,13 @@
 """跨来源起音匹配不应破坏齐奏、重击或原始分轨。"""
 
+import tempfile
 import unittest
+from pathlib import Path
+
+import mido
 from unittest.mock import Mock
 
+from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_to_canonical_tracks
 from core.midi.recovery import recover_missing
 from core.midi.schema import CanonicalNote, CanonicalTrack
 
@@ -29,5 +34,20 @@ class RecoveryTests(unittest.TestCase):
         infer = Mock()
         stems = [track(1)]
         self.assertEqual(recover_missing(stems, stems, infer), stems)
-        self.assertEqual(len(recover_missing(stems, [track(2)] * 15, infer)), 15)
         infer.assert_not_called()
+        merged = [track(2, program=i) for i in range(15)]
+        out = recover_missing(stems, merged, lambda: [(60, 1)])
+        self.assertEqual(len(out), 16)
+        out.extend([track(3, is_drum=True), track(4, is_drum=True)])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "multi.mid"
+            export_canonical_tracks_to_midi(out, path)
+            midi = mido.MidiFile(path)
+            assignments = []
+            for tr in midi.tracks[1:]:
+                port = next((m.port for m in tr if m.type == "midi_port"), 0)
+                channel = next(m.channel for m in tr if m.type == "program_change")
+                assignments.append((port, channel))
+            self.assertEqual(len(set(assignments)), len(out))
+            self.assertEqual(assignments[-3:], [(1, 0), (0, 9), (1, 9)])
+            self.assertEqual(len(read_midi_to_canonical_tracks(path)), len(out))

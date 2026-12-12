@@ -40,7 +40,7 @@ def recover_missing(
         for n in tr.notes if not _near(active, n, 0.08)
     ]
     result = list(merged)
-    if not missing or sum(not tr.is_drum for tr in merged) >= 15:
+    if not missing:
         return result
 
     mix = _index(evidence())

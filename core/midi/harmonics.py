@@ -6,14 +6,16 @@ import numpy as np
 def partials(wave, notes, delay=0.075):
     """测量音符的前三个谐波、邻近频带和宽带能量，按批限制内存。"""
     window = np.hanning(2048).astype(np.float32)
-    padded = np.pad(wave, 4096)
+    offsets = np.arange(-1024, 1024)
     values = np.empty((len(notes), 7))
     for start in range(0, len(notes), 256):
         block = notes[start : start + 256]
         centers = np.array([round((n.start + delay) * 16000) for n in block])
-        frames = padded[
-            centers.clip(-2048, len(wave) + 2048)[:, None] + np.arange(3072, 5120)
-        ]
+        # 仅复制当前批次的分析窗。曲首、曲尾越界部分补零。
+        indices = centers[:, None] + offsets
+        valid = (indices >= 0) & (indices < len(wave))
+        frames = np.zeros(indices.shape, dtype=wave.dtype)
+        frames[valid] = wave[indices[valid]]
         spectrum = np.abs(np.fft.rfft(frames * window, axis=1))
         pitch = np.array([n.pitch for n in block])
         bins = 440 * 2 ** ((pitch - 69) / 12) * 2048 / 16000

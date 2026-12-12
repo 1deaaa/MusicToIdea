@@ -1682,21 +1682,21 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
         return wave, list(detect_candidates(wave, status.ckpt_path, check_cancelled))
 
     def review(original, merged, paths):
-        mix = None
+        from functools import cache
+
+        @cache
+        def mixture():
+            return detect(audio_path)[1]
 
         def events():
-            nonlocal mix
-            if mix is None:
-                mix = detect(audio_path)[1]
-            return ((n.pitch, n.start) for n in mix)
+            return ((n.pitch, n.start) for n in mixture())
 
         restored = recover_missing(original, merged, events)
         if not has_ensemble(merged) or not all(
             paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
         ):
             return restored
-        if mix is None:
-            mix = detect(audio_path)[1]
+        mix = mixture()
         if not mix:
             return restored
         wind_wave, wind = detect(paths["wind"])

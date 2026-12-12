@@ -101,10 +101,11 @@ def main():
             notes = [Candidate(int(p), s, e, c) for p, s, e, c in data["events"]]
             used = set()
             labels = []
+            truth = data["truth"]
             for note in notes:
                 distances = [
                     (abs(t - note.start), i)
-                    for i, (p, t) in enumerate(data["truth"])
+                    for i, (p, t) in enumerate(truth)
                     if p == note.pitch and i not in used
                 ]
                 d, i = min(distances, default=(1, -1))

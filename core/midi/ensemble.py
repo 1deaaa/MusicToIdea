@@ -79,6 +79,10 @@ def _wind_dynamics(track, wave, mix_idx, wind):
     ]
     if not uncertain or wave is None or track.pitch_bends:
         return track
+
+    def strength(z):
+        return z[:3].sum() / max(1e-6, z[6])
+
     gains = {}
     # 采两次以保护慢起音。单独的低音量不构成串音证据。
     attack = partials(wave, uncertain, 0.055)
@@ -86,9 +90,6 @@ def _wind_dynamics(track, wave, mix_idx, wind):
     for n, a, b in zip(uncertain, attack, body):
         if n.end - n.start < 0.145:
             b = a
-
-        def strength(z):
-            return z[:3].sum() / max(1e-6, z[6])
 
         ratio = max(strength(a), strength(b))
         if ratio < 0.16:

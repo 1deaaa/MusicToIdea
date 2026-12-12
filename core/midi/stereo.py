@@ -23,7 +23,9 @@ def mid_side(audio):
     return (left + right) * 0.5, (left - right) * 0.5
 
 
-def stereo_candidates(tracks, mid, side, *, start=0, end=float("inf")):
+def stereo_candidates(
+    tracks, mid, side, *, start=0, end=float("inf"), observations=None
+):
     """按同音高和起音差一对一匹配，优先保留时间差小的配对。"""
     source = [
         n for tr in tracks if not tr.is_drum and not tr.default_muted for n in tr.notes
@@ -82,4 +84,15 @@ def stereo_candidates(tracks, mid, side, *, start=0, end=float("inf")):
         new = CanonicalNote(n.pitch, n.start, stop, max(1, min(80, velocity)))
         draft.notes.append(new)
         previous[n.pitch] = new
+    if observations is not None:
+        for note in draft.notes:
+            observations.append(
+                dict(
+                    pitch=note.pitch,
+                    start=round(note.start, 4),
+                    end=round(note.end, 4),
+                    velocity=note.velocity,
+                    octave=has_onset(upper_octaves, note, 0.08),
+                )
+            )
     return draft, octaves

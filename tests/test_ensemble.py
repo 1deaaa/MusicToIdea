@@ -48,7 +48,7 @@ class EnsembleTests(unittest.TestCase):
             CanonicalTrack("Kit", program=60, role="drums", notes=chords, is_drum=True),
         ]
         assign_section_programs(tracks)
-        self.assertEqual([tr.program for tr in tracks], [48, 40, 41, 61, 60])
+        self.assertEqual([tr.program for tr in tracks], [48, 40, 41, 60, 60])
 
     def test_remote_peak_does_not_attenuate_intro(self):
         import numpy as np

@@ -180,7 +180,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 events.save(str(out_p))
             else:
-                export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
+                export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid, review=score.review)
             saved_path = str(out_p)
         if args.apply_live and (res.note_delta or any(r.op not in DELTA_OPS for r in res.op_results)):
             if score.live_client is None:

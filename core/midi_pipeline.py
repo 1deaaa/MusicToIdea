@@ -1662,10 +1662,13 @@ def transcribe_muscriptor(
 
 
 def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
-    """同一次合谱中只解码一次混音。非管弦编制保持按需复核。"""
+    """合谱时复用混音起音，主谱与待试听的补音参考分开保存。"""
     from core.midi.ensemble import has_ensemble, review_ensemble
     from core.midi.mix_evidence import detect_candidates
+    from core.midi.ownership import resolve_brass
     from core.midi.recovery import recover_missing
+    from core.midi.review import ReviewedScore
+    from core.midi.stereo import mid_side, stereo_candidates
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1673,41 +1676,67 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     if not status.is_ready:
         return None
 
-    def detect(path):
+    def load(path, mono=True):
         if check_cancelled:
             check_cancelled()
         if log_cb:
             log_cb(f"    [Dettato] 复核起音与音尾：{Path(path).name}")
-        wave = load_audio_resampled(path, target_sr=16000, mono=True, base_dir=base_dir)
-        return wave, list(detect_candidates(wave, status.ckpt_path, check_cancelled))
+        return load_audio_resampled(path, target_sr=16000, mono=mono, base_dir=base_dir)
 
     def review(original, merged, paths):
         from functools import cache
 
+        def detect(wave):
+            return list(detect_candidates(wave, status.ckpt_path, check_cancelled))
+
+        # 多个有调声部可用时再比对侧声道，鼓组与单轨独奏不触发额外推理。
+        stereo = sum(bool(t.notes) and not t.is_drum and not t.default_muted for t in merged) >= 2
+
         @cache
         def mixture():
-            return detect(audio_path)[1]
+            wave = load(audio_path, mono=not stereo)
+            if wave.ndim == 1:
+                return detect(wave), None
+            try:
+                mid, side = mid_side(wave)
+            except ValueError:
+                return detect(wave.mean(axis=1)), None
+            return detect(mid), side
 
         def events():
-            return ((n.pitch, n.start) for n in mixture())
+            return ((n.pitch, n.start) for n in mixture()[0])
 
-        restored = recover_missing(original, merged, events)
-        if not has_ensemble(merged) or not all(
+        tracks = recover_missing(original, merged, events)
+        changes, notes = [], []
+        if has_ensemble(merged) and all(
             paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
-        ):
-            return restored
-        mix = mixture()
-        if not mix:
-            return restored
-        wind_wave, wind = detect(paths["wind"])
-        if not wind:
-            return restored
-        strings = detect(paths["strings"])[1]
-        result = review_ensemble(restored, mix, {"wind": wind, "strings": strings}, wind_wave)
-        if log_cb:
-            count = sum(len(t.notes) for t in result) - sum(len(t.notes) for t in restored)
-            log_cb(f"    [MIDI] 混音与管弦分轨共同确认，补入 {count} 个音符")
-        return result
+        ) and mixture()[0]:
+            mix = mixture()[0]
+            wind_wave = load(paths["wind"])
+            wind = detect(wind_wave)
+            if wind:
+                strings_wave = load(paths["strings"])
+                stems = {"wind": wind, "strings": detect(strings_wave)}
+                restored = review_ensemble(tracks, mix, stems, wind_wave)
+                tracks_after, changes = resolve_brass(restored, wind_wave, strings_wave, stems, mix)
+                if log_cb:
+                    count = sum(len(t.notes) for t in restored) - sum(len(t.notes) for t in tracks)
+                    moved = sum(bool(c["target"]) for c in changes)
+                    log_cb(f"    [MIDI] 管弦复核补入 {count} 音，调整归属 {moved} 音，柔化 {len(changes)-moved} 音")
+                tracks = tracks_after
+                del wind_wave, strings_wave
+
+        if stereo:
+            mix, side = mixture()
+            if mix and side is not None:
+                if log_cb:
+                    log_cb("    [Dettato] 核对侧声道，生成独立补音参考…")
+                stereo_candidates(tracks, mix, detect(side), observations=notes)
+                if log_cb:
+                    log_cb(f"    [MIDI] 另存 {len(notes)} 个补音参考，默认不发声")
+        if notes or changes:
+            return ReviewedScore(tracks, {"notes": notes, "changes": changes})
+        return tracks
 
     return review
 

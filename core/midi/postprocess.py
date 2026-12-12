@@ -1998,8 +1998,8 @@ def assign_section_programs(tracks: Sequence[CanonicalTrack]) -> None:
         if tr.is_drum or len(tr.notes) < 200 or tr.default_muted:
             continue
         strings = tr.program in (40, 41, 42) and tr.role == "strings"
-        brass = tr.program in (56, 57, 60) and tr.role == "wind"
-        if not (strings or brass):
+        # 复音不能区分圆号和铜管合奏，保留管乐原本的音色。
+        if not strings:
             continue
         events = [(n.start, 1) for n in tr.notes] + [(n.end, -1) for n in tr.notes]
         active = doubles = chords = 0
@@ -2009,13 +2009,11 @@ def assign_section_programs(tracks: Sequence[CanonicalTrack]) -> None:
                 doubles += active >= 2
                 chords += active >= 3
         count = len(tr.notes)
-        if strings and string_sections >= 3 and (
+        if string_sections >= 3 and (
             chords / count >= 0.25 or
             (tr.program == 40 and (chords / count >= 0.08 or doubles / count >= 0.22))
         ):
             tr.program = 48
-        elif brass and chords / count >= 0.25:
-            tr.program = 61
 
 
 def _drum_attack_count(tracks: Sequence[CanonicalTrack]) -> int:
@@ -2175,6 +2173,9 @@ def apply_multistem_mix_intelligence(
 
     # 3. 跨分轨原曲物理响度锚定 + GM 固有响度均衡（主角 scale=1.0 绝不削峰，次要轨温和自然退让）
     if balance_velocities and len(working) >= 2:
+        # 两套常用音源里的强起音铜管会盖住弓弦。仅在弦乐成段出现时追加小幅补偿。
+        orchestral = any(t.role == "strings" and not t.default_muted and
+                         t.program in ORCHESTRAL_STRING_PROGRAMS and len(t.notes) >= 60 for t in working)
         for tr in working:
             if tr.is_drum:
                 continue
@@ -2190,10 +2191,12 @@ def apply_multistem_mix_intelligence(
             # 叠加跨主流 SoundFont 实测的温和 GM 固有响度校准（仅作用于 4+ 轨大型合奏总谱，单轨钢琴/二重奏不动）
             if len(working) >= 4:
                 scale *= _GM_INTRINSIC_LOUDNESS_TRIM.get(tr.program, 1.0)
+                if orchestral and tr.role == "wind" and tr.program in (56, 57, 58, 61):
+                    scale *= 0.88
 
             if abs(scale - 1.0) >= 0.015:
                 for n in tr.notes:
-                    n.velocity = int(np.clip(round(n.velocity * scale), 30, 122))
+                    n.velocity = int(np.clip(round(n.velocity * scale), 1, 127))
 
     # 4. 方案 A：残余辅助轨智能默认静音（保留全部音符，零信息损失；3轨及以上合奏启用，独奏/二重奏绝不干预）
     if auto_mute_aux and len(working) >= 3:

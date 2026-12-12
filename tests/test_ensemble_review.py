@@ -140,6 +140,9 @@ class EnsembleReview(unittest.TestCase):
         ):
             reviewer = make_score_reviewer(Path(__file__), Path("."))
             self.assertEqual(reviewer(self.tracks, self.tracks, {}), self.tracks)
+            self.assertEqual(loader.call_count, 1)
+            loader.reset_mock()
+            reviewer([self.wind], [self.wind], {})
             loader.assert_not_called()
             self.wind.notes *= 40
             self.strings.notes *= 30

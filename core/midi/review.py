@@ -1,0 +1,100 @@
+"""将只读的原声复核记录随谱携带，不创建可发声轨道。"""
+
+from dataclasses import dataclass
+import json
+import math
+
+from .schema import CanonicalTrack
+
+
+@dataclass
+class ReviewedScore:
+    tracks: list[CanonicalTrack]
+    review: dict
+
+
+# 使用 SMF 的音序器专用事件，常规播放器可跳过。按批独立编码，坏块不影响正文。
+_PREFIX = b"\x7dMusic2Idea/1/"
+_NOTE = ("pitch", "start", "end", "velocity", "octave")
+_CHANGE = (
+    "pitch",
+    "start",
+    "end",
+    "velocity",
+    "after",
+    "source",
+    "target",
+    "strings_db",
+    "level_db",
+    "margin",
+    "wind_onset",
+    "strings_onset",
+    "mix_onset",
+    "overlap",
+)
+_FIELDS = {"notes": _NOTE, "changes": _CHANGE}
+
+
+def _valid(row, kind):
+    if not isinstance(row, dict):
+        return False
+
+    def number(k, lo, hi):
+        v = row.get(k)
+        return type(v) in (int, float) and lo <= v <= hi and math.isfinite(v)
+
+    def integer(k, lo):
+        return type(row.get(k)) is int and lo <= row[k] <= 127
+
+    if not (
+        integer("pitch", 0)
+        and integer("velocity", 1)
+        and number("start", 0, 86400)
+        and number("end", 0, 86400)
+        and row["end"] > row["start"]
+    ):
+        return False
+    if kind == "notes":
+        return type(row.get("octave")) is bool
+    return (
+        integer("after", 1)
+        and all(number(k, -1000, 1000) for k in _CHANGE[7:10])
+        and all(type(row.get(k)) is bool for k in _CHANGE[10:])
+        and all(
+            isinstance(name, str) and len(name) <= 256
+            for name in (row.get("source"), row.get("target") or "")
+        )
+    )
+
+
+def pack_review(review):
+    for kind, fields in _FIELDS.items():
+        rows = [[r[k] for k in fields] for r in review.get(kind, []) if _valid(r, kind)]
+        for i in range(0, len(rows), 24):
+            yield _PREFIX + json.dumps(
+                [kind, rows[i : i + 24]], separators=(",", ":")
+            ).encode("ascii")
+
+
+def unpack_review(track):
+    result = {}
+    for msg in track:
+        if msg.type != "sequencer_specific" or len(msg.data) > 65536:
+            continue
+        data = bytes(msg.data)
+        if not data.startswith(_PREFIX):
+            continue
+        try:
+            kind, rows = json.loads(data[len(_PREFIX) :])
+            fields = _FIELDS[kind]
+            if not isinstance(rows, list) or len(rows) > 24:
+                continue
+            for values in rows:
+                if not isinstance(values, list) or len(fields) != len(values):
+                    continue
+                row = dict(zip(fields, values))
+                if _valid(row, kind):
+                    result.setdefault(kind, []).append(row)
+        except (TypeError, ValueError, KeyError, RecursionError):
+            continue
+    return result

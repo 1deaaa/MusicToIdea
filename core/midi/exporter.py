@@ -19,6 +19,7 @@ import mido
 import numpy as np
 import pretty_midi
 
+from core.midi.review import ReviewedScore, pack_review, unpack_review
 from core.midi.recovery import Onsets, recover_missing
 from core.midi.postprocess import apply_multistem_mix_intelligence
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
@@ -98,6 +99,7 @@ def export_canonical_tracks_to_midi(
     *,
     tempo_grid: Optional[MasterTempoGrid] = None,
     ticks_per_beat: int = 480,
+    review: Optional[dict] = None,
 ) -> Path:
     """将一组 CanonicalTrack 导出为严格合规的标准 SMF Type-1 MIDI 文件。"""
     grid = tempo_grid or MasterTempoGrid(bpm=120.0, beats_per_bar=4, steady=True, source="fallback")
@@ -109,6 +111,8 @@ def export_canonical_tracks_to_midi(
     # Track 0：唯一全局 Conductor Track（仅存放 time_signature 与 set_tempo）
     conductor = mido.MidiTrack()
     conductor.append(mido.MetaMessage("track_name", name="Master Tempo", time=0))
+    for data in pack_review(review or {}):
+        conductor.append(mido.MetaMessage("sequencer_specific", data=data, time=0))
     meta = [(tick, mido.MetaMessage("set_tempo", tempo=us)) for tick, us in mapper.tempo_events_as_ticks()]
     for beat, num, den in grid.meters or [(0, grid.beats_per_bar, 4)]:
         meta.append((round(beat * tpb), mido.MetaMessage("time_signature", numerator=num, denominator=den)))
@@ -258,11 +262,13 @@ def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
         return None
 
 
-def _extract_aux_muted_flags(midi_path: Path) -> List[Tuple[bool, str]]:
+def _extract_aux_muted_flags(midi_path: Path, review_out=None) -> List[Tuple[bool, str]]:
     """读取每条有效乐器轨道写入的 scorestem:aux_muted 标准文本元事件（DAW 完全兼容）。"""
     flags: List[Tuple[bool, str]] = []
     try:
         mf = mido.MidiFile(str(midi_path))
+        if review_out is not None and mf.tracks:
+            review_out.update(unpack_review(mf.tracks[0]))
         for tr in mf.tracks:
             has_content = any(msg.type in ("note_on", "control_change") for msg in tr)
             if not has_content:
@@ -286,11 +292,12 @@ def read_midi_to_canonical_tracks(
     midi_path: str | Path,
     *,
     default_label: str = "",
+    review_out: Optional[dict] = None,
 ) -> List[CanonicalTrack]:
     """将磁盘上的 MIDI 文件解析为 t=0 对齐原音频的 CanonicalTrack 列表。"""
     path = Path(midi_path)
     bar_offset = _detect_legacy_bar_offset(path)
-    aux_flags = _extract_aux_muted_flags(path)
+    aux_flags = _extract_aux_muted_flags(path, review_out)
     pm = pretty_midi.PrettyMIDI(str(path))
 
     tracks: List[CanonicalTrack] = []
@@ -346,7 +353,7 @@ def merge_midi_files(
     smart_mix: bool = True,
     onset_provider: Optional[Callable[[], Onsets]] = None,
     score_reviewer: Optional[
-        Callable[[Sequence[CanonicalTrack], Sequence[CanonicalTrack], Mapping[str, Path]], List[CanonicalTrack]]
+        Callable[[Sequence[CanonicalTrack], Sequence[CanonicalTrack], Mapping[str, Path]], List[CanonicalTrack] | ReviewedScore]
     ] = None,
 ) -> Optional[Path]:
     """将多条单轨 .mid 合并为带统一主拍速、零 bar_offset 漂移、物理响度平衡与方案 A 智能轨管的标准 SMF Type-1 总谱。"""
@@ -369,6 +376,7 @@ def merge_midi_files(
         except Exception:
             continue
 
+    review = None
     if smart_mix and merged_tracks:
         original = merged_tracks
         merged_tracks = apply_multistem_mix_intelligence(
@@ -377,7 +385,11 @@ def merge_midi_files(
             mix_audio_path=mix_audio_path,
         )
         if score_reviewer is not None:
-            merged_tracks = score_reviewer(original, merged_tracks, stem_audio_paths or {})
+            result = score_reviewer(original, merged_tracks, stem_audio_paths or {})
+            if isinstance(result, ReviewedScore):
+                merged_tracks, review = result.tracks, result.review
+            else:
+                merged_tracks = result
         elif onset_provider is not None:
             merged_tracks = recover_missing(original, merged_tracks, onset_provider)
 
@@ -394,4 +406,5 @@ def merge_midi_files(
         out_midi_path,
         tempo_grid=chosen_grid,
         ticks_per_beat=ticks_per_beat,
+        review=review,
     )

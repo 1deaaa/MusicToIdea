@@ -175,7 +175,8 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"找不到 MIDI 文件: {path}")
 
-    canonical_tracks = read_midi_to_canonical_tracks(path, default_label=path.stem)
+    review = {}
+    canonical_tracks = read_midi_to_canonical_tracks(path, default_label=path.stem, review_out=review)
     grid = _extract_tempo_grid_from_midi(path) or MasterTempoGrid(
         bpm=120.0,
         beats_per_bar=4,
@@ -263,6 +264,7 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
             "source": str(grid.source or "inherited"),
         },
         "tracks": tracks_json,
+        "review": review,
     }
 
 
@@ -341,6 +343,7 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
             tmp_path,
             tempo_grid=tempo_grid,
             ticks_per_beat=tpb,
+            review=doc.get("review"),
         )
         os.replace(tmp_path, dest)
     finally:

@@ -25,6 +25,7 @@ class LoadedScore:
     ui_context: Dict[str, Any] = field(default_factory=dict)
     live_client: Optional[LiveSessionClient] = None
     document_version: str = ''
+    review: dict = field(default_factory=dict)
 
 
 def _doc_json_to_canonical(
@@ -103,7 +104,8 @@ def load_score(
         mp = Path(explicit).expanduser().resolve()
         if not mp.is_file():
             raise FileNotFoundError(f"找不到 MIDI 文件：{mp}")
-        tracks = read_midi_to_canonical_tracks(mp, default_label=mp.stem)
+        review = {}
+        tracks = read_midi_to_canonical_tracks(mp, default_label=mp.stem, review_out=review)
         grid = _extract_tempo_grid_from_midi(mp) or MasterTempoGrid(
             bpm=120.0,
             beats_per_bar=4,
@@ -113,6 +115,7 @@ def load_score(
         )
         return LoadedScore(
             source_mode="file",
+            review=review,
             file_path=mp,
             file_name=mp.name,
             tracks=tracks,
@@ -131,6 +134,7 @@ def load_score(
         fp = Path(fp_str) if fp_str else None
         return LoadedScore(
             source_mode="live",
+            review=doc.get("review") or {},
             file_path=fp,
             file_name=str(doc.get("file_name") or (fp.name if fp else "未命名乐谱")),
             tracks=tracks,

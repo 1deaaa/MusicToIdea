@@ -5,7 +5,7 @@ import { showPhrase } from "./phrase_preview.js";
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
 
-import { editedTracks } from "./note_edits.js";
+import { editedTracks, movedTracks } from "./note_edits.js";
 import { MidiAudioEngine } from "./audio_engine.js";
 import { PianoRollRenderer, TRACK_COLORS } from "./piano_roll.js";
 
@@ -2198,6 +2198,23 @@ class ScoreEditorApp {
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast(`${params.reference ? "" : "AI 灵感草稿轨"}「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
+      return;
+    }
+
+    if (action === "move_notes") {
+      const moved = movedTracks(this.doc.tracks, params.moves);
+      if (!moved) return this.showToast("音符或目标声部已变化，请重新核对。");
+      this._pushUndoSnapshot();
+      this.doc.tracks = moved.tracks;
+      this.activeTrackIndex = params.moves[0].target;
+      this.roll.selectedIds.clear();
+      this.roll.markAgent(moved.notes);
+      this._markDirty(true);
+      this._renderTrackList();
+      this._syncTrackInspector();
+      if (this.audioEngine.isPlaying) this.audioEngine.applyTrackInstrumentChange();
+      this.roll.requestRender();
+      this.showToast(`已调整 ${moved.notes.length} 个音的声部，Ctrl+Z 可撤销。`);
       return;
     }
 

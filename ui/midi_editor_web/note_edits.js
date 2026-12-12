@@ -22,3 +22,25 @@ export function editedTracks(tracks, edits) {
       changes.has(n) ? { ...n, ...changes.get(n), id: n.id } : n),
   }));
 }
+
+// 只移动被点名的音符，保留原 ID、混音设置及各轨的演奏曲线。
+export function movedTracks(tracks, moves) {
+  if (!Array.isArray(moves) || !moves.length) return null;
+  const result = tracks.map(t => ({ ...t, notes: [...t.notes] }));
+  const changed = new Set();
+  for (const {source, target, id} of moves) {
+    const src = result[source], dst = result[target];
+    if (!src || !dst || src === dst || !!src.is_drum !== !!dst.is_drum) return null;
+    const index = src.notes.findIndex(n => String(n.id) === id);
+    const note = src.notes[index];
+    if (!note || changed.has(note) || dst.notes.some(n =>
+      n.pitch === note.pitch && n.start < note.end && n.end > note.start)) return null;
+    src.notes.splice(index, 1);
+    dst.notes.push(note);
+    changed.add(note);
+  }
+  for (const i of new Set(moves.map(m => m.target))) {
+    result[i].notes.sort((a,b) => a.start - b.start || a.pitch - b.pitch);
+  }
+  return {tracks: result, notes: [...changed]};
+}

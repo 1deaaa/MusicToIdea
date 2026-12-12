@@ -8,17 +8,21 @@ from .registry import CommandResult
 
 
 def note_index(score):
+    return track_index(score.tracks, score.note_id_map)
+
+
+def track_index(tracks, note_id_map):
     keys = [
         edit_key(
             i,
             tr,
-            score.note_id_map.get((i, j), f"t{i}_n{j}"),
+            note_id_map.get((i, j), f"t{i}_n{j}"),
             n.pitch,
             n.start,
             n.end,
             n.velocity,
         )
-        for i, tr in enumerate(score.tracks)
+        for i, tr in enumerate(tracks)
         for j, n in enumerate(tr.notes)
     ]
     view = hashlib.sha256("".join(keys).encode()).hexdigest()[:16]

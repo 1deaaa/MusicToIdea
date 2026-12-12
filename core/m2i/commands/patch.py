@@ -49,6 +49,9 @@ def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
 
 
 def _send_live_patch(client, res, version):
+    if res.moves:
+        client.send_ui_command("move_notes", {"moves": res.moves, "document_version": version})
+        return
     if res.note_delta:
         client.send_ui_command("edit_notes", {"edits": res.note_delta, "document_version": version})
         return
@@ -195,6 +198,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     data = {
         "dry_run": bool(args.dry_run),
         "note_delta": res.note_delta,
+        "moves": res.moves,
         "operations": [
             {
                 "index": r.index,

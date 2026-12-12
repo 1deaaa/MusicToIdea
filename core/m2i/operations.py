@@ -26,7 +26,7 @@ FIELDS = {
     "delete_bars": "track bars",
     "keep_bars": "track bars",
     "transpose_notes": FILTER + " semitones pitch_classes",
-    "move_notes": "from_track to_track bars pitches min_pitch max_pitch avoid_overlap dedup_tol_sec",
+    "move_notes": "from_track to_track view keys bars pitches min_pitch max_pitch avoid_overlap dedup_tol_sec",
     "merge_tracks": "from_track to_track remove_source dedup_tol_sec",
     "legato_stitch": "track bars max_gap_sec",
     "add_notes": "track notes",

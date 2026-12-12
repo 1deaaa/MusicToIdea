@@ -15,6 +15,7 @@ EXAMPLES = [
         view="从紧凑视图复制",
         edits=[dict(key="n1", set=dict(pitch="E5"))],
     ),
+    dict(op="move_notes", from_track=1, to_track=2, view="从紧凑视图复制", keys=["n7", "n9"]),
     dict(op="copy_phrase", track=1, to_track=2, bars="1-2", destination=5, semitones=7),
     dict(op="glide", track=1, start=0.25, end=0.5, semitones=2, curve="smooth"),
     dict(op="cc_curve", track=1, number=11, start=0, end=2, first=80, last=110),

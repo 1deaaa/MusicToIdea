@@ -70,3 +70,36 @@ class ReviewCommand(unittest.TestCase):
         self.score.tracks[0].notes[0].velocity = 80
         self.assertIsNone(self.call("--kind", "changes").data["rows"][0]["current"])
         self.score.live_client.send_ui_command.assert_not_called()
+
+    def test_move_single_note(self):
+        from core.m2i.patcher import apply_score_patch
+        from core.m2i.views import note_index
+
+        self.score.tracks[0].notes.append(CanonicalNote(60, 1.1, 1.5, 65))
+        self.score.tracks.append(CanonicalTrack("弦乐", 48))
+        view, _ = note_index(self.score)
+        op = dict(op="move_notes", from_track=0, to_track=1, view=view, keys=["n1"])
+
+        def run(change):
+            return apply_score_patch(
+                self.score.tracks,
+                self.score.tempo_grid,
+                [change],
+                note_id_map=self.score.note_id_map,
+            )
+
+        res = run(op)
+        self.assertEqual(res.moves, [dict(source=0, target=1, id="9")])
+        self.assertEqual(res.tracks[0].notes[0].velocity, 65)
+        self.assertEqual(len(self.score.tracks[0].notes), 2)
+        for bad in [
+            dict(op, keys=[]),
+            dict(op, keys=["n1", "n1"]),
+            dict(op, view="旧"),
+            dict(op, bars="1"),
+        ]:
+            with self.assertRaises(ValueError):
+                run(bad)
+        self.score.tracks[1].notes.append(CanonicalNote(60, 0.7, 1.0, 44))
+        with self.assertRaisesRegex(ValueError, "同音重叠"):
+            run(dict(op, view=note_index(self.score)[0]))

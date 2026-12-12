@@ -68,6 +68,7 @@ class PatchApplyResult:
     active_tracks_before: int
     active_tracks_after: int
     note_delta: List[Dict[str, Any]] = field(default_factory=list)
+    moves: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def parse_bar_set(spec: Any) -> Optional[Set[int]]:
@@ -200,6 +201,17 @@ def apply_score_patch(
     op_results: List[PatchOpResult] = []
     dirty_indices: Set[int] = set()
     delta = []
+    moves = []
+    lookup = {}
+    if any(isinstance(o, dict) and str(o.get("op", "")).strip().lower() == "move_notes"
+           and ("keys" in o or "view" in o) for o in operations):
+        from core.m2i.views import track_index
+        version, mapping = track_index(tracks, note_id_map or {})
+        if not all(isinstance(o, dict) and o.get("op") == "move_notes" and o.get("view") == version
+                   and set(o) == {"op", "from_track", "to_track", "keys", "view"} for o in operations):
+            raise ValueError("编号换轨请使用同一最新 view、keys 与源轨和目标轨，单独提交。")
+        rows = ((i, j, n) for i, tr in enumerate(working) for j, n in enumerate(tr.notes))
+        lookup = dict(zip(mapping, rows))
 
     originals = [list(tr.notes) for tr in working]
     ids = note_id_map or {}
@@ -435,6 +447,28 @@ def apply_score_patch(
         elif op == "move_notes":
             src_i = _resolve_single_track(working, raw_op.get("from_track"))
             dst_i = _resolve_single_track(working, raw_op.get("to_track"))
+            if "keys" in raw_op:
+                keys = raw_op["keys"]
+                if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
+                    raise ValueError("keys 须为非空短编号数组")
+                src, dst = working[src_i], working[dst_i]
+                if src_i == dst_i or src.is_drum != dst.is_drum:
+                    raise ValueError("换轨需要两个不同的同类音轨，不能跨鼓组与旋律轨")
+                moved = set()
+                for key in keys:
+                    if key not in lookup or lookup[key][0] != src_i:
+                        raise ValueError(f"{key} 无效、重复或不在指定源轨")
+                    _, j, n = lookup.pop(key)
+                    if any(m.pitch == n.pitch and m.start < n.end and m.end > n.start for m in dst.notes):
+                        raise ValueError(f"{key} 与目标轨同音重叠，请先核对齐奏")
+                    dst.notes.append(n)
+                    moved.add(id(n))
+                    moves.append(dict(source=src_i, target=dst_i, id=str(ids.get((src_i,j), f"t{src_i}_n{j}"))))
+                src.notes = [n for n in src.notes if id(n) not in moved]
+                dst.notes.sort(key=lambda n: (n.start, n.pitch))
+                op_results.append(PatchOpResult(idx, op, f"从 {src.name} 移至 {dst.name} 共 {len(keys)} 音",
+                                                len(keys), [src.name, dst.name]))
+                continue
             if src_i == dst_i:
                 op_results.append(PatchOpResult(idx, op, "源轨与目标轨相同，跳过", 0, [working[src_i].name]))
                 continue
@@ -695,6 +729,7 @@ def apply_score_patch(
     return PatchApplyResult(
         tracks=final_tracks,
         note_delta=delta,
+        moves=moves,
         op_results=op_results,
         notes_before=notes_before,
         notes_after=sum(len(t.notes) for t in final_tracks),

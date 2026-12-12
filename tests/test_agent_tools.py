@@ -204,14 +204,38 @@ class AgentTools(unittest.TestCase):
                     [dict(op="glide", track=i, start=0, end=0.2, semitones=1)],
                 )
 
+    def test_bass_spans(self):
+        from core.m2i.theory import bass_spans
+
+        notes = [(0, 1, 40), (0.4, 0.8, 40), (1, 2, 38), (1.5, 2, 45), (3, 4, 45)]
+        self.assertEqual(
+            bass_spans(notes),
+            ((0, 1, (40,)), (1, 1.5, (38,)), (1.5, 2, (38, 45)), (3, 4, (45,))),
+        )
+        self.assertEqual(bass_spans([]), ())
+
+    def test_bass_view_scope_and_order(self):
+        track = Track(
+            "Bass", program=43, notes=[Note(40, 0, 0.45), Note(38, 0.5, 0.95)]
+        )
+        export_canonical_tracks_to_midi([track], self.path, tempo_grid=self.grid)
+        short = self.cli("harmony", "--bars", "1")["chords"]
+        spans = [span[2:] for chord in short for span in chord["low_register"]]
+        self.assertEqual(spans, [["E2"], ["D2"]])
+        self.assertNotIn("low_register", self.cli("harmony")["chords"][0])
+        self.assertEqual(short, self.cli("harmony", "--bass")["chords"])
+
     def test_chord_roles(self):
         from core.m2i.theory import chord_tone_roles
-        self.assertEqual(chord_tone_roles(4, "m9"), {
-            "E":"根音","F#":"九音","G":"小三音","B":"五音","D":"小七音"})
+
+        self.assertEqual(
+            chord_tone_roles(4, "m9"),
+            {"E": "根音", "F#": "九音", "G": "小三音", "B": "五音", "D": "小七音"},
+        )
         self.assertEqual(chord_tone_roles(-1, ""), {})
         self.assertEqual(chord_tone_roles(0, "sus2")["D"], "挂二音")
         self.assertEqual(chord_tone_roles(0, "dim7")["A"], "减七音")
-        self.assertIn("template_roles",self.cli("harmony","--bars","1")["chords"][0])
+        self.assertIn("template_roles", self.cli("harmony", "--bars", "1")["chords"][0])
 
     def test_evidence(self):
         wav = self.path.with_suffix(".wav")

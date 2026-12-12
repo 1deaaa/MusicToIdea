@@ -293,7 +293,6 @@ def audit_midi_against_audio(
 ) -> Dict[str, Any]:
     """执行完整的「代理听觉」质量审计（有原声时跑全 5 维对照，无原声时跑心理声学粗糙度与频段体检）。"""
     key = estimate_key(tracks)
-    max(1, int(grid.beats_per_bar or 4))
 
     max_note_end = max(
         (float(n.end) for tr in tracks for n in tr.notes),

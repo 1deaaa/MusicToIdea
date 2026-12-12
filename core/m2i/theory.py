@@ -151,6 +151,7 @@ class ChordEvent:
     chord_tones: Tuple[str, ...] = ()
     non_chord_tones: Tuple[str, ...] = ()
     active_note_count: int = 0
+    bass_spans: Tuple[Tuple[float, float, Tuple[int, ...]], ...] = ()
 
 
 def chord_tone_roles(root_pc: int, quality: str, *, prefer_flats: bool = False) -> Dict[str, str]:
@@ -283,7 +284,6 @@ def time_to_bar_beat(time_sec: float, grid: MasterTempoGrid) -> Tuple[int, float
 
 def bar_beat_to_time(bar: int, beat: float, grid: MasterTempoGrid) -> float:
     """将 1-based `(小节号, 拍位)` 转为物理秒数。"""
-    max(1, int(grid.beats_per_bar or 4))
     total_beats = bar_quarters(bar,beat,grid)
     return beats_to_time(total_beats, grid)
 
@@ -668,6 +668,29 @@ def _track_harmonic_weight(track: CanonicalTrack) -> float:
     return 1.0
 
 
+def bass_spans(events):
+    """按起止事件切分低音区，保留真实重叠，同度加倍只列一次。"""
+    from collections import Counter
+
+    changes = {}
+    for start, end, pitch in events:
+        changes.setdefault(start, Counter())[pitch] += 1
+        changes.setdefault(end, Counter())[pitch] -= 1
+    active = Counter()
+    result = []
+    prev = None
+    for time, delta in sorted(changes.items()):
+        pitches = tuple(sorted(active))
+        if pitches and prev is not None:
+            if result and result[-1][1] == prev and result[-1][2] == pitches:
+                result[-1] = (result[-1][0], time, pitches)
+            else:
+                result.append((prev, time, pitches))
+        active += delta
+        prev = time
+    return tuple(result)
+
+
 def analyze_harmony(
     tracks: Sequence[CanonicalTrack],
     grid: MasterTempoGrid,
@@ -676,10 +699,10 @@ def analyze_harmony(
     bar_start: Optional[int] = None,
     bar_end: Optional[int] = None,
     step_beats: float = 2.0,
+    include_bass: bool = False,
 ) -> Tuple[KeyEstimate, List[ChordEvent]]:
     """按踏板感知的节拍窗口对多轨工程执行确定性和声与级数分析。"""
     resolved_key = key or estimate_key(tracks)
-    max(1, int(grid.beats_per_bar or 4))
     step = max(0.5, float(step_beats or 2.0))
 
     # 预编译所有非鼓轨音符（展开延音踏板 + 记录轨权重）
@@ -726,6 +749,7 @@ def analyze_harmony(
         bass_candidates: List[Tuple[int, float]] = []  # (pitch, weight)
         active_pcs: set[int] = set()
         note_count = 0
+        low_notes = []
 
         for sb, eb, pitch, w, is_bass_tr in harmonic_events:
             ov = min(w_end, eb) - max(cursor, sb)
@@ -735,6 +759,8 @@ def analyze_harmony(
             eff_w = ov * w
             pc_w[pitch % 12] += eff_w
             active_pcs.add(pitch % 12)
+            if include_bass and pitch < 60:
+                low_notes.append((max(cursor, sb), min(w_end, eb), pitch))
             if pitch < 60 or is_bass_tr > 0.5:
                 # 贝斯轨或低音区作为低音候选
                 bass_candidates.append((pitch - (12 if is_bass_tr > 0.5 else 0), pitch % 12))
@@ -775,6 +801,7 @@ def analyze_harmony(
                 chord_tones=chord_tone_names,
                 non_chord_tones=nct_names,
                 active_note_count=note_count,
+                bass_spans=bass_spans(low_notes) if low_notes else (),
             )
         )
         cursor = w_end
@@ -799,6 +826,7 @@ def analyze_harmony(
                 chord_tones=tuple(sorted(set(prev.chord_tones) | set(ev.chord_tones))),
                 non_chord_tones=tuple(sorted(set(prev.non_chord_tones) | set(ev.non_chord_tones))),
                 active_note_count=prev.active_note_count + ev.active_note_count,
+                bass_spans=prev.bass_spans + ev.bass_spans,
             )
         else:
             merged.append(ev)

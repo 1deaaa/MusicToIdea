@@ -1,13 +1,13 @@
 """对混音和管弦分轨分别复听，补入有双重起音证据的缺音。"""
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import replace
 from statistics import median
 
 from .mix_evidence import Candidate
 from .harmonics import partials
-from .recovery import _index, _near
+from .recovery import PitchTimeline, index_onsets, has_onset
 from .postprocess import (
     ORCHESTRAL_WIND_PROGRAMS,
     ORCHESTRAL_STRING_PROGRAMS,
@@ -34,43 +34,6 @@ def has_ensemble(tracks):
     return counts["wind"] >= 80 and counts["strings"] >= 60
 
 
-class _Timeline:
-    """按音高索引已发声区间，前缀最大音尾覆盖同音交叠及长踏音。"""
-
-    def __init__(self, notes):
-        self.starts = defaultdict(list)
-        self.ends = defaultdict(list)
-        self.releases = defaultdict(list)
-        for n in sorted(notes, key=lambda n: n.start):
-            self.starts[n.pitch].append(n.start)
-            self.releases[n.pitch].append(n.end)
-            ends = self.ends[n.pitch]
-            ends.append(max(n.end, ends[-1] if ends else 0))
-
-        for releases in self.releases.values():
-            releases.sort()
-
-    def single_voice(self, pitch, time):
-        """同一音高在切分点前后只能有一条持续声部，防止重复分割齐奏。"""
-        starts = bisect_right(self.starts[pitch], time + 0.08)
-        releases = bisect_right(self.releases[pitch], time - 0.08)
-        return starts - releases == 1
-
-    def crosses(self, pitch, time):
-        """检查较早开始的同音声部是否明显越过新起点。"""
-        k = bisect_left(self.starts[pitch], time - 0.08)
-        return k > 0 and self.ends[pitch][k - 1] > time + 0.06
-
-    def gap_end(self, n):
-        starts = self.starts[n.pitch]
-        k = bisect_right(starts, n.start + 0.08)
-        if k and (
-            starts[k - 1] >= n.start - 0.08 or self.ends[n.pitch][k - 1] > n.start
-        ):
-            return n.start
-        return starts[k] - 0.01 if k < len(starts) else float("inf")
-
-
 def _support(notes):
     index = defaultdict(list)
     for n in sorted(notes, key=lambda n: n.start):
@@ -91,7 +54,7 @@ def _match(index, n):
 def _wind_dynamics(track, wave, mix_idx, wind):
     """仅对两次独立检测均未支持，且本轨谐波很弱的音符柔化力度。"""
     uncertain = [
-        n for n in track.notes if not _near(mix_idx, n, 0.1) and not _match(wind, n)
+        n for n in track.notes if not has_onset(mix_idx, n, 0.1) and not _match(wind, n)
     ]
     if not uncertain or wave is None or track.pitch_bends:
         return track
@@ -190,10 +153,10 @@ def review_ensemble(
     if not mix or not all(stems.get(role) for role in ("wind", "strings")):
         return tracks
     active = [tr for tr in tracks if not tr.default_muted and not tr.is_drum]
-    timeline = _Timeline(n for tr in active for n in tr.notes)
+    timeline = PitchTimeline(n for tr in active for n in tr.notes)
     support = {role: _support(notes) for role, notes in stems.items()}
     wind_anchors = set(_wind_anchors(wind_wave, stems["wind"]))
-    mix_idx = _index((n.pitch, n.start) for n in mix)
+    mix_idx = index_onsets((n.pitch, n.start) for n in mix)
     result = [
         _wind_dynamics(tr, wind_wave, mix_idx, support["wind"])
         if section(tr) == "wind"
@@ -202,8 +165,8 @@ def review_ensemble(
     ]
     # 邻近声部同时提供音色和力度参考。保留原声部，不增加额外 MIDI 通道。
     mix_support = _support(mix)
-    mix_timeline = _Timeline(mix)
-    stem_timelines = {role: _Timeline(notes) for role, notes in stems.items()}
+    mix_timeline = PitchTimeline(mix)
+    stem_timelines = {role: PitchTimeline(notes) for role, notes in stems.items()}
     instruments = defaultdict(list)
     for i, tr in enumerate(result):
         role = section(tr)

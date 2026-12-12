@@ -82,4 +82,14 @@ Music2Idea 不内置独立 API 聊天框，而是直接为你常用的 **Claude 
 1. **双视角 [`AGENTS.md`](AGENTS.md)**：自动识别用户意图——聊代码走开发者规范；聊音乐则自动切入零计算机门槛的音乐导师视角，并调用 `.\m2i.bat init "<歌名>"` 自动建档整理工程目录。
 2. **钢琴窗和 Agent 联动**。框选音符后直接切到 Agent 说“帮我分析一下这个”。局部修谱会在钢琴窗彩色标出，可用 Ctrl+Z 撤销。仿写和整体替换时，Agent 可用 `propose-track --preview` 在选区旁展示候选。试听后选择加入新轨、替换选区或关闭。详见[修谱与试听指南](skills/m2i-workspace-workflow/SKILL.md)。
 3. **确定性乐理与代理听觉引擎（`core/m2i/`）**：内置 `context`、`inspect`、`harmony`、`audit`、`lint`、`diff`、`focus`、`propose-track`、`init`、`projects` 等插件化子命令——既把调性、踏板合并和弦、罗马级数与鬼音检测交由确定性代码计算，又通过 **`m2i audit` 声学对照（CQT Chroma / ±55ms Onset / RMS 包络 / 四频段 / Plomp-Levelt 粗糙度）** 弥补文本大模型没有真实听力的短板。
-4. **29 项内置音乐技能（[`skills/`](skills/README.md)）**：包含 7 项 Music2Idea 原生技能（含专门的 [`m2i-acoustic-ears-audit`](skills/m2i-acoustic-ears-audit/SKILL.md) 代理听觉质检技能），以及 22 项 MIT 协议完整引入的社区权威乐理与 9 大曲风技能（源自 `jtydhr88/music-composition-skills`）。
+4. **35 项内置音乐技能（[`skills/`](skills/README.md)）**：包含 13 项 Music2Idea 原生技能（含专门的 [`m2i-acoustic-ears-audit`](skills/m2i-acoustic-ears-audit/SKILL.md) 代理听觉质检技能），以及 22 项 MIT 协议完整引入的社区权威乐理与 9 大曲风技能（源自 `jtydhr88/music-composition-skills`）。
+
+### 立体声补音试听
+
+有同一录音时间轴的双声道原曲和总谱时，可让 Agent 尝试补音。下载好 Dettato 有调音符模型后可离线运行。以下命令只处理前八小节，省略 `--bars` 会检测整曲。
+
+```powershell
+.\m2i.bat stereo-review --file "总谱.mid" --audio "原曲.flac" --bars 1-8 --out "补音试听.mid"
+```
+
+工具对比左右声道相加和相减后的起音。找到候选时，副本新增一条可静音的 Stereo support 轨，钢琴音色用于试听。请特别核对高八度是否只是泛音。保留原谱和原始 MIDI 消息，输出文件必须使用新名称。详见[管弦乐评测记录](review/orchestral-amt/results.md)。

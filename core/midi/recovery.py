@@ -10,7 +10,44 @@ from .schema import CanonicalNote, CanonicalTrack
 Onsets = Iterable[tuple[int, float]]
 
 
-def _index(events: Onsets) -> dict[int, list[float]]:
+class PitchTimeline:
+    """按音高索引已发声区间，前缀最大音尾覆盖同音交叠及长踏音。"""
+
+    def __init__(self, notes):
+        self.starts = defaultdict(list)
+        self.ends = defaultdict(list)
+        self.releases = defaultdict(list)
+        for n in sorted(notes, key=lambda n: n.start):
+            self.starts[n.pitch].append(n.start)
+            self.releases[n.pitch].append(n.end)
+            ends = self.ends[n.pitch]
+            ends.append(max(n.end, ends[-1] if ends else 0))
+
+        for releases in self.releases.values():
+            releases.sort()
+
+    def single_voice(self, pitch, time):
+        """同一音高在切分点前后只能有一条持续声部，防止重复分割齐奏。"""
+        starts = bisect_right(self.starts[pitch], time + 0.08)
+        releases = bisect_right(self.releases[pitch], time - 0.08)
+        return starts - releases == 1
+
+    def crosses(self, pitch, time):
+        """检查较早开始的同音声部是否明显越过新起点。"""
+        k = bisect_left(self.starts[pitch], time - 0.08)
+        return k > 0 and self.ends[pitch][k - 1] > time + 0.06
+
+    def gap_end(self, n):
+        starts = self.starts[n.pitch]
+        k = bisect_right(starts, n.start + 0.08)
+        if k and (
+            starts[k - 1] >= n.start - 0.08 or self.ends[n.pitch][k - 1] > n.start
+        ):
+            return n.start
+        return starts[k] - 0.01 if k < len(starts) else float("inf")
+
+
+def index_onsets(events: Onsets) -> dict[int, list[float]]:
     result = defaultdict(list)
     for pitch, start in events:
         result[pitch].append(start)
@@ -19,7 +56,7 @@ def _index(events: Onsets) -> dict[int, list[float]]:
     return result
 
 
-def _near(index, note: CanonicalNote, tolerance: float) -> bool:
+def has_onset(index, note: CanonicalNote, tolerance: float) -> bool:
     times = index.get(note.pitch, ())
     i = bisect_left(times, note.start - tolerance)
     return i < len(times) and times[i] <= note.start + tolerance
@@ -31,33 +68,33 @@ def recover_missing(
     evidence: Callable[[], Onsets],
 ) -> list[CanonicalTrack]:
     """只恢复合并时消失且原曲同音高起音支持的事件，保留原轨供单独核对。"""
-    active = _index(
+    active = index_onsets(
         (n.pitch, n.start) for tr in merged if not tr.is_drum and not tr.default_muted for n in tr.notes
     )
     missing = [
         (i, n) for i, tr in enumerate(stems)
         if not tr.is_drum and not tr.default_muted and tr.role != "drums"
-        for n in tr.notes if not _near(active, n, 0.08)
+        for n in tr.notes if not has_onset(active, n, 0.08)
     ]
     result = list(merged)
     if not missing:
         return result
 
-    mix = _index(evidence())
+    mix = index_onsets(evidence())
     # 八度歧义只允许在同一原轨已多次确认的重复乐句内补缺。
     confirmed = defaultdict(list)
     for i, n in missing:
-        if _near(mix, n, 0.08):
+        if has_onset(mix, n, 0.08):
             confirmed[i, n.pitch].append(n.start)
     for times in confirmed.values():
         times.sort()
     recovered = CanonicalTrack("Recovered notes", program=0, role="recovered", source_engine="consensus")
     previous = {}
     for i, n in sorted(missing, key=lambda pair: (pair[1].start, pair[1].pitch, -pair[1].velocity)):
-        if not _near(mix, n, 0.08):
+        if not has_onset(mix, n, 0.08):
             times = confirmed[i, n.pitch]
             count = bisect_right(times, n.start + 2) - bisect_left(times, n.start - 2)
-            if count < 2 or not _near(mix, replace(n, pitch=n.pitch + 12), 0.08):
+            if count < 2 or not has_onset(mix, replace(n, pitch=n.pitch + 12), 0.08):
                 continue
         prev = previous.get(n.pitch)
         if prev is not None:

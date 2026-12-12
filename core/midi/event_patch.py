@@ -20,12 +20,18 @@ def _paired_events(track):
             continue
         key = (msg.channel, msg.note)
         if msg.type == "note_on" and msg.velocity:
-            active[key] = None if key in active else (i, tick, msg, programs[msg.channel])
+            active[key] = (
+                None if key in active else (i, tick, msg, programs[msg.channel])
+            )
         else:
             start = active.pop(key, None)
             if start is not None:
                 j, begin, on, program = start
-                yield (begin, tick, msg.note, on.velocity, program, msg.channel == 9), j, i
+                yield (
+                    (begin, tick, msg.note, on.velocity, program, msg.channel == 9),
+                    j,
+                    i,
+                )
 
 
 def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile:
@@ -54,13 +60,25 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
     for edit in edits:
         before, after = edit["before"], edit["after"]
         track = tracks[edit["track"]]
-        key = (to_tick(before["start"]), to_tick(before["end"]), before["pitch"],
-               before["velocity"], track.program, track.is_drum)
+        key = (
+            to_tick(before["start"]),
+            to_tick(before["end"]),
+            before["pitch"],
+            before["velocity"],
+            track.program,
+            track.is_drum,
+        )
         choices = locations.get(key, ())
         if len(choices) > 1:
-            choices = [item for item in choices if decode_track_name(midi.tracks[item[0]].name) == track.name]
+            choices = [
+                item
+                for item in choices
+                if decode_track_name(midi.tracks[item[0]].name) == track.name
+            ]
         if len(choices) != 1:
-            raise ValueError("找不到唯一的原始 MIDI 音符对，请检查同键重叠或同名齐奏轨。")
+            raise ValueError(
+                "找不到唯一的原始 MIDI 音符对，请检查同键重叠或同名齐奏轨。"
+            )
         ti, j, i = choices[0]
         if (ti, j) in changed:
             raise ValueError("补丁重复修改同一原始事件。")
@@ -80,12 +98,16 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
     for ti in {index for index, _ in changed}:
         row = events[ti]
         # 音符移动后重新计算差分时间，轨尾可延长，其余消息保持原位。
-        ordered = sorted((event for event in row if event is not None), key=lambda e: e[0])
+        ordered = sorted(
+            (event for event in row if event is not None), key=lambda e: e[0]
+        )
         paired = {
             id(ordered[j][1]): (id(ordered[i][1]), key[4])
             for key, j, i in _paired_events(ordered)
         }
-        if any(paired.get(identity) != target for identity, target in expected[ti].items()):
+        if any(
+            paired.get(identity) != target for identity, target in expected[ti].items()
+        ):
             raise ValueError("修改后同键交叠或跨越了音色变化，请调整起止时间。")
         rebuilt = mido.MidiTrack()
         last = 0
@@ -98,4 +120,65 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
             last = tick
         rebuilt.append(mido.MetaMessage("end_of_track", time=max(0, end_tick - last)))
         midi.tracks[ti] = rebuilt
+    return midi
+
+
+def append_review_track(source: Path, draft) -> mido.MidiFile:
+    """将单独的候选轨放到空闲端口和通道，保留原 MIDI 的全部消息及 tick。"""
+    midi = mido.MidiFile(str(source))
+    if midi.type == 2 or midi.ticks_per_beat <= 0:
+        raise ValueError("试听轨仅支持使用每拍 tick 的同步 MIDI。")
+    used = set()
+    for track in midi.tracks:
+        port = 0
+        for msg in track:
+            if msg.type == "midi_port":
+                port = msg.port
+            if hasattr(msg, "channel"):
+                used.add((port, msg.channel))
+    free = next(
+        (
+            (p, ch)
+            for p in range(128)
+            for ch in range(16)
+            if ch != 9 and (p, ch) not in used
+        ),
+        None,
+    )
+    if free is None:
+        raise ValueError("工程没有空闲的 MIDI 通道。")
+    port, channel = free
+    timeline = pretty_midi.PrettyMIDI(str(source))
+    offset = _detect_legacy_bar_offset(source)
+    added = mido.MidiTrack()
+    added.append(
+        mido.MetaMessage("track_name", name=draft.name.encode("utf8").decode("latin1"))
+    )
+    if port:
+        added.append(mido.MetaMessage("midi_port", port=port))
+    added.append(mido.Message("program_change", program=draft.program, channel=channel))
+    events = []
+    releases = {}
+    for n in sorted(draft.notes, key=lambda n: n.start):
+        begin = int(timeline.time_to_tick(n.start + offset))
+        end = max(begin + 1, int(timeline.time_to_tick(n.end + offset)))
+        if begin < releases.get(n.pitch, 0):
+            raise ValueError("当前 MIDI 分辨率无法区分同键连击。")
+        releases[n.pitch] = end
+        events.extend([(begin, 1, n.pitch, n.velocity), (end, 0, n.pitch, 0)])
+    last = 0
+    for tick, on, pitch, velocity in sorted(events):
+        added.append(
+            mido.Message(
+                "note_on" if on else "note_off",
+                note=pitch,
+                velocity=velocity,
+                channel=channel,
+                time=tick - last,
+            )
+        )
+        last = tick
+    added.append(mido.MetaMessage("end_of_track"))
+    midi.type = 1
+    midi.tracks.append(added)
     return midi

@@ -1,0 +1,86 @@
+{
+ "name": "dettato",
+ "stage": "transcriber",
+ "params": 15285216,
+ "sample_rate": 16000,
+ "frame_s": 0.02,
+ "model": {
+  "c": 368,
+  "depth": 15,
+  "exp": 2,
+  "kt": 7,
+  "dilations": [
+   1,
+   2,
+   4,
+   8
+  ],
+  "mid": 64,
+  "t_stride": 2,
+  "attn_at": [
+   5,
+   10,
+   15
+  ],
+  "attn_axes": [
+   "pitch",
+   "time"
+  ],
+  "attn_heads": 8,
+  "gru_at": [
+   5,
+   10,
+   15
+  ],
+  "gru_hidden": 192,
+  "gru_bf16": true,
+  "heads": [
+   "onset",
+   "frame",
+   "offset",
+   "onset2",
+   "frame2",
+   "offset2"
+  ],
+  "harmonics": [
+   0.5,
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7
+  ],
+  "extra_nffts": [
+   512
+  ],
+  "n_fft": 2048,
+  "refine": 2,
+  "n_lanes": 88,
+  "pmix": [
+   -2,
+   -1,
+   1,
+   2,
+   -12,
+   12,
+   -19,
+   19,
+   -24,
+   24,
+   -28,
+   28,
+   -31,
+   31
+  ]
+ },
+ "thresholds": {
+  "on_th": 0.25,
+  "off_th": 0.3,
+  "fr_th": 0.4,
+  "fr_low_frames": 2,
+  "on_nms": 3,
+  "v2_th": 0.3
+ }
+}

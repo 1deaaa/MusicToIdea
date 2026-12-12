@@ -20,6 +20,7 @@ from core.midi_pipeline import (
     classify_stem_role,
     estimate_audio_master_tempo,
     merge_midi_files,
+    mix_onset_provider,
     transcribe_stem_to_midi,
 )
 from core.model_catalog import (
@@ -1635,6 +1636,9 @@ class SeparationRunner:
                 tempo_grid=master_tempo,
                 stem_audio_paths=stem_audio_map,
                 mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
+                onset_provider=mix_onset_provider(
+                    source_audio_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                ),
             )
             if merged is not None:
                 out_files.append(merged)
@@ -2281,6 +2285,9 @@ class SeparationRunner:
                             tempo_grid=master_tempo,
                             stem_audio_paths=stem_audio_map,
                             mix_audio_path=input_path,
+                            onset_provider=mix_onset_provider(
+                                input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                            ),
                         )
                         if merged is not None:
                             generated.append(merged)

@@ -12,13 +12,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from urllib.parse import quote, unquote
 
 import mido
 import numpy as np
 import pretty_midi
 
+from core.midi.recovery import Onsets, recover_missing
 from core.midi.postprocess import apply_multistem_mix_intelligence
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 
@@ -326,6 +327,7 @@ def merge_midi_files(
     stem_audio_paths: Optional[Mapping[str, Path]] = None,
     mix_audio_path: Optional[Path] = None,
     smart_mix: bool = True,
+    onset_provider: Optional[Callable[[], Onsets]] = None,
 ) -> Optional[Path]:
     """将多条单轨 .mid 合并为带统一主拍速、零 bar_offset 漂移、物理响度平衡与方案 A 智能轨管的标准 SMF Type-1 总谱。"""
     valid_pairs = [(label, Path(p)) for label, p in stem_midis if Path(p).is_file()]
@@ -346,11 +348,14 @@ def merge_midi_files(
             continue
 
     if smart_mix and merged_tracks:
+        original = merged_tracks
         merged_tracks = apply_multistem_mix_intelligence(
             merged_tracks,
             stem_audio_paths=stem_audio_paths,
             mix_audio_path=mix_audio_path,
         )
+        if onset_provider is not None:
+            merged_tracks = recover_missing(original, merged_tracks, onset_provider)
 
     if chosen_grid is None:
         # 退回第一条可读的拍速表或默认 120 BPM

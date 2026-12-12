@@ -702,7 +702,7 @@ class PySide6UITests(unittest.TestCase):
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
-                self.assertEqual(len(mp._group_cards), 12)  # 分离 5 张 + 转 MIDI 6 张 + 专业音源 1 张
+                self.assertEqual(len(mp._group_cards), 13)  # 分离 5 张 + 转 MIDI 7 张 + 专业音源 1 张
                 mus_card = mp._group_cards["muscriptor_group"]
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
                 mus_card.select_variant("muscriptor_large")

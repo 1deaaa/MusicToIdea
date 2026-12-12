@@ -1643,6 +1643,25 @@ def transcribe_muscriptor(
 # ==================== 5. 统一路由与多轨总谱合并 ====================
 
 
+def mix_onset_provider(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
+    """只有出现合并缺口才载入独立检测器，推理不访问模型仓库。"""
+    from core.midi.mix_evidence import detect_mix_onsets
+
+    if not audio_path or not Path(audio_path).is_file():
+        return None
+    status = get_model_status("dettato_notes", models_dir)
+    if not status.is_ready:
+        return None
+
+    def collect():
+        if log_cb:
+            log_cb("    [Dettato] 正在复核合谱缺失的音符…")
+        wave = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
+        return detect_mix_onsets(wave, status.ckpt_path, check_cancelled)
+
+    return collect
+
+
 def classify_stem_role(stem_filename: str) -> str:
     """根据分离输出的音轨文件名识别其对应的标准乐器角色。"""
     lower = stem_filename.lower()

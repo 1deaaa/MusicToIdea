@@ -213,5 +213,19 @@ class AgentTools(unittest.TestCase):
         e = self.cli(
             "evidence", "--view", data["view"], "--id", "n1", "--audio", str(wav)
         )
+        extra = self.cli(
+            "evidence",
+            "--view",
+            data["view"],
+            "--id",
+            "n1",
+            "--audio",
+            str(wav),
+            "--candidate",
+            "Bb4",
+            "--candidate",
+            "75",
+        )
+        self.assertTrue({70, 75}.issubset(extra["measurements"][0]["partials_dbfs"]))
         levels = e["measurements"][0]["partials_dbfs"]
         self.assertGreater(levels[72][0], levels[73][0] + 20)

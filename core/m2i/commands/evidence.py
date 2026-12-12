@@ -7,6 +7,7 @@ import numpy as np
 import soundfile as sf
 
 from core.m2i.document import load_score
+from core.m2i.operations import pitch_number
 from core.m2i.registry import CommandResult, register_command
 from core.m2i.views import note_index
 
@@ -19,11 +20,17 @@ def configure(parser):
         required=True,
         help="原声或分轨，可重复传入",
     )
+    parser.add_argument(
+        "--candidate",
+        action="append",
+        default=[],
+        help="额外比较的 MIDI 音高或音名，可重复传入",
+    )
     parser.add_argument("--id", required=True, help="紧凑视图的 n 编号")
     parser.add_argument("--view", required=True, help="对应的乐谱版本")
 
 
-def measure(path, note):
+def measure(path, note, candidates=()):
     with sf.SoundFile(path) as audio:
         sr = audio.samplerate
         audio.seek(min(len(audio), round(note.start * sr)))
@@ -35,8 +42,8 @@ def measure(path, note):
     spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x)), n=4 * len(x))) * 4 / len(x)
     bins = np.fft.rfftfreq(len(x) * 4, 1 / sr)
     pitches = {}
-    for delta in [-12, -1, 0, 1, 12]:
-        pitch = note.pitch + delta
+    nearby = {note.pitch + delta for delta in (-12, -1, 0, 1, 12)}
+    for pitch in sorted(nearby.union(candidates).intersection(range(128))):
         hz = 440 * 2 ** ((pitch - 69) / 12)
         pitches[pitch] = [
             round(
@@ -69,10 +76,11 @@ def handle(ctx, args):
     ]
     if track.is_drum:
         raise ValueError("无调鼓件请用 audit 对照瞬态")
+    candidates = [pitch_number(int(p) if p.isdecimal() else p) for p in args.candidate]
     data = dict(
         pitch=note.pitch,
         start=note.start,
         end=note.end,
-        measurements=[measure(f, note) for f in args.audio],
+        measurements=[measure(f, note, candidates) for f in args.audio],
     )
     return CommandResult(data=data, text=json.dumps(data, ensure_ascii=False))

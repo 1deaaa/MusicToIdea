@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import math
 import statistics
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -24,7 +23,6 @@ from core.m2i.theory import (
     estimate_key,
     format_bar_beat,
     pitch_to_name,
-    time_to_beats,
 )
 from core.midi.schema import CanonicalTrack, MasterTempoGrid
 
@@ -142,10 +140,8 @@ def lint_midi_project(
         pedal_ivs = compute_pedal_intervals(tr.control_changes)
         long_pedals = [(s, e) for s, e in pedal_ivs if (e - s) >= 3.2]
         if long_pedals:
-            b0, bt0 = (
-                int(time_to_beats(long_pedals[0][0], grid) // max(1, grid.beats_per_bar)) + 1,
-                1.0,
-            )
+            from core.m2i.theory import time_to_bar_beat
+            b0, bt0 = time_to_bar_beat(long_pedals[0][0], grid)
             issues.append(
                 LintIssue(
                     severity="warning",

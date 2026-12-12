@@ -44,6 +44,7 @@ class CanonicalTrack:
     role: str = "other"
     default_muted: bool = False
     aux_reason: str = ""
+    pitch_bends: List[Tuple[float, int]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -67,6 +68,7 @@ class MasterTempoGrid:
     tempo_changes: Tuple[Tuple[float, float], ...] = ()
     inlier_ratio: float = 0.0
     source: str = "fallback"
+    meters: Tuple[Tuple[float, int, int], ...] = ()  # 四分音符位置、分子、分母
 
 
 @dataclass(frozen=True)

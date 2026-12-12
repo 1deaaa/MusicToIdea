@@ -18,6 +18,8 @@ from core.m2i.theory import (
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--view", choices=["full","compact","melody","rhythm","velocity","vertical","events"], default="full")
+    parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--bars", default=None, help="小节范围，例如 `1-8` 或 `17-24`")
     parser.add_argument("--track", default=None, help="筛选轨道（索引如 `0` 或名称关键词如 `Piano`、`钢琴`）")
     parser.add_argument("--selection", action="store_true", help="仅读取钢琴窗当前选中的音符")
@@ -63,8 +65,11 @@ def handle_inspect(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
     artifact_notes = [n for n in filtered if n.artifact_flags]
     shown_notes = filtered if args.include_artifacts else [n for n in filtered if not n.artifact_flags]
     max_notes = max(1, int(args.max_notes or 160))
-    truncated = len(shown_notes) > max_notes
-    display_notes = shown_notes[:max_notes]
+    offset = max(0,args.offset)
+    truncated = len(shown_notes) > offset + max_notes
+    if args.view == "vertical":
+        shown_notes = sorted(shown_notes, key=lambda n: (n.start_sec, n.track_index))
+    display_notes = shown_notes[offset:offset+max_notes]
 
     eff_b_start = min((n.bar for n in filtered), default=bar_start)
     eff_b_end = max((n.bar for n in filtered), default=bar_end)
@@ -110,9 +115,17 @@ def handle_inspect(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         ],
     }
 
+    data["meters"] = score.tempo_grid.meters
+    data["next_offset"] = offset+max_notes if truncated else None
+    if args.view != "full":
+        from core.m2i.views import compact
+        if use_sel:
+            track_indices = {n.track_index for n in filtered}
+            bar_start, bar_end = eff_b_start, eff_b_end
+        return compact(data, args.view, score, track_indices, bar_start, bar_end, offset, max_notes)
     lines = [
         f"## 确定性读谱视图 — `{score.file_name}` ({data['bar_range']})",
-        f"- **调性**：{key.name} (置信度 {key.confidence:.2f}) · **速度**：{score.tempo_grid.bpm:.1f} BPM · {score.tempo_grid.beats_per_bar}/4",
+        f"- **调性**：{key.name} (置信度 {key.confidence:.2f}) · **速度**：{score.tempo_grid.bpm:.1f} BPM · {score.tempo_grid.beats_per_bar}/{score.tempo_grid.meters[0][2] if score.tempo_grid.meters else 4}",
         f"- **音符统计**：匹配 {len(filtered)} 个"
         + (f"（含 {len(artifact_notes)} 个疑似扒谱伪影已{'标出' if args.include_artifacts else '过滤折叠'}）" if artifact_notes else ""),
     ]

@@ -14,6 +14,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--bars", default=None, help="小节范围，例如 `1-16` 或 `17-24`")
     parser.add_argument("--selection", action="store_true", help="按当前钢琴窗选区覆盖的小节范围分析和声")
     parser.add_argument("--snapshot", default=None, help="按指定冻结选区快照（如 `s01`）覆盖的小节范围分析")
+    parser.add_argument("--local", action="store_true", help="按当前分析范围内的音符估计调性")
     parser.add_argument("--step", type=float, default=2.0, help="和声切片步长（单位：拍，默认 2.0 即半小节，细节可用 1.0）")
 
 
@@ -37,9 +38,15 @@ def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
             bar_start = min(n.bar for n in hit)
             bar_end = max(n.bar for n in hit)
 
-    key = estimate_key(score.tracks)
+    from dataclasses import replace
+    from core.m2i.theory import time_to_bar_beat
+    source = [t for t in score.tracks if not t.default_muted]
+    if args.local:
+        source = [replace(t, notes=[n for n in t.notes if (bar_start or 1) <=
+                  time_to_bar_beat(n.start,score.tempo_grid)[0] <= (bar_end or float("inf"))]) for t in source]
+    key = estimate_key(source)
     resolved_key, chords = analyze_harmony(
-        score.tracks,
+        [t for t in score.tracks if not t.default_muted],
         score.tempo_grid,
         key,
         bar_start=bar_start,

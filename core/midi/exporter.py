@@ -84,6 +84,14 @@ class _PiecewiseTimeMapper:
         return max(0, int(round(ticks)))
 
 
+def decode_track_name(name: str) -> str:
+    """从 mido 默认的逐字节映射恢复 UTF-8，兼容既有 Latin-1 轨名。"""
+    try:
+        return name.encode("latin1").decode("utf8")
+    except UnicodeError:
+        return name
+
+
 def export_canonical_tracks_to_midi(
     tracks: Sequence[CanonicalTrack],
     out_midi_path: str | Path,
@@ -101,22 +109,13 @@ def export_canonical_tracks_to_midi(
     # Track 0：唯一全局 Conductor Track（仅存放 time_signature 与 set_tempo）
     conductor = mido.MidiTrack()
     conductor.append(mido.MetaMessage("track_name", name="Master Tempo", time=0))
-    conductor.append(
-        mido.MetaMessage(
-            "time_signature",
-            numerator=max(1, min(16, int(grid.beats_per_bar or 4))),
-            denominator=4,
-            clocks_per_click=24,
-            notated_32nd_notes_per_beat=8,
-            time=0,
-        )
-    )
+    meta = [(tick, mido.MetaMessage("set_tempo", tempo=us)) for tick, us in mapper.tempo_events_as_ticks()]
+    for beat, num, den in grid.meters or [(0, grid.beats_per_bar, 4)]:
+        meta.append((round(beat * tpb), mido.MetaMessage("time_signature", numerator=num, denominator=den)))
     last_tick = 0
-    for abs_tick, us_per_beat in mapper.tempo_events_as_ticks():
-        conductor.append(
-            mido.MetaMessage("set_tempo", tempo=us_per_beat, time=max(0, abs_tick - last_tick))
-        )
-        last_tick = abs_tick
+    for tick, msg in sorted(meta, key=lambda row: row[0]):
+        conductor.append(msg.copy(time=tick - last_tick))
+        last_tick = tick
     conductor.append(mido.MetaMessage("end_of_track", time=0))
     midi.tracks.append(conductor)
 
@@ -140,7 +139,9 @@ def export_canonical_tracks_to_midi(
             channel = channels[slot]
             program = int(max(0, min(127, tr_data.program)))
 
-        tr.append(mido.MetaMessage("track_name", name=str(tr_data.name or "Track"), time=0))
+        # mido 的字符集开关为进程全局状态。局部映射字节，避免并行导出时相互干扰。
+        encoded_name = str(tr_data.name or "Track").encode("utf8").decode("latin1")
+        tr.append(mido.MetaMessage("track_name", name=encoded_name, time=0))
         if port:
             tr.append(mido.MetaMessage("midi_port", port=port, time=0))
         if tr_data.default_muted:
@@ -151,6 +152,9 @@ def export_canonical_tracks_to_midi(
 
         # 事件排序优先级：同 Tick 下 0=note_off -> 1=control_change -> 2=note_on
         events: List[Tuple[int, int, int, mido.Message]] = []
+        for when, value in tr_data.pitch_bends:
+            events.append((mapper.sec_to_tick(when), 1, 128,
+                           mido.Message("pitchwheel", pitch=value, channel=channel)))
         for cc in tr_data.control_changes:
             t_tick = mapper.sec_to_tick(cc.time)
             events.append(
@@ -211,18 +215,22 @@ def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
     try:
         mf = mido.MidiFile(str(midi_path))
         tpb = max(1, int(mf.ticks_per_beat))
-        beats_per_bar = 4
+        meters = []
         tempo_ticks: List[Tuple[int, float]] = []
         if mf.tracks:
             t_acc = 0
             for msg in mf.tracks[0]:
                 t_acc += msg.time
                 if msg.type == "time_signature":
-                    beats_per_bar = int(msg.numerator)
+                    meters.append((t_acc / tpb, msg.numerator, msg.denominator))
                 elif msg.type == "set_tempo":
                     tempo_ticks.append((t_acc, float(mido.tempo2bpm(msg.tempo))))
-        if not tempo_ticks:
+        if not tempo_ticks and not meters:
             return None
+        if not tempo_ticks or tempo_ticks[0][0]:
+            tempo_ticks.insert(0, (0, 120.0))
+        if not meters or meters[0][0]:
+            meters.insert(0, (0.0, 4, 4))
         # 将 tick 位置转换为物理秒数
         changes: List[Tuple[float, float]] = []
         sec_acc = 0.0
@@ -240,7 +248,8 @@ def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
         main_bpm = float(np.median([b for _, b in changes]))
         return MasterTempoGrid(
             bpm=round(main_bpm, 2),
-            beats_per_bar=beats_per_bar,
+            beats_per_bar=meters[0][1],
+            meters=tuple(meters),
             steady=steady,
             tempo_changes=tuple(changes),
             source="inherited",
@@ -306,7 +315,7 @@ def read_midi_to_canonical_tracks(
             )
             for cc in inst.control_changes
         ]
-        name = (inst.name or default_label) if idx == 0 else (inst.name or f"{default_label} #{idx + 1}")
+        name = decode_track_name(inst.name) or (default_label if idx == 0 else f"{default_label} #{idx + 1}")
         is_aux_muted, aux_reason = aux_flags[valid_idx] if valid_idx < len(aux_flags) else (False, "")
         valid_idx += 1
         tracks.append(
@@ -318,6 +327,7 @@ def read_midi_to_canonical_tracks(
                 control_changes=ccs,
                 has_native_velocity=True,
                 role=default_label or "other",
+                pitch_bends=[(max(0.0, float(b.time)-bar_offset), b.pitch) for b in inst.pitch_bends],
                 default_muted=is_aux_muted,
                 aux_reason=aux_reason,
             )

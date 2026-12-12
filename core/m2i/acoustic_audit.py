@@ -25,7 +25,7 @@ from core.m2i.theory import (
     compute_pedal_intervals,
     estimate_key,
     pc_to_name,
-    time_to_beats,
+    meter_sections, time_to_bar_beat,
 )
 from core.midi.schema import CanonicalTrack, MasterTempoGrid
 
@@ -223,6 +223,7 @@ def compute_bar_roughness(
     for b in range(bar_start, bar_end + 1):
         # 在每小节内按半拍采样瞬时纵向音群计算粗糙度均值
         samples: List[float] = []
+        bpb = next(s[2] for s in reversed(list(meter_sections(grid))) if s[0] <= b)
         for sub in range(bpb * 2):
             t_q = bar_beat_to_time(b, 1.0 + sub * 0.5 + 0.1, grid)
             active = [(p, v) for s, e, p, v in notes_flat if s <= t_q < e]
@@ -292,13 +293,13 @@ def audit_midi_against_audio(
 ) -> Dict[str, Any]:
     """执行完整的「代理听觉」质量审计（有原声时跑全 5 维对照，无原声时跑心理声学粗糙度与频段体检）。"""
     key = estimate_key(tracks)
-    bpb = max(1, int(grid.beats_per_bar or 4))
+    max(1, int(grid.beats_per_bar or 4))
 
     max_note_end = max(
         (float(n.end) for tr in tracks for n in tr.notes),
         default=0.0,
     )
-    total_bars_midi = max(1, int(math.ceil(time_to_beats(max_note_end, grid) / bpb))) if max_note_end > 0 else 1
+    total_bars_midi = time_to_bar_beat(max(0,max_note_end-.001),grid)[0] if max_note_end > 0 else 1
     b_start = max(1, int(bar_start or 1))
     b_end = min(max(total_bars_midi, b_start), int(bar_end or total_bars_midi))
     roughness_by_bar = compute_bar_roughness(tracks, grid, b_start, b_end)

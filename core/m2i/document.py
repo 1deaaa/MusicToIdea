@@ -24,6 +24,7 @@ class LoadedScore:
     note_id_map: Dict[Tuple[int, int], str] = field(default_factory=dict)
     ui_context: Dict[str, Any] = field(default_factory=dict)
     live_client: Optional[LiveSessionClient] = None
+    document_version: str = ''
 
 
 def _doc_json_to_canonical(
@@ -46,6 +47,7 @@ def _doc_json_to_canonical(
         steady=steady if tempo_changes else True,
         tempo_changes=tempo_changes,
         source="live_editor",
+        meters=tuple(map(tuple, tg.get("meters", []))),
     )
 
     tracks: List[CanonicalTrack] = []
@@ -79,6 +81,7 @@ def _doc_json_to_canonical(
                 is_drum=is_drum,
                 notes=notes,
                 control_changes=ccs,
+                pitch_bends=list(map(tuple, raw_tr.get("pitch_bends", []))),
                 role="drums" if is_drum else str(raw_tr.get("role") or "other"),
                 default_muted=bool(raw_tr.get("muted", False)),
                 aux_reason=str(raw_tr.get("aux_reason") or ""),
@@ -120,6 +123,8 @@ def load_score(
     if client is not None:
         boot = client.get_bootstrap()
         ui_ctx = client.get_ui_context(snapshot_id=snapshot_id)
+        if snapshot_id and ui_ctx.get("snapshot_id") != snapshot_id:
+            raise ValueError("选区快照不存在，请重新读取当前选区")
         doc = boot.get("document") or {}
         tracks, grid, note_id_map = _doc_json_to_canonical(doc)
         fp_str = doc.get("file_path") or ""
@@ -133,6 +138,7 @@ def load_score(
             note_id_map=note_id_map,
             ui_context=ui_ctx,
             live_client=client,
+            document_version=str(doc.get("edit_version") or fp_str or doc.get("file_name") or ""),
         )
 
     raise RuntimeError(

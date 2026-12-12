@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 from core.m2i.acoustic_audit import audit_midi_against_audio
 from core.m2i.document import load_score, parse_bar_range
 from core.m2i.metrics import lint_midi_project
-from core.m2i.patcher import apply_score_patch
+from core.m2i.patcher import DELTA_OPS, apply_score_patch
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.midi.event_patch import prepare_note_edits
 from core.midi.exporter import export_canonical_tracks_to_midi
@@ -21,7 +21,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--patch",
         required=True,
-        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 edit_notes/mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes/dedup_against_tracks/adjust_durations）",
+        help="修谱补丁 JSON 文件或数组，完整操作与示例见 m2i schema",
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
@@ -48,9 +48,9 @@ def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
     return ops
 
 
-def _send_live_patch(client, res):
+def _send_live_patch(client, res, version):
     if res.note_delta:
-        client.send_ui_command("edit_notes", {"edits": res.note_delta})
+        client.send_ui_command("edit_notes", {"edits": res.note_delta, "document_version": version})
         return
     wire_tracks = [
         {
@@ -70,6 +70,7 @@ def _send_live_patch(client, res):
                 }
                 for n in tr.notes
             ],
+            "pitch_bends": tr.pitch_bends,
             "control_changes": [
                 {"number": c.number, "value": c.value, "time": round(float(c.time), 4)}
                 for c in tr.control_changes
@@ -81,6 +82,8 @@ def _send_live_patch(client, res):
         "apply_score_patch",
         {
             "tracks": wire_tracks,
+            "document_version": version,
+            "automation_only": all(r.op in ("glide","cc_curve") for r in res.op_results),
             "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
         },
     )
@@ -95,12 +98,27 @@ def _send_live_patch(client, res):
 def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     score = load_score(ctx)
     operations = _load_patch_spec(args.patch)
+    for item in operations:
+        if isinstance(item, dict) and item.get("op") == "edit_notes" and "view" in item:
+            from core.m2i.views import note_index
+            view, mapping = note_index(score)
+            if view != item["view"]:
+                raise ValueError("乐谱版本已变化，请重读紧凑视图")
+            for change in item["edits"]:
+                if not isinstance(change, dict) or change.get("key") not in mapping:
+                    raise ValueError("无效的短编号，请重新读取 inspect --view compact")
+                change["key"] = mapping[change["key"]]
+    if not args.dry_run and not args.out and not args.apply_live:
+        raise ValueError("请指定 --dry-run、--out 或 --apply-live")
+    if args.apply_live and not score.live_client:
+        raise ValueError("实时操作请打开钢琴窗，省略 --file")
 
     # 1. 执行纯函数外科修谱
-    res = apply_score_patch(score.tracks, score.tempo_grid, operations, note_id_map=score.note_id_map)
+    res = apply_score_patch(score.tracks, score.tempo_grid, operations, note_id_map=score.note_id_map,
+                            selection=set(score.ui_context.get("selected_note_ids", [])))
 
     events = None
-    if res.note_delta and score.source_mode == "file":
+    if score.source_mode == "file" and (res.note_delta or all(r.op in DELTA_OPS for r in res.op_results)):
         events = prepare_note_edits(score.file_path, score.tracks, res.note_delta)
 
     # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
@@ -120,7 +138,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             a_meta = boot.get("audio") or {}
             if a_meta.get("path"):
                 cand = Path(str(a_meta["path"]))
-                if not raw.lstrip().startswith(("[", "{")) and cand.is_file():
+                if cand.is_file():
                     audio_path = cand
         if audio_path is None and score.file_path is not None:
             audio_path = find_matching_reference_audio(score.file_path)
@@ -164,14 +182,14 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             else:
                 export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
             saved_path = str(out_p)
-        if args.apply_live:
+        if args.apply_live and (res.note_delta or any(r.op not in DELTA_OPS for r in res.op_results)):
             if score.live_client is None:
                 return CommandResult(
                     ok=False,
                     error="指定了 `--apply-live`，但未检测到活跃钢琴窗会话。",
                     exit_code=1,
                 )
-            _send_live_patch(score.live_client, res)
+            _send_live_patch(score.live_client, res, score.document_version)
             pushed_live = True
 
     data = {

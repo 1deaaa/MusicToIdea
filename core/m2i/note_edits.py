@@ -18,6 +18,9 @@ def edit_key(index, track, note_id, pitch, start, end, velocity):
 def _updated(note: CanonicalNote, changes: dict) -> CanonicalNote:
     if not isinstance(changes, dict) or not changes or changes.keys() - {"pitch", "velocity", "start", "end"}:
         raise ValueError("set 仅支持 pitch、velocity、start、end。")
+    if "pitch" in changes:
+        from .operations import pitch_number
+        changes = dict(changes, pitch=pitch_number(changes["pitch"]))
     result = replace(note, **changes)
     if type(result.pitch) is not int or not 0 <= result.pitch <= 127:
         raise ValueError("pitch 须为 0 至 127 的整数。")

@@ -105,7 +105,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         payload = {"ok": result.ok, "data": result.data}
         if not result.ok:
             payload["error"] = result.error
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        print(json.dumps(payload, ensure_ascii=False, separators=(",",":")))
     else:
         if result.ok:
             if result.text:

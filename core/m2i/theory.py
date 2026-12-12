@@ -11,8 +11,8 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 
@@ -242,15 +242,35 @@ def beats_to_bar_beat(total_beats: float, beats_per_bar: int = 4) -> Tuple[int, 
     return bar_idx + 1, round(beat_in_bar + 1.0, 2)
 
 
+def meter_sections(grid):
+    """按绝对四分音符位置分段，变拍处开始新小节。"""
+    bar, previous, width = 1, 0, grid.beats_per_bar
+    for q, num, den in grid.meters or [(0, grid.beats_per_bar, 4)]:
+        bar += math.ceil((q-previous)/width - 1e-7)
+        yield bar, q, num, den
+        previous, width = q, num * 4 / den
+
+
+def quarter_position(q, grid):
+    bar, start, num, den = next(section for section in reversed(list(meter_sections(grid))) if section[1] <= q + 1e-6)
+    local, beat = beats_to_bar_beat((q-start)*den/4, num)
+    return bar+local-1, beat
+
+
+def bar_quarters(bar, beat, grid):
+    first, q, num, den = next(s for s in reversed(list(meter_sections(grid))) if s[0] <= max(1, bar))
+    return q + ((max(1,bar)-first)*num + max(0, beat-1))*4/den
+
+
 def time_to_bar_beat(time_sec: float, grid: MasterTempoGrid) -> Tuple[int, float]:
     """将物理秒数直接转为 1-based `(小节号, 拍位)`。"""
-    return beats_to_bar_beat(time_to_beats(time_sec, grid), grid.beats_per_bar)
+    return quarter_position(time_to_beats(time_sec, grid), grid)
 
 
 def bar_beat_to_time(bar: int, beat: float, grid: MasterTempoGrid) -> float:
     """将 1-based `(小节号, 拍位)` 转为物理秒数。"""
-    bpb = max(1, int(grid.beats_per_bar or 4))
-    total_beats = max(0.0, (max(1, int(bar)) - 1) * bpb + (max(1.0, float(beat)) - 1.0))
+    max(1, int(grid.beats_per_bar or 4))
+    total_beats = bar_quarters(bar,beat,grid)
     return beats_to_time(total_beats, grid)
 
 
@@ -447,7 +467,7 @@ def compile_semantic_notes(
             start_beats = time_to_beats(float(n.start), grid)
             end_beats = time_to_beats(float(n.end), grid)
             eff_end_beats = time_to_beats(eff_end, grid)
-            bar, beat = beats_to_bar_beat(start_beats, grid.beats_per_bar)
+            bar, beat = quarter_position(start_beats, grid)
 
             # 切分判定：起音落在弱半拍（如 .5 / .25 / .75）且跨越下一个整数拍
             frac = (beat - 1.0) % 1.0
@@ -645,7 +665,7 @@ def analyze_harmony(
 ) -> Tuple[KeyEstimate, List[ChordEvent]]:
     """按踏板感知的节拍窗口对多轨工程执行确定性和声与级数分析。"""
     resolved_key = key or estimate_key(tracks)
-    bpb = max(1, int(grid.beats_per_bar or 4))
+    max(1, int(grid.beats_per_bar or 4))
     step = max(0.5, float(step_beats or 2.0))
 
     # 预编译所有非鼓轨音符（展开延音踏板 + 记录轨权重）
@@ -674,19 +694,20 @@ def analyze_harmony(
     if not harmonic_events or max_beat <= 0.0:
         return resolved_key, []
 
-    total_bars = max(1, int(math.ceil(max_beat / bpb)))
+    total_bars = quarter_position(max(0, max_beat-.001), grid)[0]
     b_start = max(1, int(bar_start or 1))
     b_end = min(total_bars, int(bar_end or total_bars))
     if b_end < b_start:
         return resolved_key, []
 
-    win_start = float((b_start - 1) * bpb)
-    win_limit = float(b_end * bpb)
+    win_start = bar_quarters(b_start,1,grid)
+    win_limit = bar_quarters(b_end+1,1,grid)
 
     raw_windows: List[ChordEvent] = []
     cursor = win_start
     while cursor < win_limit - 1e-6:
-        w_end = min(win_limit, cursor + step)
+        bar, _ = quarter_position(cursor, grid)
+        w_end = min(win_limit, bar_quarters(bar+1,1,grid), cursor + step)
         pc_w = [0.0] * 12
         bass_candidates: List[Tuple[int, float]] = []  # (pitch, weight)
         active_pcs: set[int] = set()
@@ -722,8 +743,8 @@ def analyze_harmony(
             for pc in sorted(active_pcs - chord_pc_set)
         )
 
-        s_bar, s_beat = beats_to_bar_beat(cursor, bpb)
-        e_bar, e_beat = beats_to_bar_beat(w_end, bpb)
+        s_bar, s_beat = quarter_position(cursor, grid)
+        e_bar, e_beat = quarter_position(w_end, grid)
         raw_windows.append(
             ChordEvent(
                 start_bar=s_bar,

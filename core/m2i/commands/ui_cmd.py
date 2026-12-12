@@ -11,8 +11,9 @@ from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.metrics import lint_midi_project
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.m2i.theory import bar_beat_to_time
+from core.m2i.operations import parse_note
 from core.midi.exporter import export_canonical_tracks_to_midi
-from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.schema import CanonicalTrack
 
 
 def _configure_focus(parser: argparse.ArgumentParser) -> None:
@@ -66,13 +67,14 @@ def _configure_propose(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", required=True, help="新增草稿轨名称，例如 `AI变奏-钢琴CityPop`")
     parser.add_argument("--notes-json", required=True, help="音符 JSON 文件路径或内联 JSON 数组（每项支持 pitch, bar, beat, duration_beats, velocity）")
     parser.add_argument("--program", type=int, default=0, help="GM 乐器号（0=钢琴, 4=电钢, 24=吉他, 33=贝斯, 48=弦乐）")
+    parser.add_argument("--preview", action="store_true", help="在选区旁预览，用户可采纳、替换或放弃")
     parser.add_argument("--drum", action="store_true", help="标记为鼓组通道（GM Channel 10）")
     parser.add_argument("--out", default=None, help="离线模式（或同时备份）保存草稿为独立 .mid 文件路径")
 
 
 def _parse_notes_input(raw_spec: str) -> List[Dict[str, Any]]:
     cand = Path(raw_spec)
-    if cand.is_file():
+    if not raw_spec.lstrip().startswith(("[", "{")) and cand.is_file():
         data = json.loads(cand.read_text(encoding="utf-8"))
     else:
         data = json.loads(raw_spec)
@@ -93,22 +95,11 @@ def handle_propose_track(ctx: CommandContext, args: argparse.Namespace) -> Comma
     score = load_score(ctx)
     raw_notes = _parse_notes_input(args.notes_json)
 
-    converted_notes: List[CanonicalNote] = []
-    wire_notes: List[Dict[str, Any]] = []
-    for item in raw_notes:
-        pitch = max(0, min(127, int(item["pitch"])))
-        vel = max(1, min(127, int(item.get("velocity", 82))))
-        if "start" in item and "end" in item:
-            s_sec = max(0.0, float(item["start"]))
-            e_sec = max(s_sec + 0.03, float(item["end"]))
-        else:
-            bar = max(1, int(item.get("bar", 1)))
-            beat = max(1.0, float(item.get("beat", 1.0)))
-            dur_b = max(0.0625, float(item.get("duration_beats", 1.0)))
-            s_sec = bar_beat_to_time(bar, beat, score.tempo_grid)
-            e_sec = bar_beat_to_time(bar, beat + dur_b, score.tempo_grid)
-        converted_notes.append(CanonicalNote(pitch=pitch, start=s_sec, end=e_sec, velocity=vel))
-        wire_notes.append({"pitch": pitch, "start": round(s_sec, 4), "end": round(e_sec, 4), "velocity": vel})
+    converted_notes = [parse_note(item, score.tempo_grid, 82) for item in raw_notes]
+    wire_notes = [
+        {"pitch": n.pitch, "start": round(n.start, 4), "end": round(n.end, 4), "velocity": n.velocity}
+        for n in converted_notes
+    ]
 
     draft_track = CanonicalTrack(
         name=str(args.name),
@@ -129,6 +120,10 @@ def handle_propose_track(ctx: CommandContext, args: argparse.Namespace) -> Comma
                 "program": draft_track.program,
                 "is_drum": draft_track.is_drum,
                 "notes": wire_notes,
+                "preview": args.preview,
+                "document_version": score.document_version,
+                "source_track": score.ui_context.get("active_track_index"),
+                "source_ids": score.ui_context.get("selected_note_ids", []),
             },
         )
         pushed_live = True
@@ -149,13 +144,14 @@ def handle_propose_track(ctx: CommandContext, args: argparse.Namespace) -> Comma
         "track_name": draft_track.name,
         "note_count": len(converted_notes),
         "pushed_live": pushed_live,
+        "preview": args.preview,
         "saved_path": saved_path,
         "lint_warnings": lint_report["warnings"],
         "lint_issues": lint_report["issues"],
     }
     lines = [
         f"已生成 AI 灵感草稿轨 **{draft_track.name}**（{len(converted_notes)} 个音符）。",
-        f"- 实时推送至钢琴窗：{'是（支持 Ctrl+Z 撤销）' if pushed_live else '否'}",
+        "已发送候选，等待在钢琴窗采纳。" if args.preview and pushed_live else f"- 实时推送至钢琴窗：{'是（支持 Ctrl+Z 撤销）' if pushed_live else '否'}",
     ]
     if saved_path:
         lines.append(f"- 同步导出草稿文件：`{saved_path}`")

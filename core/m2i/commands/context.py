@@ -36,6 +36,8 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         track_rows.append(
             {
                 "index": idx,
+                "muted": tr.default_muted, "role": tr.role,
+                "pitch_bends": len(tr.pitch_bends),
                 "name": tr.name,
                 "program": tr.program,
                 "is_drum": tr.is_drum,
@@ -71,6 +73,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         "file_name": score.file_name,
         "file_path": str(score.file_path) if score.file_path else "",
         "bpm": score.tempo_grid.bpm,
+        "meters": score.tempo_grid.meters,
         "beats_per_bar": score.tempo_grid.beats_per_bar,
         "steady_tempo": score.tempo_grid.steady,
         "estimated_key": {
@@ -91,7 +94,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
     lines = [
         f"## Music2Idea 当前上下文（{'实时钢琴窗' if score.source_mode == 'live' else '离线 MIDI 文件'}）",
         f"- **文件**：`{score.file_name}`" + (f" (`{score.file_path}`)" if score.file_path else ""),
-        f"- **速度与拍号**：{score.tempo_grid.bpm:.1f} BPM · {score.tempo_grid.beats_per_bar}/4 · {'恒速' if score.tempo_grid.steady else '动态变速'}",
+        f"- **速度与拍号**：{score.tempo_grid.bpm:.1f} BPM · {score.tempo_grid.beats_per_bar}/{score.tempo_grid.meters[0][2] if score.tempo_grid.meters else 4} · {'恒速' if score.tempo_grid.steady else '动态变速'}",
         f"- **估算调性**：{key.name}（置信度 {key.confidence:.2f}；候选：{', '.join(f'{k}({r})' for k, r in key.top_candidates)}）",
     ]
     if score.source_mode == "live":

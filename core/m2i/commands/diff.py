@@ -10,6 +10,7 @@ from core.m2i.registry import CommandContext, CommandResult, register_command
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--notes", action="store_true", help="逐音比较相同相对拍位的力度、音高、起止差异")
     parser.add_argument("--a", required=True, help="段落 A 小节区间，例如 `5-12`")
     parser.add_argument("--b", required=True, help="段落 B 小节区间，例如 `21-28`")
 
@@ -36,6 +37,18 @@ def handle_diff(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
         b_end=b_end,
     )
     report["file_name"] = score.file_name
+    if args.notes:
+        from core.m2i.theory import compile_semantic_notes
+        from itertools import zip_longest
+        from collections import defaultdict
+        groups = defaultdict(lambda: [[], []])
+        for n in compile_semantic_notes(score.tracks, score.tempo_grid):
+            for i,(first,last) in enumerate(((a_start,a_end),(b_start,b_end))):
+                if first <= n.bar <= last:
+                    groups[n.track_index,n.bar-first,round(n.beat*4)][i].append(
+                        (n.pitch,n.velocity,n.beat,n.duration_beats))
+        report["changes"] = [dict(position=pos,a=x,b=y) for pos,(a,b) in groups.items()
+                             for x,y in zip_longest(sorted(a),sorted(b)) if x!=y]
 
     lines = [
         f"## 段落编曲对比 — `{score.file_name}` ({report['range_a']} vs {report['range_b']})",
@@ -55,4 +68,6 @@ def handle_diff(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
             f"| {d['vel_a']} → {d['vel_b']} | `{d['range_a']}` | `{d['range_b']}` |"
         )
 
+    if args.notes:
+        lines.extend(str(change) for change in report["changes"])
     return CommandResult(ok=True, data=report, text="\n".join(lines))

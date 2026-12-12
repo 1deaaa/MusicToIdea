@@ -6,7 +6,7 @@ from pathlib import Path
 import mido
 import pretty_midi
 
-from .exporter import _detect_legacy_bar_offset
+from .exporter import _detect_legacy_bar_offset, decode_track_name
 
 
 def _paired_events(track):
@@ -58,7 +58,7 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
                before["velocity"], track.program, track.is_drum)
         choices = locations.get(key, ())
         if len(choices) > 1:
-            choices = [item for item in choices if midi.tracks[item[0]].name == track.name]
+            choices = [item for item in choices if decode_track_name(midi.tracks[item[0]].name) == track.name]
         if len(choices) != 1:
             raise ValueError("找不到唯一的原始 MIDI 音符对，请检查同键重叠或同名齐奏轨。")
         ti, j, i = choices[0]

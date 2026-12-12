@@ -13,9 +13,11 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from core.m2i.operations import validate, reference_levels, curve, pitch_number, parse_note
 from core.m2i.note_edits import edit_notes
 from core.m2i.document import resolve_track_indices
 from core.m2i.theory import (
+    beats_to_time, time_to_beats,
     bar_beat_to_time,
     compile_semantic_notes,
     estimate_key,
@@ -23,6 +25,10 @@ from core.m2i.theory import (
 )
 from core.midi.postprocess import sanitize_track_notes
 from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
+
+DELTA_OPS = {"scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
+             "transpose_notes", "prune_notes", "delete_bars", "keep_bars", "adjust_durations",
+             "dedup_against_tracks"}
 
 _PC_MAP: Dict[str, int] = {
     "C": 0, "B#": 0,
@@ -125,6 +131,8 @@ def _resolve_single_track(tracks: Sequence[CanonicalTrack], selector: Any) -> in
     if not hits:
         names = [f"#{i}:{t.name}" for i, t in enumerate(tracks)]
         raise ValueError(f"找不到匹配轨道 `{selector}`，可用轨道：{', '.join(names[:12])}")
+    if len(hits) != 1:
+        raise ValueError(f"轨道 {selector} 匹配多轨，请使用索引 {hits}")
     return hits[0]
 
 
@@ -167,6 +175,7 @@ def _clone_tracks(tracks: Sequence[CanonicalTrack]) -> List[CanonicalTrack]:
             program=int(tr.program),
             is_drum=bool(tr.is_drum),
             notes=[CanonicalNote(n.pitch, float(n.start), float(n.end), int(n.velocity)) for n in tr.notes],
+            pitch_bends=list(tr.pitch_bends),
             control_changes=copy.deepcopy(list(tr.control_changes)),
             has_native_velocity=bool(tr.has_native_velocity),
             source_engine=str(tr.source_engine),
@@ -182,7 +191,7 @@ def apply_score_patch(
     tracks: Sequence[CanonicalTrack],
     grid: MasterTempoGrid,
     operations: Sequence[Dict[str, Any]],
-    *, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
+    *, selection=None, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
 ) -> PatchApplyResult:
     """按顺序执行一组原子乐谱精修操作，返回新轨道列表与完整变更日志。"""
     working = _clone_tracks(tracks)
@@ -192,10 +201,36 @@ def apply_score_patch(
     dirty_indices: Set[int] = set()
     delta = []
 
+    originals = [list(tr.notes) for tr in working]
+    ids = note_id_map or {}
+    targets = {id(n) for i, tr in enumerate(working) for j, n in enumerate(tr.notes)
+               if ids.get((i, j), f"t{i}_n{j}") in (selection or ())}
     for idx, raw_op in enumerate(operations):
         if not isinstance(raw_op, dict) or "op" not in raw_op:
             raise ValueError(f"第 {idx + 1} 条操作缺少 `op` 字段。")
         op = str(raw_op["op"]).strip().lower()
+
+        raw_op = validate(dict(raw_op, op=op))
+        if "track" in raw_op:
+            ti = _resolve_single_track(working, raw_op["track"])
+            raw_op["track"] = str(ti)
+            if "drum" in raw_op and not working[ti].is_drum:
+                raise ValueError("drum 只能筛选鼓轨")
+        if raw_op.get("selection") and not targets:
+            raise ValueError("没有选中的音符")
+        if "bars" in raw_op and not parse_bar_set(raw_op["bars"]):
+            raise ValueError("小节范围为空")
+        if "pitch_classes" in raw_op and any(not _parse_pc_set([pc]) for pc in raw_op["pitch_classes"]):
+            raise ValueError("无法识别音级")
+
+        def eligible(n):
+            if raw_op.get("selection") and id(n) not in targets:
+                return False
+            if "beats" in raw_op and not any(abs(time_to_bar_beat(n.start,grid)[1]-b)<0.035 for b in raw_op["beats"]):
+                return False
+            return (raw_op.get("min_pitch",0) <= n.pitch <= raw_op.get("max_pitch",127)
+                    and raw_op.get("min_velocity",1) <= n.velocity <= raw_op.get("max_velocity",127)
+                    and ("pitches" not in raw_op or n.pitch in raw_op["pitches"]))
 
         if op == "edit_notes":
             if len(operations) != 1:
@@ -238,33 +273,48 @@ def apply_score_patch(
                 PatchOpResult(idx, op, f"切换 {working[ti].name} GM 音色 {old_p} -> {new_p}", 0, [working[ti].name])
             )
 
-        elif op == "scale_velocity":
-            t_idxs = resolve_track_indices(working, str(raw_op.get("track", "")))
-            if not t_idxs:
-                raise ValueError(f"第 {idx + 1} 条 `scale_velocity` 未匹配到轨道：{raw_op.get('track')}")
+        elif op in ("glide", "cc_curve"):
+            curve(working[ti], raw_op)
+            op_results.append(PatchOpResult(idx, op, "写入局部演奏曲线", 0, [working[ti].name]))
+
+        elif op in ("scale_velocity", "repair_velocity", "velocity_ramp", "match_velocity", "copy_phrase"):
             bars = parse_bar_set(raw_op.get("bars"))
-            factor = float(raw_op.get("factor", 1.0))
-            offset = int(raw_op.get("offset", 0))
-            min_v = max(1, int(raw_op.get("min_vel", 26)))
-            max_v = min(127, int(raw_op.get("max_vel", 122)))
-            cnt = 0
-            names = []
-            for ti in t_idxs:
-                names.append(working[ti].name)
-                for n in working[ti].notes:
-                    if bars is not None and _note_bar(n, grid) not in bars:
+            tr = working[ti]
+            rows = [(n, *time_to_bar_beat(n.start, grid)) for n in tr.notes]
+            chosen = [(n,b,t) for n,b,t in rows if (bars is None or b in bars) and eligible(n)]
+            fixes = reference_levels(rows, drums=tr.is_drum) if op == "repair_velocity" else {}
+            levels = {(b, t, n.pitch): n.velocity for n, b, t in rows}
+            start = min((n.start for n,_,_ in chosen), default=0)
+            stop = max((n.start for n,_,_ in chosen), default=0)
+            base = min(bars) if bars else min((b for _,b,_ in chosen), default=1)
+            if op == "copy_phrase":
+                dst = _resolve_single_track(working, raw_op["to_track"])
+                if working[dst].is_drum != tr.is_drum or int(raw_op["destination"]) < 1:
+                    raise ValueError("目标轨类型或目标小节不匹配")
+            count = 0
+            for n, bar, beat in chosen:
+                if op == "copy_phrase":
+                    shift = time_to_beats(bar_beat_to_time(raw_op["destination"],1,grid),grid) - time_to_beats(bar_beat_to_time(base,1,grid),grid)
+                    times = [beats_to_time(time_to_beats(x,grid)+shift,grid) for x in (n.start,n.end)]
+                    working[dst].notes.append(CanonicalNote(pitch_number(n.pitch + raw_op.get("semitones",0)), *times, n.velocity))
+                    dirty_indices.add(dst)
+                    count += 1
+                    continue
+                if op == "velocity_ramp":
+                    x = (n.start-start)/max(1e-9,stop-start)
+                    value = raw_op["first"]*(1-x)+raw_op["last"]*x
+                elif op == "scale_velocity":
+                    value = round(n.velocity*raw_op.get("factor",1))+raw_op.get("offset",0)
+                else:
+                    target = (fixes.get(id(n), (None,))[0] if op == "repair_velocity" else
+                              levels.get((raw_op["reference_bar"]+bar-base, beat, n.pitch)))
+                    if target is None:
                         continue
-                    n.velocity = max(min_v, min(max_v, int(round(n.velocity * factor)) + offset))
-                    cnt += 1
-            op_results.append(
-                PatchOpResult(
-                    idx,
-                    op,
-                    f"调整 {', '.join(names)} 力度（×{factor:.2f}{offset:+d}，范围 {raw_op.get('bars') or '全曲'}），共 {cnt} 音",
-                    cnt,
-                    names,
-                )
-            )
+                    value = n.velocity + (target-n.velocity)*raw_op.get("strength",1)
+                new = max(raw_op.get("min_vel",1),min(raw_op.get("max_vel",127),round(value)))
+                count += int(n.velocity != new)
+                n.velocity = new
+            op_results.append(PatchOpResult(idx, op, f"{tr.name} 匹配 {len(chosen)} 音，修改 {count} 音", count, [tr.name]))
 
         elif op == "prune_notes":
             t_idxs = resolve_track_indices(working, str(raw_op.get("track", "")))
@@ -309,6 +359,7 @@ def apply_score_patch(
                         min_velocity=min_v,
                         max_duration_sec=max_dur,
                     )
+                    hit = hit and eligible(n)
                     if hit and artifact_keys is not None:
                         hit = (ti, n.pitch, int(round(n.start * 1000))) in artifact_keys
                     if hit:
@@ -359,7 +410,7 @@ def apply_score_patch(
             max_p = int(raw_op["max_pitch"]) if raw_op.get("max_pitch") is not None else None
             moved = 0
             for n in working[ti].notes:
-                if _note_matches_filter(
+                if eligible(n) and _note_matches_filter(
                     n,
                     _note_bar(n, grid),
                     bars=bars,
@@ -368,7 +419,7 @@ def apply_score_patch(
                     min_pitch=min_p,
                     max_pitch=max_p,
                 ):
-                    n.pitch = max(0, min(127, n.pitch + semitones))
+                    n.pitch = pitch_number(n.pitch + semitones)
                     moved += 1
             dirty_indices.add(ti)
             op_results.append(
@@ -490,21 +541,8 @@ def apply_score_patch(
             if not isinstance(raw_notes, list) or not raw_notes:
                 raise ValueError(f"第 {idx + 1} 条 `add_notes` 缺少非空 `notes` 数组。")
             tr = working[ti]
-            added = 0
-            for item in raw_notes:
-                pitch = max(0, min(127, int(item["pitch"])))
-                vel = max(1, min(127, int(item.get("velocity", 80))))
-                if "start" in item and "end" in item:
-                    s_sec = max(0.0, float(item["start"]))
-                    e_sec = max(s_sec + 0.03, float(item["end"]))
-                else:
-                    bar = max(1, int(item.get("bar", 1)))
-                    beat = max(1.0, float(item.get("beat", 1.0)))
-                    dur_b = max(0.0625, float(item.get("duration_beats", 1.0)))
-                    s_sec = bar_beat_to_time(bar, beat, grid)
-                    e_sec = bar_beat_to_time(bar, beat + dur_b, grid)
-                tr.notes.append(CanonicalNote(pitch=pitch, start=s_sec, end=e_sec, velocity=vel))
-                added += 1
+            tr.notes.extend(parse_note(item, grid) for item in raw_notes)
+            added = len(raw_notes)
             tr.notes.sort(key=lambda x: (x.start, x.pitch))
             dirty_indices.add(ti)
             op_results.append(PatchOpResult(idx, op, f"向 {tr.name} 补全 {added} 个漏检音符", added, [tr.name]))
@@ -595,6 +633,8 @@ def apply_score_patch(
                     continue
                 if max_p is not None and n.pitch > max_p:
                     continue
+                if not eligible(n):
+                    continue
                 old_end = n.end
                 dur = max(0.025, (n.end - n.start) * scale)
                 if min_dur is not None:
@@ -625,6 +665,19 @@ def apply_score_patch(
         else:
             raise ValueError(f"未知的精修操作类型 `{op}`。")
 
+    # 原位编辑按原始编号生成差量，保留未涉及的音符及其他 MIDI 事件。
+    if all(item.op in DELTA_OPS for item in op_results):
+        dirty_indices.clear()
+        from dataclasses import asdict
+        for i, tr in enumerate(working):
+            remaining = {id(n) for n in tr.notes}
+            for j, n in enumerate(originals[i]):
+                before = tracks[i].notes[j]
+                deleted = id(n) not in remaining
+                if deleted or n != before:
+                    delta.append(dict(track=i, name=tr.name, id=str(ids.get((i,j),f"t{i}_n{j}")),
+                                      before=asdict(before), after=None if deleted else asdict(n)))
+
     # 对改动过的轨道执行音符卫生清洗（保留 default_muted / aux_reason 元信息），移除已完全清空的合并源轨
     final_tracks: List[CanonicalTrack] = []
     for ti, tr in enumerate(working):
@@ -632,6 +685,7 @@ def apply_score_patch(
             continue
         if ti in dirty_indices:
             clean = sanitize_track_notes(tr)
+            clean.pitch_bends = list(tr.pitch_bends)
             clean.default_muted = tr.default_muted
             clean.aux_reason = tr.aux_reason
             final_tracks.append(clean)

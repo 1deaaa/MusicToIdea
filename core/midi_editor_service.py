@@ -238,6 +238,7 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
                 "role": str(tr.role or "other"),
                 "notes": notes_out,
                 "control_changes": ccs_out,
+                "pitch_bends": tr.pitch_bends,
             }
         )
 
@@ -258,6 +259,7 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
             "first_downbeat": round(float(grid.first_downbeat), 4),
             "steady": bool(grid.steady),
             "tempo_changes": tempo_changes,
+            "meters": grid.meters,
             "source": str(grid.source or "inherited"),
         },
         "tracks": tracks_json,
@@ -289,6 +291,7 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
         first_downbeat=max(0.0, float(tg_raw.get("first_downbeat", 0.0))),
         steady=steady,
         tempo_changes=tuple(tempo_changes),
+        meters=tuple(map(tuple, tg_raw.get("meters", []))),
         source=str(tg_raw.get("source", "edited")),
     )
 
@@ -322,6 +325,7 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
                 is_drum=bool(tr_raw.get("is_drum", False)),
                 notes=notes,
                 control_changes=ccs,
+                pitch_bends=[(float(t), int(v)) for t, v in tr_raw.get("pitch_bends", [])],
                 has_native_velocity=True,
                 role=str(tr_raw.get("role") or "other"),
                 default_muted=bool(tr_raw.get("muted", False)),
@@ -734,6 +738,7 @@ class MidiEditorSessionState:
             return {
                 "token": self.token,
                 "revision": self._revision,
+                "ui_event_seq": self._ui_event_seq,
                 "document": self._document,
                 "audio": audio_info,
                 "soundfonts": soundfonts,

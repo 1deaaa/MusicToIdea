@@ -49,3 +49,17 @@ class EnsembleTests(unittest.TestCase):
         ]
         assign_section_programs(tracks)
         self.assertEqual([tr.program for tr in tracks], [48, 40, 41, 61, 60])
+
+    def test_remote_peak_does_not_attenuate_intro(self):
+        import numpy as np
+        from core.midi_pipeline import _prepare_muscriptor_audio_agc
+
+        wave = np.full(96_307, .02, dtype=np.float32)
+        original = wave.copy()
+        wave[-1] = 3.0
+        wave[64_000] = -4.0
+        intro = _prepare_muscriptor_audio_agc(original, target_profile="strings")
+        result = _prepare_muscriptor_audio_agc(wave, target_profile="strings")
+        np.testing.assert_allclose(result[:48_000], intro[:48_000], atol=1e-6)
+        self.assertLessEqual(np.max(np.abs(result)), .920001)
+        self.assertEqual(wave[-1], 3.0)

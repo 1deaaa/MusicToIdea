@@ -1128,9 +1128,15 @@ def _prepare_muscriptor_audio_agc(
     gain_db = np.where(desired_gain_db > 0.0, desired_gain_db * gate * bleed_suppress, desired_gain_db)
     gain_lin = np.interp(np.arange(n), centers, 10.0 ** (gain_db / 20.0)).astype(np.float32)
     out = (wave_16k * gain_lin).astype(np.float32)
-    pk = float(np.max(np.abs(out)))
-    if pk > 0.92:
-        out = (out * (0.92 / pk)).astype(np.float32)
+    # 在相邻 50 ms 块的交界处取两侧最严格的增益，线性插值不会越过任一块的峰值上限。
+    # 远处的单个强音不应改变其他乐句的模型输入。
+    block = 800
+    edges = np.arange(0, n, block)
+    peaks = np.maximum.reduceat(np.abs(out), edges)
+    if peaks.max() > 0.92:
+        limits = 0.92 / np.maximum(peaks, 0.92)
+        gains = np.minimum(np.r_[1.0, limits], np.r_[limits, 1.0])
+        out *= np.interp(np.arange(n), np.r_[edges, n], gains).astype(np.float32)
     return out
 
 

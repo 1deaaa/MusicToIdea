@@ -1,0 +1,206 @@
+[
+  {
+    "key": "muscriptoranopenmodelformultiinstrumentmusictranscription",
+    "ids": {
+      "arxiv": "2607.08168v2"
+    },
+    "title": "MuScriptor: An Open Model for Multi-Instrument Music Transcription",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "§3.2、3.3、4.1.3。解码器以短音频窗、可选乐器条件预测事件。372 首内部测试曲，条件实验使用已知编制，重叠同音按词表能力处理。对齐 50 ms 的公开口径与本报告不同。应独立比较盲转与已知编制。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "advancingmultiinstrumentmusictranscriptionresultsfromthe2025amtchallenge",
+    "ids": {
+      "arxiv": "2603.27528v1"
+    },
+    "title": "Advancing Multi-Instrument Music Transcription: Results from the 2025 AMT Challenge",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要与结论。八队有效提交，两队超越 MT3 基线。多声部和近似音色仍是薄弱点。参赛分数无法直接推断游戏原声的表现。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "yourmt3multiinstrumentmusictranscriptionwithenhancedtransformerarchitecturesandcrossdatasetstemaugmentation",
+    "ids": {
+      "arxiv": "2407.04822v3"
+    },
+    "title": "YourMT3+: Multi-instrument Music Transcription with Enhanced Transformer Architectures and Cross-dataset Stem Augmentation",
+    "year": 2024,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要与方法。跨数据集组合分轨进行增强。可用于训练对相似音色与不同伴奏更稳健的音符判别器。合成混音与真实分离残差有差异。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "alightweighttwobrancharchitectureformultiinstrumenttranscriptionvianotelevelcontrastiveclustering",
+    "ids": {
+      "arxiv": "2509.12712v5"
+    },
+    "title": "A Lightweight Two-Branch Architecture for Multi-Instrument Transcription via Note-Level Contrastive Clustering",
+    "year": 2025,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "方法与结论。将音高检测和音色编码分支解耦，在音符层聚类。可借鉴音色向量，论文仍要求指定类别数且指出重叠限制。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "snappingmatterscontextawareonsetrefinementforautomaticmusictranscription",
+    "ids": {
+      "arxiv": "2606.11903v1"
+    },
+    "title": "Snapping Matters: Context-Aware Onset Refinement for Automatic Music Transcription",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "方法与数据。用同音高事件的一对一约束优化对齐后的起音，训练用 MusicNet。可用于精修弱标签，评估应另用独立标注。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "synthsoddevelopinganheterogeneousdatasetfororchestramusicsourceseparation",
+    "ids": {
+      "arxiv": "2409.10995v2"
+    },
+    "title": "SynthSOD: Developing an Heterogeneous Dataset for Orchestra Music Source Separation",
+    "year": 2024,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "数据生成与结论。用自动标注的乐谱合成管弦分轨，可变更采样器。适合生成带真值的分离残差，真实厅堂迁移仍需单独测试。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "towardsrealisticsyntheticdataforautomaticdrumtranscription",
+    "ids": {
+      "arxiv": "2601.09520v1"
+    },
+    "title": "Towards Realistic Synthetic Data for Automatic Drum Transcription",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要与引言。用多样化单击样本缓和鼓类合成数据域差。管弦滚奏、定音鼓音高和连续击打仍需专项样本。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "jointistsimultaneousimprovementofmultiinstrumenttranscriptionandmusicsourceseparationviajointtraining",
+    "ids": {
+      "arxiv": "2302.00286v2"
+    },
+    "title": "Jointist: Simultaneous Improvement of Multi-instrument Transcription and Music Source Separation via Joint Training",
+    "year": 2023,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要和框架。乐器识别条件化转录，分离同时使用乐器信息与转录结果。可做双向证据基线，错误条件的传播须测量。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "thespheresdatasetmultitrackorchestralrecordingsformusicsourceseparationandinformationretrieval",
+    "ids": {
+      "arxiv": "2511.21247v2"
+    },
+    "title": "The Spheres Dataset: Multitrack Orchestral Recordings for Music Source Separation and Information Retrieval",
+    "year": 2025,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要与录音设计。两部曲目、23 支麦克风、包含音阶与独奏，适合检验真实串音，近讲麦克风仍有其他乐器。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "scissorscoreconditionedinstrumentsourceseparationfororchestralrecordings",
+    "ids": {
+      "arxiv": "2609.33265v1"
+    },
+    "title": "SCISSOR: Score-Conditioned Instrument Source Separation for Orchestral Recordings",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "图 1 与实验。乐谱事件和身份构造查询，在四个弦乐组及背景间竞争。只验证四种弦乐，不能外推管乐性能。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "separateanddetectunifieddrumtranscriptionandstemgenerationvialatentdiffusion",
+    "ids": {
+      "arxiv": "2608.01093v1"
+    },
+    "title": "Separate-and-Detect: Unified Drum Transcription and Stem Generation via Latent Diffusion",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "摘要与方法。扩散分离五个鼓组子轨，后接固定瞬态检测。能分检声学与事件误差，缺少针对管弦定音鼓的独立类别。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  },
+  {
+    "key": "randomizedscoresanddiversetimbresaugmentingautomaticmusictranscriptionwithonlinegenerateddata",
+    "ids": {
+      "arxiv": "2610.11197v1"
+    },
+    "title": "Randomized Scores and Diverse Timbres: Augmenting Automatic Music Transcription with Online-Generated Data",
+    "year": 2026,
+    "cited_by": 0,
+    "found_via": "arxiv",
+    "screening": {
+      "status": "included",
+      "stage": "fulltext",
+      "reason": "结论。在线生成数据区分谱面结构与音色覆盖，在已有多样离线数据时增益与领域有关。需要把音源和录音环境分开留出。"
+    },
+    "fulltext": "fulltext",
+    "role": "background"
+  }
+]

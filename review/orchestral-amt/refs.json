@@ -1,0 +1,38 @@
+[
+  {
+    "title": "MuScriptor: An Open Model for Multi-Instrument Music Transcription"
+  },
+  {
+    "title": "Advancing Multi-Instrument Music Transcription: Results from the 2025 AMT Challenge"
+  },
+  {
+    "title": "YourMT3+: Multi-instrument Music Transcription with Enhanced Transformer Architectures and Cross-dataset Stem Augmentation"
+  },
+  {
+    "title": "A Lightweight Two-Branch Architecture for Multi-Instrument Transcription via Note-Level Contrastive Clustering"
+  },
+  {
+    "title": "Snapping Matters: Context-Aware Onset Refinement for Automatic Music Transcription"
+  },
+  {
+    "title": "SynthSOD: Developing an Heterogeneous Dataset for Orchestra Music Source Separation"
+  },
+  {
+    "title": "Towards Realistic Synthetic Data for Automatic Drum Transcription"
+  },
+  {
+    "title": "Jointist: Simultaneous Improvement of Multi-instrument Transcription and Music Source Separation via Joint Training"
+  },
+  {
+    "title": "The Spheres Dataset: Multitrack Orchestral Recordings for Music Source Separation and Information Retrieval"
+  },
+  {
+    "title": "SCISSOR: Score-Conditioned Instrument Source Separation for Orchestral Recordings"
+  },
+  {
+    "title": "Separate-and-Detect: Unified Drum Transcription and Stem Generation via Latent Diffusion"
+  },
+  {
+    "title": "Randomized Scores and Diverse Timbres: Augmenting Automatic Music Transcription with Online-Generated Data"
+  }
+]

@@ -1,0 +1,50 @@
+{
+  "status": "success",
+  "results_count": 3,
+  "papers": [
+    {
+      "id": "2607.08168v2",
+      "title": "MuScriptor: An Open Model for Multi-Instrument Music Transcription",
+      "summary": "Existing methods for automatic music transcription are often limited to single-instrument recordings or fail on complex, real music mixes. Although previous work utilizes synthetic training data, the resulting models generalize poorly, leading to largely unusable transcription output in realistic, multi-instrument settings. In this work, we analyze the effectiveness of synthetic data for pre-training while combining it with fine-tuning on real music audio and post-training using reinforcement learning. We further introduce conditioning on instrument presence to customize transcriptions. Finally, we release MuScriptor, an open-weight multi-instrument music transcription model that works on real-world music recordings from across a diverse range of musical genres.",
+      "published": "2026-07-09T07:12:30Z",
+      "pdf_url": "https://arxiv.org/pdf/2607.08168v2",
+      "authors": [
+        "Simon Rouard",
+        "Michael Krause",
+        "Axel Roebel",
+        "Carl-Johann Simon-Gabriel",
+        "Alexandre D\u00e9fossez"
+      ]
+    },
+    {
+      "id": "2603.27528v1",
+      "title": "Advancing Multi-Instrument Music Transcription: Results from the 2025 AMT Challenge",
+      "summary": "This paper presents the results of the 2025 Automatic Music Transcription (AMT) Challenge, an online competition to benchmark progress in multi-instrument transcription. Eight teams submitted valid solutions; two outperformed the baseline MT3 model. The results highlight both advances in transcription accuracy and the remaining difficulties in handling polyphony and timbre variation. We conclude with directions for future challenges: broader genre coverage and stronger emphasis on instrument detection.",
+      "published": "2026-03-29T05:41:42Z",
+      "pdf_url": "https://arxiv.org/pdf/2603.27528v1",
+      "authors": [
+        "Ojas Chaturvedi",
+        "Kayshav Bhardwaj",
+        "Tanay Gondil",
+        "Benjamin Shiue-Hal Chou",
+        "Kristen Yeon-Ji Yun",
+        "Yung-Hsiang Lu",
+        "Yujia Yan",
+        "Sungkyun Chang"
+      ]
+    },
+    {
+      "id": "2407.04822v3",
+      "title": "YourMT3+: Multi-instrument Music Transcription with Enhanced Transformer Architectures and Cross-dataset Stem Augmentation",
+      "summary": "Multi-instrument music transcription aims to convert polyphonic music recordings into musical scores assigned to each instrument. This task is challenging for modeling as it requires simultaneously identifying multiple instruments and transcribing their pitch and precise timing, and the lack of fully annotated data adds to the training difficulties. This paper introduces YourMT3+, a suite of models for enhanced multi-instrument music transcription based on the recent language token decoding approach of MT3. We enhance its encoder by adopting a hierarchical attention transformer in the time-frequency domain and integrating a mixture of experts. To address data limitations, we introduce a new multi-channel decoding method for training with incomplete annotations and propose intra- and cross-stem augmentation for dataset mixing. Our experiments demonstrate direct vocal transcription capabilities, eliminating the need for voice separation pre-processors. Benchmarks across ten public datasets show our models' competitiveness with, or superiority to, existing transcription models. Further testing on pop music recordings highlights the limitations of current models. Fully reproducible code and datasets are available with demos at \\url{https://github.com/mimbres/YourMT3}.",
+      "published": "2024-07-05T19:18:33Z",
+      "pdf_url": "https://arxiv.org/pdf/2407.04822v3",
+      "authors": [
+        "Sungkyun Chang",
+        "Emmanouil Benetos",
+        "Holger Kirchhoff",
+        "Simon Dixon"
+      ]
+    }
+  ]
+}

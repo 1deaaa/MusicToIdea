@@ -32,17 +32,26 @@
 | **6 轨全乐器 · 最佳** | **SW-Fixed** | `BS-Rofo-SW-Fixed.ckpt` | CC BY-NC-SA 4.0 | ~667.0 MB |
 | **主唱 / 和声 · 最佳** | **Karaoke Anvuew** | `karaoke_bs_roformer_anvuew.ckpt` | MIT | ~195.0 MB |
 
-### 2. 转 MIDI 乐谱模型（明确对应各音轨唯一最佳 SOTA）
+### 2. 转 MIDI 模型与分工
 
-| 目标音轨 | 唯一最佳 SOTA 模型 | 权重 / 尺寸选择 | 核心优势 | 协议 |
+| 目标音轨 | 推荐模型 | 权重 / 尺寸选择 | 核心优势 | 协议 |
 | :--- | :--- | :--- | :--- | :--- |
 | **钢琴轨（最佳）** | **Transkun V2** | 随 `transkun==2.0.1` 内置 (`2.0.pt`) | Neural Semi-CRF 事件级扒谱，MAESTRO F1 98.3%+，保留力度与 CC64 延音踏板 | MIT |
-| **鼓组轨（最佳）** | **ADTOF Frame_RNN ONNX** | `models/midi/adtof_frame_rnn.onnx` (~2.1 MB) | 359 小时真实音乐训练，精确输出底鼓/军鼓/通鼓/踩镲/吊镲至 GM 通道 10 | CC BY-NC-SA 4.0 |
-| **人声轨（最佳）** | **OpenVPI GAME v1.0.3 ONNX** | `Small (43.6M)` / `Medium (171M)` / `Large (345M)` | 人声歌唱音高与边界专精（支持中/粤/日/英滑音颤音），ONNX 原生极速推理 | MIT |
+| **打击乐** | ADTOF + [Dettato Drums](https://huggingface.co/kobimusic/dettato-drums) | 约 2.1 MB + 20.2 MB | 按起音覆盖和管弦乐证据选择鼓件。定音鼓保留音高，单独导出。建议提供 44.1 kHz 或以上的录音 | CC BY-NC-SA 4.0 / Apache-2.0 |
+| **人声** | OpenVPI GAME + Dettato Notes | GAME Small / Medium / Large | 主旋律由 GAME 负责，总人声分轨有持续复音和局部漏音时复核合唱 | MIT / Apache-2.0 |
+| **合谱校验** | [Dettato Notes](https://huggingface.co/kobimusic/dettato) | 约 61.2 MB，与人声共用 | 在原曲检测起音，重新检查分轨合并时舍弃的候选 | Apache-2.0 |
 | **吉他 / 贝斯 / 其他轨（最佳）** | **MuScriptor** *(兼全曲直出兜底)* | `Small (393M)` / `Medium (1.14G)` / `Large (5.09G)` | 支持 36 类乐器条件锁定避免误识别；仅在手动跳过分轨时才作为整曲兜底 | 代码 MIT / 权重 CC BY-NC 4.0 |
 | **拍速 / 小节线（可选）** | **Beat This! final0** | `models/midi/beat_this-final0.ckpt` (~77.3 MB) | 写入真实动态 Tempo Map；本地未装或离线时秒退为恒定拍速导出，绝不卡死 | MIT |
 
 ---
+
+### 合谱与逐音校订
+
+模型中心的推荐组合包含两套 Dettato 权重。下载无需注册，校验后使用本地文件推理，无需向外部服务上传音频。建议使用显存 8 GB 及以上的 NVIDIA 显卡和性能较好的 CPU。部分较旧显卡不支持原生 BF16，独立检测器会使用 CPU。选择 MuScriptor 的尺寸时还要考虑显存占用。
+
+- 合并总谱时，混音与分轨共同支持的缺失音符会进入 **Recovered notes** 轨。默认用较轻的钢琴音色试听，可以单独静音。它代表音高与起音候选，原曲配器需另行核对。
+- 总谱每 15 个旋律通道使用一个新 MIDI 端口。导入其他软件时请检查多端口支持。项目钢琴窗可识别辅助静音标记，普通播放器可能把静音轨也播放出来。
+- 外部 Agent 可以通过 `m2i inspect --include-artifacts --json` 读取音符，再使用 `m2i patch --dry-run` 核对修改。逐音操作使用 `edit_notes`，离线输出保留原事件的时间轴，实时修改支持单步撤销。详见[精修技能](skills/m2i-score-restoration/SKILL.md)与[评测记录](review/orchestral-amt/results.md)。
 
 ## 三、双工作台与「全曲一键 SOTA」智能编排
 
@@ -50,7 +59,7 @@
    - 保留全部 5 种分层分离工作流（2 轨人声伴奏、6 轨直出、6 轨高质量混合、主唱和声、9 轨全拆解）。
    - 勾选 **“分离完成后同步导出各轨 MIDI 乐谱”**，即可在导出高纯度分轨音频的同时自动调用各轨最佳 SOTA 模型转写 `.mid` 并合成 `*_Full_Score.mid`。
 2. **Ⅱ. 一键转 MIDI 乐谱（全曲 / 单轨）**：
-   - **全曲一键 SOTA（默认推荐）**：丢入整首混音后，软件**不会**无脑全部丢给通用大模型，而是自动执行：**第 1 步高纯六轨分离 (`Leap Xe + SW-Fixed`) → 第 2 步各轨分别直通最佳专精 SOTA（人声→`GAME`、钢琴→`Transkun V2`、鼓组→`ADTOF`、吉他/贝斯/其他→`MuScriptor`）→ 合成多轨总谱 `*_Full_Score_SOTA.mid`**（默认自动清理临时中间音频，也可勾选同时保留分轨音频；仅当主动勾选“跳过分轨”时才由 `MuScriptor` 单模型兜底）。
+   - **全曲一键 SOTA（默认推荐）**：丢入整首混音后，软件**不会**无脑全部丢给通用大模型，而是自动执行：**第 1 步高纯六轨分离 (`Leap Xe + SW-Fixed`) → 第 2 步各轨分别直通最佳专精 SOTA（人声→`GAME + Dettato`、钢琴→`Transkun V2`、鼓组→`ADTOF + Dettato`、吉他/贝斯/其他→`MuScriptor`）→ 合成多轨总谱 `*_Full_Score_SOTA.mid`**（默认自动清理临时中间音频，也可勾选同时保留分轨音频；仅当主动勾选“跳过分轨”时才由 `MuScriptor` 单模型兜底）。
    - **单轨专精直转**：已有单乐器音频时，直接点选「钢琴 / 鼓组 / 人声 / 吉他 / 贝斯」，免分离直通对应最佳 SOTA。
 3. **显卡代际自适配与实时显存预估**：
    - 自动识别 Blackwell / Ada / Ampere（默认启用 **BF16**）、Turing（**FP16**）或 CPU/ONNX 模式；日常通过「自动最强 / 均衡 / 省显存」三档一键切换，实时显示预估峰值显存，细项收纳在底部可折叠高级微调抽屉中。

@@ -1,0 +1,128 @@
+{
+  "status": "success",
+  "results_count": 9,
+  "papers": [
+    {
+      "id": "2509.12712v5",
+      "title": "A Lightweight Two-Branch Architecture for Multi-Instrument Transcription via Note-Level Contrastive Clustering",
+      "summary": "Existing multi-timbre transcription models struggle with generalization beyond pre-trained instruments, rigid source-count constraints, and high computational demands that hinder deployment on low-resource devices. We address these limitations with a lightweight model that extends a timbre-agnostic transcription backbone with a dedicated timbre encoder and performs deep clustering at the note level, enabling joint transcription and dynamic separation of arbitrary instruments given a specified number of instrument classes. Practical optimizations including spectral normalization, dilated convolutions, and contrastive clustering further improve efficiency and robustness. Despite its small size and fast inference, the model achieves competitive performance with heavier baselines in terms of transcription accuracy and separation quality, and shows promising generalization ability, making it highly suitable for real-world deployment in practical and resource-constrained settings.",
+      "published": "2025-09-16T06:05:36Z",
+      "pdf_url": "https://arxiv.org/pdf/2509.12712v5",
+      "authors": [
+        "Ruigang Li",
+        "Yongxu Zhu"
+      ]
+    },
+    {
+      "id": "2606.11903v1",
+      "title": "Snapping Matters: Context-Aware Onset Refinement for Automatic Music Transcription",
+      "summary": "Precise note-level annotations are critical for training automatic music transcription (AMT) systems, in particular note-onset labels, which form a core component of many recent AMT systems. However, high-quality annotations for real-world recordings are scarce. Sequence-level score--audio alignment methods such as dynamic time warping provide only coarse correspondence, making a local refinement step necessary. This refinement step, known as snapping, adjusts aligned score onsets using peaks in a neural onset posteriorgram and often determines whether weakly aligned score--audio pairs become usable training data at all. Despite its practical importance, snapping is typically treated as a simple post-processing heuristic and implemented with greedy local decisions. We present a systematic analysis of snapping strategies for training instrument-agnostic transcribers, demonstrating that snapping is essential for learning from weakly aligned data. Building on this, we formulate snapping as a per-pitch assignment problem and solve it via bipartite graph matching, yielding context-aware onset decisions under overlapping refinement windows and uncertain initial alignments. Extensive cross-dataset experiments across piano, chamber, and orchestral recordings show improved onset alignment and transcription accuracy over greedy snapping, with gains increasing for wider snapping windows and coarser initial alignments. Qualitative examples are provided on our project page: https://abhirupsaha8.github.io",
+      "published": "2026-06-10T10:30:55Z",
+      "pdf_url": "https://arxiv.org/pdf/2606.11903v1",
+      "authors": [
+        "Abhirup Saha",
+        "Hans-Ulrich Berendes",
+        "Meinard M\u00fcller",
+        "Ben Maman"
+      ]
+    },
+    {
+      "id": "2409.10995v2",
+      "title": "SynthSOD: Developing an Heterogeneous Dataset for Orchestra Music Source Separation",
+      "summary": "Recent advancements in music source separation have significantly progressed, particularly in isolating vocals, drums, and bass elements from mixed tracks. These developments owe much to the creation and use of large-scale, multitrack datasets dedicated to these specific components. However, the challenge of extracting similarly sounding sources from orchestra recordings has not been extensively explored, largely due to a scarcity of comprehensive and clean (i.e bleed-free) multitrack datasets. In this paper, we introduce a novel multitrack dataset called SynthSOD, developed using a set of simulation techniques to create a realistic (i.e. using high-quality soundfonts), musically motivated, and heterogeneous training set comprising different dynamics, natural tempo changes, styles, and conditions. Moreover, we demonstrate the application of a widely used baseline music separation model trained on our synthesized dataset w.r.t to the well-known EnsembleSet, and evaluate its performance under both synthetic and real-world conditions.",
+      "published": "2024-09-17T08:58:33Z",
+      "pdf_url": "https://arxiv.org/pdf/2409.10995v2",
+      "authors": [
+        "Jaime Garcia-Martinez",
+        "David Diaz-Guerra",
+        "Archontis Politis",
+        "Tuomas Virtanen",
+        "Julio J. Carabias-Orti",
+        "Pedro Vera-Candeas"
+      ]
+    },
+    {
+      "id": "2601.09520v1",
+      "title": "Towards Realistic Synthetic Data for Automatic Drum Transcription",
+      "summary": "Deep learning models define the state-of-the-art in Automatic Drum Transcription (ADT), yet their performance is contingent upon large-scale, paired audio-MIDI datasets, which are scarce. Existing workarounds that use synthetic data often introduce a significant domain gap, as they typically rely on low-fidelity SoundFont libraries that lack acoustic diversity. While high-quality one-shot samples offer a better alternative, they are not available in a standardized, large-scale format suitable for training. This paper introduces a new paradigm for ADT that circumvents the need for paired audio-MIDI training data. Our primary contribution is a semi-supervised method to automatically curate a large and diverse corpus of one-shot drum samples from unlabeled audio sources. We then use this corpus to synthesize a high-quality dataset from MIDI files alone, which we use to train a sequence-to-sequence transcription model. We evaluate our model on the ENST and MDB test sets, where it achieves new state-of-the-art results, significantly outperforming both fully supervised methods and previous synthetic-data approaches. The code for reproducing our experiments is publicly available at https://github.com/pier-maker92/ADT_STR",
+      "published": "2026-01-14T14:39:05Z",
+      "pdf_url": "https://arxiv.org/pdf/2601.09520v1",
+      "authors": [
+        "Pierfrancesco Melucci",
+        "Paolo Merialdo",
+        "Taketo Akama"
+      ]
+    },
+    {
+      "id": "2302.00286v2",
+      "title": "Jointist: Simultaneous Improvement of Multi-instrument Transcription and Music Source Separation via Joint Training",
+      "summary": "In this paper, we introduce Jointist, an instrument-aware multi-instrument framework that is capable of transcribing, recognizing, and separating multiple musical instruments from an audio clip. Jointist consists of an instrument recognition module that conditions the other two modules: a transcription module that outputs instrument-specific piano rolls, and a source separation module that utilizes instrument information and transcription results. The joint training of the transcription and source separation modules serves to improve the performance of both tasks. The instrument module is optional and can be directly controlled by human users. This makes Jointist a flexible user-controllable framework. Our challenging problem formulation makes the model highly useful in the real world given that modern popular music typically consists of multiple instruments. Its novelty, however, necessitates a new perspective on how to evaluate such a model. In our experiments, we assess the proposed model from various aspects, providing a new evaluation perspective for multi-instrument transcription. Our subjective listening study shows that Jointist achieves state-of-the-art performance on popular music, outperforming existing multi-instrument transcription models such as MT3. We conducted experiments on several downstream tasks and found that the proposed method improved transcription by more than 1 percentage points (ppt.), source separation by 5 SDR, downbeat detection by 1.8 ppt., chord recognition by 1.4 ppt., and key estimation by 1.4 ppt., when utilizing transcription results obtained from Jointist. Demo available at \\url{https://jointist.github.io/Demo}.",
+      "published": "2023-02-01T07:35:02Z",
+      "pdf_url": "https://arxiv.org/pdf/2302.00286v2",
+      "authors": [
+        "Kin Wai Cheuk",
+        "Keunwoo Choi",
+        "Qiuqiang Kong",
+        "Bochen Li",
+        "Minz Won",
+        "Ju-Chiang Wang",
+        "Yun-Ning Hung",
+        "Dorien Herremans"
+      ]
+    },
+    {
+      "id": "2511.21247v2",
+      "title": "The Spheres Dataset: Multitrack Orchestral Recordings for Music Source Separation and Information Retrieval",
+      "summary": "This paper introduces The Spheres dataset, multitrack orchestral recordings designed to advance machine learning research in music source separation and related MIR tasks within the classical music domain. The dataset is composed of over one hour recordings of musical pieces performed by the Colibr\u00ec Ensemble at The Spheres recording studio, capturing two canonical works - Tchaikovsky's Romeo and Juliet and Mozart's Symphony No. 40 - along with chromatic scales and solo excerpts for each instrument. The recording setup employed 23 microphones, including close spot, main, and ambient microphones, enabling the creation of realistic stereo mixes with controlled bleeding and providing isolated stems for supervised training of source separation models. In addition, room impulse responses were estimated for each instrument position, offering valuable acoustic characterization of the recording space. We present the dataset structure, acoustic analysis, and baseline evaluations using X-UMX based models for orchestral family separation and microphone debleeding. Results highlight both the potential and the challenges of source separation in complex orchestral scenarios, underscoring the dataset's value for benchmarking and for exploring new approaches to separation, localization, dereverberation, and immersive rendering of classical music.",
+      "published": "2025-11-26T10:23:15Z",
+      "pdf_url": "https://arxiv.org/pdf/2511.21247v2",
+      "authors": [
+        "Jaime Garcia-Martinez",
+        "David Diaz-Guerra",
+        "John Anderson",
+        "Ricardo Falcon-Perez",
+        "Pablo Caba\u00f1as-Molero",
+        "Tuomas Virtanen",
+        "Julio J. Carabias-Orti",
+        "Pedro Vera-Candeas"
+      ]
+    },
+    {
+      "id": "2609.33265v1",
+      "title": "SCISSOR: Score-Conditioned Instrument Source Separation for Orchestral Recordings",
+      "summary": "Orchestral separation recovers instrument sections from mixtures in which shared pitches, harmonics, and timbres obscure source identity. An aligned score provides instrument labels, note pitches, and activity times. A score-informed approach appends piano rolls to audio features before mask prediction. We introduce SCISSOR (Score-Conditioned Instrument Source Separation for Orchestral Recordings), which uses the score to form a frame-wise query for each source. Each query matches a shared audio representation, and a softmax over instrument and background slots jointly assigns overlapping time-frequency evidence. The queries retain instrument identity even when notes are missing from the score. After training on SynthSOD and a small set of URMP and PHENICX-Anechoic recordings, SCISSOR achieves the highest average SDR on held-out real recordings. With SynthSOD-only training, it leads on SynthSOD and zero-shot PHENICX-Anechoic, and improves on its audio-only control on zero-shot URMP. SCISSOR also degrades less under score corruption than the evaluated score-based baselines.",
+      "published": "2026-09-27T06:15:22Z",
+      "pdf_url": "https://arxiv.org/pdf/2609.33265v1",
+      "authors": [
+        "Yiheng Lu",
+        "Hao-Wen Dong"
+      ]
+    },
+    {
+      "id": "2608.01093v1",
+      "title": "Separate-and-Detect: Unified Drum Transcription and Stem Generation via Latent Diffusion",
+      "summary": "Automatic Drum Transcription (ADT) is commonly formulated as a direct mapping from a music mixture to symbolic drum events. While effective for transcription, this formulation discards the acoustic stems that are useful for editing, remixing, and production. We revisit an alternative separate-and-detect formulation, where a drum source separation front end first produces five editable drum stems, and a fixed onset detector then converts each stem into symbolic events. The separator is built on a five-stem latent diffusion model that jointly generates kick, snare, toms, hi-hats, and cymbals in a compact VAE latent space. We further study two training-only auxiliary branches--an onset branch (OB) and a timbre branch (TB)--which shape the separator during learning but are discarded at inference. Trained on synthetic drum multitracks and evaluated on MDB Drums and ENST-Drums, the proposed pipeline consistently improves over a strong U-Net-based drum separation baseline in overall transcription F1. It also outperforms a representative end-to-end ADT system on kick and snare F1 under our evaluation protocol, while additionally providing separated audio stems. The ablation results show that OB gives the most stable transcription gains, whereas TB changes the trade-off between reconstruction, acoustic stem quality, and onset detection. These results suggest that generative drum demixing can serve not only as a source separation model, but also as a practical front end for interpretable drum transcription.",
+      "published": "2026-08-02T08:50:13Z",
+      "pdf_url": "https://arxiv.org/pdf/2608.01093v1",
+      "authors": [
+        "Wei-Han Hsu",
+        "Chih-Cheng Chang",
+        "Bo-Yu Chen",
+        "Li Su",
+        "Yi-Hsuan Yang"
+      ]
+    },
+    {
+      "id": "2610.11197v1",
+      "title": "Randomized Scores and Diverse Timbres: Augmenting Automatic Music Transcription with Online-Generated Data",
+      "summary": "Automatic music transcription (AMT) is limited by the scarcity of audio recordings paired with precise symbolic annotations. Synthetic data can provide supervision at scale, but it remains unclear whether effective transfer depends on realistic score structure or broad timbral coverage. We study these factors separately through an online sampler--renderer pipeline. A unified corruption sampler ranges from unmodified MIDI clips through partial corruption to deeply randomized note-event distributions. The renderer converts these events to audio while independently controlling instrument and timbral coverage. A fixed transcription model is trained jointly on offline recordings and newly rendered examples. Controlled ablations reveal an asymmetry between the two factors: moderate corruption of the note-event distribution does not impair transfer and can improve it, whereas broader renderer-side timbral support consistently improves out-of-domain generalization under a fixed note-event distribution. Finally, online-rendered examples complement real and existing synthetic data in a strong combined-data regime. These results suggest that synthetic AMT data should prioritize coverage of note-level attributes and their timbral realizations over realistic joint score structure.",
+      "published": "2026-10-08T04:02:16Z",
+      "pdf_url": "https://arxiv.org/pdf/2610.11197v1",
+      "authors": [
+        "Haiwen Xia",
+        "Chao Zhang",
+        "Qiuqiang Kong"
+      ]
+    }
+  ]
+}

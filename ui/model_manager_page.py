@@ -60,7 +60,7 @@ from ui.widgets import (
 )
 
 
-RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("adtof_drums", "game_small", "muscriptor_small", "beat_this")
+RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("dettato_drums", "game_small", "muscriptor_small", "beat_this")
 
 
 def _format_eta(seconds: Optional[float]) -> str:
@@ -762,7 +762,7 @@ class ModelManagerPage(QWidget):
             self.start_download_queue(missing_ids, unlock_mode_id=None)
 
     def download_recommended_midi_pack(self) -> None:
-        """下载推荐轻量转 MIDI 套装（ADTOF + GAME Small + MuScriptor Small + Beat This）。"""
+        """下载推荐轻量转 MIDI 套装（Dettato + GAME Small + MuScriptor Small + Beat This）。"""
         statuses = get_all_model_statuses(self.models_dir, include_midi=True)
         missing_ids = [mid for mid in RECOMMENDED_MIDI_PACK if not statuses[mid].is_ready]
         if missing_ids:

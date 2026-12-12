@@ -328,17 +328,40 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         usage_hint="专精钢琴（含复调和弦、动态力度与 CC64 延音踏板）；另有纯 ONNX 参考源 TuesdayCrowd/transkun-onnx (MIT)。",
         bundled_package_file=("transkun", "pretrained/2.0.pt"),
     ),
+    "dettato_drums": ModelSpec(
+        model_id="dettato_drums",
+        short_name="Dettato Drums",
+        display_name="打击乐增强 · Dettato Drums",
+        role_summary="自动区分鼓组和管弦打击乐，单独输出有音高的定音鼓。下载后优先使用，低采样率可另用 ADTOF。",
+        filename="dettato-drums.safetensors",
+        yaml_filename="",
+        registration_name="Dettato Drums",
+        size_bytes=20_195_244,
+        min_size_bytes=20_195_244,
+        metrics_badge="鼓组与管弦打击乐",
+        cn_urls=("https://hf-mirror.com/kobimusic/dettato-drums/resolve/main/model.safetensors",),
+        global_urls=("https://huggingface.co/kobimusic/dettato-drums/resolve/main/model.safetensors",),
+        upstream_repo="kobimusic/dettato-drums",
+        category=CATEGORY_MIDI,
+        model_format="safetensors",
+        relative_subdir="midi/dettato-drums",
+        license_id="Apache-2.0",
+        license_notice="Dettato Drums · Apache-2.0",
+        track_role="鼓组与管弦打击乐",
+        usage_hint="建议使用 44.1 kHz 及以上音源，低采样率缺失的高频无法恢复。",
+        companion_files=(("config.json", (), (), Path(__file__).with_name("dettato-drums.json").read_text(encoding="utf-8")),),
+    ),
     "adtof_drums": ModelSpec(
         model_id="adtof_drums",
         short_name="ADTOF ONNX",
         display_name="鼓组专精转 MIDI 模型 (ADTOF Frame_RNN ONNX)",
-        role_summary="鼓组轨唯一最佳 SOTA。基于 359 小时真实非合成音乐训练的鼓组瞬态识别，精确输出底鼓/军鼓/通鼓/踩镲/吊镲 5 类鼓谱。",
+        role_summary="五类鼓组识别。基于 359 小时真实非合成音乐训练的鼓组瞬态识别，精确输出底鼓/军鼓/通鼓/踩镲/吊镲 5 类鼓谱。",
         filename="adtof_frame_rnn.onnx",
         yaml_filename="",
         registration_name="ADTOF Frame_RNN ONNX",
         size_bytes=2_171_762,
         min_size_bytes=1_800_000,
-        metrics_badge="鼓组轨最佳 SOTA (2.1 MB)",
+        metrics_badge="轻量鼓组 (2.1 MB)",
         cn_urls=(
             "https://hf-mirror.com/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
         ),
@@ -353,7 +376,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="CC BY-NC-SA 4.0",
         is_non_commercial=True,
         license_notice="权重协议 CC BY-NC-SA 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
-        track_role="鼓组轨唯一最佳 SOTA",
+        track_role="五类鼓组识别",
         usage_hint="纯 ONNX 单文件极速推理（内置标准阈值 [0.22, 0.24, 0.32, 0.22, 0.30] 与峰值拾取），映射至 GM Channel 10。",
     ),
     "game_small": ModelSpec(
@@ -683,6 +706,7 @@ OTHER_REFINE_SUPPORTED_MODES: Tuple[str, ...] = ("six_stem_hybrid", "six_stem_di
 MIDI_MODEL_ORDER: Tuple[str, ...] = (
     "transkun_v2",
     "adtof_drums",
+    "dettato_drums",
     "game_small",
     "game_medium",
     "game_large",
@@ -747,6 +771,13 @@ MIDI_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
         category=CATEGORY_MIDI,
         variant_ids=("transkun_v2",),
         default_variant_id="transkun_v2",
+    ),
+    ModelCardGroup(
+        group_id="dettato_drums",
+        title="打击乐增强 · Dettato Drums",
+        category=CATEGORY_MIDI,
+        variant_ids=("dettato_drums",),
+        default_variant_id="dettato_drums",
     ),
     ModelCardGroup(
         group_id="adtof_drums",
@@ -871,8 +902,8 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         target_id="auto",
         title="整首歌曲自动扒谱",
         subtitle="自动先拆出人声、钢琴、鼓、吉他与贝斯，各自转成 MIDI 并合成多轨总谱",
-        engine_label="自动分轨 + 多专精引擎（Transkun / ADTOF / GAME / MuScriptor）",
-        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "game_medium", "muscriptor_medium"),
+        engine_label="自动分轨 + 多专精引擎（Transkun / Dettato / GAME / MuScriptor）",
+        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "dettato_drums", "game_medium", "muscriptor_medium"),
     ),
     "piano": MidiTargetSpec(
         target_id="piano",
@@ -885,8 +916,8 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         target_id="drums",
         title="鼓组单轨扒谱",
         subtitle="识别底鼓、军鼓、通鼓、踩镲与吊镲节奏并写入标准鼓组轨道",
-        engine_label="ADTOF ONNX（鼓组专精）",
-        recommended_models=("adtof_drums",),
+        engine_label="Dettato Drums（鼓组与定音鼓）",
+        recommended_models=("dettato_drums",),
     ),
     "vocals": MidiTargetSpec(
         target_id="vocals",
@@ -1284,10 +1315,10 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
             )
         valid, reason = validate_safetensors_file(ckpt_path, min_size_bytes=spec.min_size_bytes)
         cfg_ok = (target_dir / "config.json").is_file()
-        if valid and not cfg_ok and model_id in MUSCRIPTOR_CONFIG_JSONS:
+        if valid and not cfg_ok and spec.companion_files:
             try:
                 target_dir.mkdir(parents=True, exist_ok=True)
-                (target_dir / "config.json").write_text(MUSCRIPTOR_CONFIG_JSONS[model_id], encoding="utf-8")
+                (target_dir / "config.json").write_text(spec.companion_files[0][3], encoding="utf-8")
                 cfg_ok = True
             except OSError:
                 pass
@@ -1513,8 +1544,8 @@ def get_missing_models_for_midi_targets(
             if not get_model_status("transkun_v2", models_dir).is_ready:
                 _add("transkun_v2")
         elif t == "drums":
-            if not get_model_status("adtof_drums", models_dir).is_ready:
-                _add("adtof_drums")
+            if not get_model_status("dettato_drums", models_dir).is_ready:
+                _add("dettato_drums")
         elif t in ("vocals", "lead_vocals", "backing_vocals"):
             if get_best_available_game_model(models_dir) is None:
                 _add("game_medium")
@@ -1543,7 +1574,7 @@ def get_missing_models_for_direct_midi(
 ) -> List[ModelSpec]:
     """校验「一键转 MIDI」模式所需全套模型：
     - 全曲自动模式（默认 skip_separation=False）：需分轨(Leap Xe + SW-Fixed，开启细拆时加 Bowed Strings V2 + Wind Mega-53)
-      + 全部各轨最佳 SOTA(Transkun/ADTOF/GAME/MuScriptor)；
+      + 全部各轨最佳 SOTA(Transkun/Dettato/GAME/MuScriptor)；
     - 仅单模型兜底或单乐器单轨模式：仅检查目标对应的 SOTA 模型。
     """
     profile = (target_profile or "auto").lower()
@@ -1584,12 +1615,12 @@ def get_stem_sota_routing_table(
 ) -> List[Tuple[str, str, bool]]:
     """返回各音轨与唯一最佳 SOTA 模型的对应关系及当前本地就绪状态。"""
     transkun_ready = get_model_status("transkun_v2", models_dir).is_ready
-    adtof_ready = get_model_status("adtof_drums", models_dir).is_ready
+    enhanced = get_model_status("dettato_drums", models_dir).is_ready
     game_st = get_best_available_game_model(models_dir)
     mus_st = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant)
     return [
         ("钢琴轨", "Transkun V2", transkun_ready),
-        ("鼓组轨", "ADTOF ONNX", adtof_ready),
+        ("鼓组轨", "Dettato Drums", enhanced),
         ("人声轨", game_st.spec.short_name if game_st else "GAME v1.0.3 ONNX", game_st is not None),
         ("吉他/贝斯/其他", mus_st.spec.short_name if mus_st else "MuScriptor", mus_st is not None),
     ]

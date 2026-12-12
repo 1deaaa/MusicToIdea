@@ -34,3 +34,4 @@ ncls==0.0.68; sys_platform == "win32"
 ncls>=0.0.68; sys_platform != "win32"
 muscriptor==0.4.0
 transkun==2.0.1
+dettato==2.0.1

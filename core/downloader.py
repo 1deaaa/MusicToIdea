@@ -537,7 +537,7 @@ def match_model_id_for_file(file_path: str | Path, target_model_id: Optional[str
 
     # 若拖入文件名为 model.safetensors（各尺寸 MuScriptor 通用名），优先用目标或张量维度区分
     if lower_name == "model.safetensors":
-        if target_model_id and target_model_id.startswith("muscriptor_"):
+        if target_model_id in MODEL_SPECS and MODEL_SPECS[target_model_id].model_format == "safetensors":
             return target_model_id
         detected = inspect_muscriptor_safetensors_variant(src)
         if detected:

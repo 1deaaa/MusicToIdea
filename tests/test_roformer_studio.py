@@ -685,7 +685,7 @@ class PySide6UITests(unittest.TestCase):
                 self.assertTrue(wp.sep_modes_container.isHidden())
                 self.assertFalse(wp.chk_direct_keep_stems.isHidden())
                 self.assertIn("Transkun V2", wp.direct_sota_route_label.text())
-                self.assertIn("ADTOF", wp.direct_sota_route_label.text())
+                self.assertIn("Dettato", wp.direct_sota_route_label.text())
                 self.assertIn("GAME", wp.direct_sota_route_label.text())
                 self.assertIn("MuScriptor", wp.direct_sota_route_label.text())
                 self.assertIn("MIDI", wp.btn_start.text())
@@ -702,7 +702,7 @@ class PySide6UITests(unittest.TestCase):
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
-                self.assertEqual(len(mp._group_cards), 11)  # 分离 5 张 + 转 MIDI 5 张 + 专业音源 1 张
+                self.assertEqual(len(mp._group_cards), 12)  # 分离 5 张 + 转 MIDI 6 张 + 专业音源 1 张
                 mus_card = mp._group_cards["muscriptor_group"]
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
                 mus_card.select_variant("muscriptor_large")
@@ -774,11 +774,11 @@ class MidiAndHardwareTests(unittest.TestCase):
 
             # 4. 缺省目标与全曲一键 SOTA 依赖检查
             missing = get_missing_models_for_midi_targets(("piano", "drums"), mdir)
-            self.assertEqual([m.model_id for m in missing], ["adtof_drums"])
+            self.assertEqual([m.model_id for m in missing], ["dettato_drums"])
             missing_auto_sota = get_missing_models_for_direct_midi("auto", mdir, skip_separation=False)
             self.assertEqual(
                 {m.model_id for m in missing_auto_sota},
-                {"leap_xe", "sw_fixed", "adtof_drums", "game_medium", "muscriptor_medium"},
+                {"leap_xe", "sw_fixed", "dettato_drums", "game_medium", "muscriptor_medium"},
             )
             missing_auto_skip = get_missing_models_for_direct_midi("auto", mdir, skip_separation=True)
             self.assertEqual([m.model_id for m in missing_auto_skip], ["muscriptor_medium"])

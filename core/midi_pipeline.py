@@ -1705,6 +1705,27 @@ def transcribe_stem_to_midi(
         )
 
     if role == "drums":
+        enhanced = get_model_status("dettato_drums", models_dir)
+        if enhanced.is_ready:
+            from core.midi.percussion import detect_percussion
+
+            try:
+                rate = sf.info(str(audio_path)).samplerate
+            except sf.LibsndfileError:
+                rate = None  # 其余格式由现有 FFmpeg 解码器处理
+            narrow = rate is not None and rate < 40000
+            if narrow and log_cb:
+                log_cb("    [打击乐] 输入低于 40 kHz，高频鼓件的识别率可能下降。")
+            if not narrow or not get_model_status("adtof_drums", models_dir).is_ready:
+                wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
+                tracks = detect_percussion(wave, enhanced.ckpt_path, log_cb)
+                grid = tempo_grid
+                if grid is None and len(wave) >= 44100:
+                    grid = estimate_master_tempo(
+                        soxr.resample(wave, 44100, 16000), models_dir=models_dir,
+                        sr=16000, tempo_mode=tempo_mode, log_cb=log_cb,
+                    )
+                return export_canonical_tracks_to_midi(tracks, out_midi_path, tempo_grid=grid)
         return transcribe_drums_adtof(
             audio_path,
             out_midi_path,

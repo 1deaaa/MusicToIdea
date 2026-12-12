@@ -32,6 +32,7 @@ from core.model_catalog import (
     get_missing_models_for_direct_midi,
     get_missing_models_for_mode,
     get_required_model_ids,
+    get_model_status,
 )
 
 
@@ -2043,7 +2044,7 @@ class SeparationRunner:
     ) -> List[TrackResult]:
         """一键转 MIDI 引擎：
         - target_profile=='auto' 且未跳过分轨（默认推荐）：先用 Leap Xe + SW-Fixed 做高纯六轨分离，
-          再将各轨分别路由至对应领域唯一最佳 SOTA（人声→GAME、钢琴→Transkun V2、鼓组→ADTOF、吉他/贝斯/其他→MuScriptor），
+          再将各轨分别路由至对应领域唯一最佳 SOTA（人声→GAME、钢琴→Transkun V2、鼓组→Dettato、吉他/贝斯/其他→MuScriptor），
           最后合成多轨对齐总谱 Full_Score_SOTA.mid；
         - 单乐器模式或勾选跳过分轨：直接调用对应 SOTA / 兜底模型转写。
         """
@@ -2079,12 +2080,12 @@ class SeparationRunner:
             )
             if config.refine_other_stems:
                 log_cb(
-                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · "
+                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→Dettato / ADTOF · "
                     "吉他/贝斯/弓弦乐/管乐/合成器杂项→MuScriptor 分组锁白名单"
                 )
             else:
                 log_cb(
-                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→ADTOF ONNX · 吉他/贝斯/其他→MuScriptor"
+                    "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→Dettato / ADTOF · 吉他/贝斯/其他→MuScriptor"
                 )
         else:
             mode_note = "全曲跳过分轨·MuScriptor 兜底直出" if config.target_profile == "auto" else f"单轨专精直转({config.target_profile})"
@@ -2171,7 +2172,7 @@ class SeparationRunner:
                     stem_route_list: List[Tuple[str, Optional[Path], str]] = [
                         ("vocals", leap_out.get(f"{song_stem}_(Vocals)"), "Vocals_GAME"),
                         ("piano", sw_out.get(f"{song_stem}_(Piano)"), "Piano_Transkun"),
-                        ("drums", sw_out.get(f"{song_stem}_(Drums)"), "Drums_ADTOF"),
+                        ("drums", sw_out.get(f"{song_stem}_(Drums)"), "Drums_Dettato" if get_model_status("dettato_drums", self.models_dir).is_ready else "Drums_ADTOF"),
                         ("guitar", sw_out.get(f"{song_stem}_(Guitar)"), "Guitar_MuScriptor"),
                     ]
 

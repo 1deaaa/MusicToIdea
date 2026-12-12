@@ -1,3 +1,4 @@
+import { timeline } from "./meter.js";
 /**
  * Music2Idea · 120Hz/144Hz GPU 加速 Canvas 2D Urtext 钢琴卷帘与力度/CC64 泳道
  *
@@ -140,6 +141,12 @@ export class PianoRollRenderer {
 
   setCallbacks(cbs) {
     Object.assign(this.callbacks, cbs);
+  }
+
+  markAgent(notes) {
+    this.agentIds = new Set(notes.map(n => n.id));
+    this.agentSince = performance.now() - (window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1500 : 0);
+    this.requestRender();
   }
 
   requestRender() {
@@ -336,9 +343,9 @@ export class PianoRollRenderer {
   snapTime(sec) {
     if (!this.snapBeats || this.snapBeats <= 0) return Math.max(0, sec);
     const doc = this.callbacks.getDocument();
-    const bpm = Math.max(20, doc?.tempo_grid?.bpm || 120);
-    const gridSec = (60 / bpm) * this.snapBeats;
-    return Math.max(0, Math.round(sec / gridSec) * gridSec);
+    const map = timeline(doc?.tempo_grid);
+    const base = map.start(map.at(sec).bar);
+    return Math.max(0, map.time(base + Math.round((map.quarter(sec)-base)/this.snapBeats)*this.snapBeats));
   }
 
   getDefaultNoteDuration() {
@@ -998,6 +1005,7 @@ export class PianoRollRenderer {
           this.callbacks.onViewChange(this.getHorizontalViewMetrics());
         }
       }
+      if (this.agentIds?.size && performance.now()-this.agentSince < 1500) this.requestRender();
       this._rafId = requestAnimationFrame(tick);
     };
     this._rafId = requestAnimationFrame(tick);
@@ -1078,30 +1086,33 @@ export class PianoRollRenderer {
     const minSubPx = subDiv * secPerBeat * this.pxPerSec;
     const drawSub = minSubPx >= 10;
 
-    const firstBeatIdx = Math.max(0, Math.floor(minVisTime / secPerBeat));
-    const lastBeatIdx = Math.ceil(maxVisTime / secPerBeat);
+    const map = timeline(doc?.tempo_grid);
+    const firstBar = map.at(minVisTime).bar;
+    const lastBar = map.at(maxVisTime).bar;
+    for (let bar = firstBar; bar <= lastBar; bar++) {
+      const start = map.start(bar), end = map.start(bar+1);
+      const {unit} = map.at(map.time(start));
+      for (let q = start; q < end - 1e-7; q += unit) {
+        const bx = Math.round(this.timeToX(map.time(q))) + 0.5;
+        const isBar = q === start;
+        ctx.strokeStyle = isBar ? "rgba(107, 98, 82, 0.62)" : "rgba(181, 170, 148, 0.52)";
+        ctx.lineWidth = isBar ? 1.2 : 0.85;
+        ctx.beginPath();
+        ctx.moveTo(bx, RH);
+        ctx.lineTo(bx, H);
+        ctx.stroke();
 
-    for (let b = firstBeatIdx; b <= lastBeatIdx; b++) {
-      const bt = b * secPerBeat;
-      const bx = Math.round(this.timeToX(bt)) + 0.5;
-      const isBar = b % bpb === 0;
-      ctx.strokeStyle = isBar ? "rgba(107, 98, 82, 0.62)" : "rgba(181, 170, 148, 0.52)";
-      ctx.lineWidth = isBar ? 1.2 : 0.85;
-      ctx.beginPath();
-      ctx.moveTo(bx, RH);
-      ctx.lineTo(bx, H);
-      ctx.stroke();
-
-      if (drawSub && subDiv < 1) {
-        ctx.strokeStyle = "rgba(215, 205, 186, 0.36)";
-        ctx.lineWidth = 0.7;
-        for (let s = subDiv; s < 0.999; s += subDiv) {
-          const sx = Math.round(this.timeToX(bt + s * secPerBeat)) + 0.5;
-          if (sx > KW && sx < W) {
-            ctx.beginPath();
-            ctx.moveTo(sx, RH);
-            ctx.lineTo(sx, H);
-            ctx.stroke();
+        if (drawSub && subDiv < unit) {
+          ctx.strokeStyle = "rgba(215, 205, 186, 0.36)";
+          ctx.lineWidth = 0.7;
+          for (let s = subDiv; s < Math.min(unit, end-q) - 1e-7; s += subDiv) {
+            const sx = Math.round(this.timeToX(map.time(q+s))) + 0.5;
+            if (sx > KW && sx < W) {
+              ctx.beginPath();
+              ctx.moveTo(sx, RH);
+              ctx.lineTo(sx, H);
+              ctx.stroke();
+            }
           }
         }
       }
@@ -1166,6 +1177,16 @@ export class PianoRollRenderer {
         // 本轨保持 0.92~1.0 全饱和度，仅通过微幅明度/光泽体现力度，不再变灰变淡
         const baseAlpha = isTrackMuted ? 0.45 : 0.92 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.08;
         ctx.fillStyle = isSel ? "#F59E0B" : hexToRgba(pal.fill, baseAlpha);
+        if (this.agentIds?.has(n.id)) {
+          const phase = Math.min(1, (performance.now() - this.agentSince) / 1500);
+          const shift = (1-phase) * nw;
+          const color = ctx.createLinearGradient(nx-shift,ny,nx+nw+shift,ny+nh);
+          color.addColorStop(0, "#237775");
+          color.addColorStop(0.45, "#6057ae");
+          color.addColorStop(0.72, "#a44f7b");
+          color.addColorStop(1, "#ac7329");
+          ctx.fillStyle = color;
+        }
         ctx.fillRect(nx, ny, nw, nh);
 
         // 顶部柔和亮边 + 左侧 3.5px 鲜明起音标尺
@@ -1181,7 +1202,7 @@ export class PianoRollRenderer {
 
         // 宽度足够时绘制高对比音名/鼓件标注
         if (nw >= 26 && this.rowHeight >= 13) {
-          ctx.fillStyle = isSel ? "#171512" : pal.label;
+          ctx.fillStyle = this.agentIds?.has(n.id) ? "#fff" : isSel ? "#171512" : pal.label;
           ctx.save();
           ctx.beginPath();
           ctx.rect(nx + 5, ny, nw - 7, nh);
@@ -1249,11 +1270,9 @@ export class PianoRollRenderer {
     ctx.textBaseline = "middle";
     const barPx = bpb * secPerBeat * this.pxPerSec;
     const barStep = barPx < 36 ? 4 : barPx < 64 ? 2 : 1;
-    const firstBar = Math.max(0, Math.floor(firstBeatIdx / bpb));
-    const lastBar = Math.ceil(lastBeatIdx / bpb);
-
-    for (let bar = firstBar; bar <= lastBar; bar += barStep) {
-      const t = bar * bpb * secPerBeat;
+    for (let bar = firstBar; bar <= lastBar; bar++) {
+      if (bar % barStep) continue;
+      const t = map.time(map.start(bar));
       const bx = this.timeToX(t);
       if (bx < KW - 20 || bx > W) continue;
       ctx.strokeStyle = "#6B6252";

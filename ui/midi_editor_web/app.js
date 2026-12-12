@@ -1,3 +1,5 @@
+import { timeline } from "./meter.js";
+import { showPhrase } from "./phrase_preview.js";
 /**
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
@@ -211,7 +213,7 @@ class ScoreEditorApp {
       selectSnap: q("select-snap"),
       btnQuantize: q("btn-quantize"),
       btnDeleteSel: q("btn-delete-sel"),
-      btnCopyAiRef: q("btn-copy-ai-ref"),
+
       btnUndo: q("btn-undo"),
       btnRedo: q("btn-redo"),
       btnToggleGhost: q("btn-toggle-ghost"),
@@ -445,6 +447,7 @@ class ScoreEditorApp {
       },
     });
 
+    window.addEventListener("blur", () => this._scheduleUiContextSync(false, true));
     this.roll.setCallbacks({
       getDocument: () => this.doc,
       getActiveTrackIndex: () => this.activeTrackIndex,
@@ -641,12 +644,10 @@ class ScoreEditorApp {
     this.el.btnLoop.addEventListener("click", () => {
       if (!this.loopEnabled && this.loopEnd <= this.loopStart + 0.05) {
         // 尚未画定区间时，默认设置当前位置起 4 小节循环
-        const bpm = this.doc?.tempo_grid?.bpm || 120;
-        const bpb = this.doc?.tempo_grid?.beats_per_bar || 4;
-        const barSec = (60 / bpm) * bpb;
-        const cur = this.audioEngine.getPlayheadTime();
-        this.loopStart = Math.floor(cur / barSec) * barSec;
-        this.loopEnd = this.loopStart + barSec * 4;
+        const map = timeline(this.doc?.tempo_grid);
+        const {bar} = map.at(this.audioEngine.getPlayheadTime());
+        this.loopStart = map.time(map.start(bar));
+        this.loopEnd = map.time(map.start(bar+4));
       }
       this.loopEnabled = !this.loopEnabled;
       this.audioEngine.setLoop(this.loopEnabled, this.loopStart, this.loopEnd);
@@ -691,9 +692,6 @@ class ScoreEditorApp {
 
     this.el.btnQuantize.addEventListener("click", () => this.quantizeSelection());
     this.el.btnDeleteSel.addEventListener("click", () => this.deleteSelection());
-    if (this.el.btnCopyAiRef) {
-      this.el.btnCopyAiRef.addEventListener("click", () => this.copySelectionAnchorForAi());
-    }
     this.el.btnUndo.addEventListener("click", () => this.undo());
     this.el.btnRedo.addEventListener("click", () => this.redo());
 
@@ -838,11 +836,6 @@ class ScoreEditorApp {
         this.redo();
         return;
       }
-      if (ctrl && e.shiftKey && e.key.toLowerCase() === "c") {
-        e.preventDefault();
-        this.copySelectionAnchorForAi();
-        return;
-      }
       if (ctrl && e.key.toLowerCase() === "a") {
         e.preventDefault();
         const tr = this._activeTrack();
@@ -968,6 +961,8 @@ class ScoreEditorApp {
 
   async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
     this.stopPlayback();
+    this.closePhrase?.();
+    this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
     this.audioMeta = data.audio || null;
     this.audioBound = false;
@@ -1586,7 +1581,10 @@ class ScoreEditorApp {
       barStep *= 2;
     }
     ctx.fillStyle = "rgba(154, 138, 112, 0.22)";
-    for (let t = barSec * barStep; t < totalSec; t += barSec * barStep) {
+    const map = timeline(this.doc?.tempo_grid);
+    const lastBar = map.at(totalSec).bar;
+    for (let i = barStep; i <= lastBar; i += barStep) {
+      const t = map.time(map.start(i));
       const gx = Math.round(t * pxPerSecMini);
       ctx.fillRect(gx, 0, 1, cssH);
     }
@@ -1897,6 +1895,7 @@ class ScoreEditorApp {
     this.doc.tracks = prev.tracks;
     this.activeTrackIndex = Math.min(prev.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    this.roll.markAgent([]);
     this.roll.selectedIds.clear();
     this._markDirty(true);
     this._renderTrackList();
@@ -1914,6 +1913,7 @@ class ScoreEditorApp {
     this.doc.tracks = next.tracks;
     this.activeTrackIndex = Math.min(next.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    this.roll.markAgent([]);
     this.roll.selectedIds.clear();
     this._markDirty(true);
     this._renderTrackList();
@@ -1940,6 +1940,10 @@ class ScoreEditorApp {
   }
 
   _markDirty(dirty) {
+    if (dirty && this.doc) {
+      this.doc.edit_version = crypto.randomUUID();
+      this._scheduleUiContextSync(true);
+    }
     this.isDirty = Boolean(dirty);
     this._minimapVersion = (this._minimapVersion || 0) + 1;
     this.el.dirtyDot.classList.toggle("hidden", !this.isDirty);
@@ -2036,11 +2040,9 @@ class ScoreEditorApp {
 
   _updateClockUi() {
     const t = this.audioEngine.getPlayheadTime();
-    const bpm = this.doc?.tempo_grid?.bpm || 120;
-    const bpb = this.doc?.tempo_grid?.beats_per_bar || 4;
-    const totalBeats = t / (60 / bpm);
-    const bar = Math.floor(totalBeats / bpb) + 1;
-    const beat = Math.floor(totalBeats % bpb) + 1;
+    const pos = timeline(this.doc?.tempo_grid).at(t);
+    const bar = pos.bar + 1;
+    const beat = pos.beat;
     const mins = Math.floor(t / 60);
     const secs = (t % 60).toFixed(1).padStart(4, "0");
     this.el.clockBar.textContent = `${String(bar).padStart(3, "0")}.${beat}`;
@@ -2068,53 +2070,32 @@ class ScoreEditorApp {
     return payload;
   }
 
-  _scheduleUiContextSync(includeDocument = false) {
+  _scheduleUiContextSync(includeDocument = false, immediate = false) {
     if (!this.token) return;
     if (includeDocument) this._pendingSyncDoc = true;
     clearTimeout(this._uiSyncTimer);
-    this._uiSyncTimer = setTimeout(() => {
+    const flush = () => {
       const sendDoc = !!this._pendingSyncDoc;
       this._pendingSyncDoc = false;
-      fetch(`/api/ui-context?token=${encodeURIComponent(this.token)}`, {
+      const body = JSON.stringify(this._buildUiContextPayload(sendDoc));
+      this._syncQueue = (this._syncQueue || Promise.resolve()).then(() => fetch(`/api/ui-context?token=${encodeURIComponent(this.token)}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Editor-Token": this.token,
         },
-        body: JSON.stringify(this._buildUiContextPayload(sendDoc)),
-      }).catch(() => {});
-    }, 120);
-  }
-
-  async copySelectionAnchorForAi() {
-    if (!this.token) return;
-    try {
-      const resp = await fetch(`/api/ui-snapshot?token=${encodeURIComponent(this.token)}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Editor-Token": this.token,
-        },
-        body: JSON.stringify(this._buildUiContextPayload(true)),
-      });
-      const data = await resp.json();
-      if (!data.ok || !data.anchor) {
-        this.showToast("生成 AI 选区锚点失败");
-        return;
-      }
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(data.anchor);
-      }
-      this.setStatus(`已复制 AI 选区锚点：${data.anchor}`);
-      this.showToast(`已复制选区锚点 ${data.snapshot_id}，直接粘贴给 AI 即可`);
-    } catch (_err) {
-      this.showToast("复制选区锚点失败，请稍后重试");
-    }
+        body,
+      })).catch(() => { if (sendDoc) this._pendingSyncDoc = true; });
+    };
+    if (immediate) flush();
+    else this._uiSyncTimer = setTimeout(flush, 65);
   }
 
   _startUiEventPolling() {
     if (!this.token || this._uiPollTimer) return;
     this._uiPollTimer = setInterval(async () => {
+      if (this._uiPolling) return;
+      this._uiPolling = true;
       try {
         const resp = await fetch(
           `/api/ui-events?since=${this._uiEventSeq}&token=${encodeURIComponent(this.token)}`,
@@ -2132,12 +2113,20 @@ class ScoreEditorApp {
         }
       } catch (_err) {
         // 忽略偶发轮询抖动
+      } finally {
+        this._uiPolling = false;
       }
-    }, 700);
+    }, 250);
   }
 
   _handleRemoteUiCommand(action, params) {
     if (!this.doc || !Array.isArray(this.doc.tracks)) return;
+
+    const version = this.doc.edit_version || this.doc.file_path || this.doc.file_name || "";
+    if (params.document_version && params.document_version !== version) {
+      this.showToast("乐谱已变化，请让 AI 重新读取后再应用。");
+      return;
+    }
 
     if (action === "focus_range") {
       const tIdx = typeof params.track_index === "number" ? params.track_index : this.activeTrackIndex;
@@ -2166,12 +2155,13 @@ class ScoreEditorApp {
       return;
     }
 
+    if (action === "add_draft_track" && params.preview) return showPhrase(this, params);
     if (action === "add_draft_track") {
       const snap = this._captureSnapshot();
       const rawNotes = Array.isArray(params.notes) ? params.notes : [];
       const newNotes = rawNotes.map((rn) => ({
         id: ++this.nextNoteId,
-        pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch || 60)))),
+        pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch ?? 60)))),
         start: Math.max(0, Number(rn.start || 0)),
         end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
         velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 82)))),
@@ -2189,6 +2179,7 @@ class ScoreEditorApp {
         control_changes: [],
       };
       this.doc.tracks.push(newTrack);
+      this.roll.selectedIds.clear();
       this.activeTrackIndex = this.doc.tracks.length - 1;
       this._commitSnapshot(snap);
       this._recalcDuration();
@@ -2196,6 +2187,7 @@ class ScoreEditorApp {
       this._renderTrackList();
       this._updateCountsUi();
       this.roll.centerOnTrack(newTrack);
+      this.roll.markAgent(newNotes);
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast(`AI 灵感草稿轨「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
@@ -2210,7 +2202,10 @@ class ScoreEditorApp {
       }
       this._pushUndoSnapshot();
       this.doc.tracks = tracks;
-      this.roll.selectedIds.clear();
+      const keys = new Set(params.edits.map(e => String(e.id)));
+      this.roll.markAgent(tracks.flatMap(t => t.notes.filter(n => keys.has(String(n.id)))));
+      const remaining = new Set(this._activeTrack().notes.map(n => n.id));
+      for (const id of this.roll.selectedIds) if (!remaining.has(id)) this.roll.selectedIds.delete(id);
       this._recalcDuration();
       this._markDirty(true);
       this._renderTrackList();
@@ -2225,6 +2220,18 @@ class ScoreEditorApp {
       const rawTracks = Array.isArray(params.tracks) ? params.tracks : [];
       if (!rawTracks.length) return;
       const snap = this._captureSnapshot();
+      if (params.automation_only) {
+        this.doc.tracks.forEach((track, i) => {
+          const next = rawTracks[i];
+          track.control_changes = next.control_changes;
+          track.pitch_bends = next.pitch_bends;
+        });
+        this._commitSnapshot(snap);
+        this._markDirty(true);
+        this.roll.requestRender();
+        this.showToast("已写入演奏曲线，Ctrl+Z 可撤销。");
+        return;
+      }
       const rebuilt = rawTracks.map((rt, idx) => ({
         id: `track-${idx}-${Date.now()}`,
         name: String(rt.name || `Track ${idx + 1}`),
@@ -2237,13 +2244,20 @@ class ScoreEditorApp {
         role: String(rt.role || (rt.is_drum ? "drums" : "other")),
         notes: (Array.isArray(rt.notes) ? rt.notes : []).map((rn) => ({
           id: ++this.nextNoteId,
-          pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch || 60)))),
+          pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch ?? 60)))),
           start: Math.max(0, Number(rn.start || 0)),
           end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
           velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 80)))),
         })),
+        pitch_bends: rt.pitch_bends || [],
         control_changes: Array.isArray(rt.control_changes) ? rt.control_changes : [],
       }));
+      const old = this.doc.tracks;
+      this.roll.markAgent(rebuilt.flatMap((t,i) => t.notes.filter((n,j) => {
+        const prev = old[i]?.notes[j];
+        return !prev || ["pitch","start","end","velocity"].some(k => Math.abs(prev[k]-n[k]) > 0.0001);
+      })));
+      this.roll.selectedIds.clear();
       this.doc.tracks = rebuilt;
       this.activeTrackIndex = Math.max(0, Math.min(this.activeTrackIndex, rebuilt.length - 1));
       this._commitSnapshot(snap);

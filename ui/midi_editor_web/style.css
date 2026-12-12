@@ -1428,3 +1428,21 @@ html, body {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--barline-heavy);
 }
+
+.phrase-preview {
+  position:fixed; z-index:1000; width:min(338px,calc(100vw - 16px)); padding:14px;
+  background:var(--paper-folio); border:1px solid var(--barline); border-radius:10px;
+  box-shadow:0 10px 32px #31241433; color:var(--ink-body); box-sizing:border-box;
+  animation:phrase-open .2s ease-out;
+}
+@keyframes phrase-open { from { opacity:0; transform:translateY(5px) } }
+.phrase-preview header,.phrase-preview footer { display:flex; align-items:center; gap:8px }
+.phrase-preview header b { color:#66558a; white-space:nowrap }
+.phrase-preview header span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.phrase-preview canvas { width:100%; display:block; margin:12px 0; background:repeating-linear-gradient(0deg,#f6f1e5 0 14px,#dfd6c3 14px 15px) }
+.phrase-preview button { cursor:pointer; background:transparent; border:1px solid var(--stave-line); border-radius:5px; color:inherit; padding:6px 9px; font:inherit }
+.phrase-preview footer button:first-child { background:#3d364b; color:white; margin-right:auto }
+.phrase-preview button:hover { border-color:var(--brass-note) }
+.phrase-preview button:disabled { opacity:.4; cursor:default }
+.phrase-preview footer { flex-wrap:wrap }
+@media (prefers-reduced-motion: reduce) { .phrase-preview { animation:none } }

@@ -1,3 +1,4 @@
+import { timeline } from "./meter.js";
 /**
  * Music2Idea · 跨平台双时钟 MIDI 与原声对照音频引擎
  *
@@ -483,6 +484,10 @@ export class MidiAudioEngine {
   }
 
   /** 点击琴键、选音符或拖拽移调时的即时短促试听 */
+  stopAudition() {
+    if (!this.isPlaying) this._silenceAll();
+  }
+
   async auditionNote(pitch, velocity = 96, program = 0, isDrum = false, durationSec = 0.34) {
     const ctx = await this.ensureContext();
     const p = Math.max(0, Math.min(127, Math.round(pitch)));
@@ -557,6 +562,14 @@ export class MidiAudioEngine {
         this._syncChannelVolume(ch, this._getTrackVolumePct(tr), { force: true });
         if (this.sfLoaded && this.synth) {
           // 复位延音踏板并回放 seek 点之前最新一条 CC64 状态
+          let bend = 0;
+          for (const [t, v] of tr.pitch_bends || []) if (t <= songTime) bend = v;
+          this.synth.pitchWheel(ch, 8192 + bend, { time: this._anchorCtxTime });
+          const state = new Map([[1,0],[11,127]]);
+          for (const cc of tr.control_changes || []) {
+            if ([1,7,11].includes(cc.number) && cc.time <= songTime) state.set(cc.number, cc.value);
+          }
+          for (const [num, val] of state) this.synth.controllerChange(ch, num, val, { time: this._anchorCtxTime });
           let lastCc64 = 0;
           if (!effectiveMuted && Array.isArray(tr.control_changes)) {
             for (const cc of tr.control_changes) {
@@ -736,6 +749,11 @@ export class MidiAudioEngine {
       this._syncChannelVolume(ch, volPct);
       if (volPct <= 0) continue;
 
+      if (this.sfLoaded && this.synth) {
+        for (const [t, v] of tr.pitch_bends || []) {
+          if (t > winStart && t <= winEnd) this.synth.pitchWheel(ch, 8192 + v, { time: this._songToCtxTime(t) });
+        }
+      }
       // 调度 CC（如 CC64 延音踏板）
       if (this.sfLoaded && this.synth && Array.isArray(tr.control_changes)) {
         for (const cc of tr.control_changes) {
@@ -770,18 +788,15 @@ export class MidiAudioEngine {
 
     // 淡雅古典木鱼节拍器
     if (this.metronomeEnabled && doc.tempo_grid) {
-      const bpm = Math.max(20, Math.min(300, doc.tempo_grid.bpm || 120));
-      const bpb = Math.max(1, doc.tempo_grid.beats_per_bar || 4);
-      const secPerBeat = 60 / bpm;
-      const firstBeat = Math.max(0, Math.ceil(winStart / secPerBeat));
-      const lastBeat = Math.floor(winEnd / secPerBeat);
-      for (let b = firstBeat; b <= lastBeat; b++) {
-        if (b <= this._nextMetroBeatIdx) continue;
-        const beatTime = b * secPerBeat;
-        if (beatTime > winStart && beatTime <= winEnd) {
-          const tCtx = Math.max(this.ctx.currentTime + 0.002, this._songToCtxTime(beatTime));
-          this._triggerMetronomeClick(tCtx, b % bpb === 0);
-          this._nextMetroBeatIdx = b;
+      const map = timeline(doc.tempo_grid);
+      for (let bar = map.at(winStart).bar; bar <= map.at(winEnd).bar; bar++) {
+        const start = map.start(bar), end = map.start(bar+1);
+        const {unit} = map.at(map.time(start));
+        for (let q = start; q < end - 1e-7; q += unit) {
+          const t = map.time(q);
+          if (t <= winStart || t > winEnd || q <= this._nextMetroBeatIdx) continue;
+          this._triggerMetronomeClick(Math.max(this.ctx.currentTime + 0.002, this._songToCtxTime(t)), q === start);
+          this._nextMetroBeatIdx = q;
         }
       }
     }

@@ -78,6 +78,32 @@ class EnsembleReview(unittest.TestCase):
             self.wind.pitch_bends,
         )
 
+    def test_retrigger_preserves_tail_and_avoids_unison(self):
+        sustained = replace(self.strings, notes=[CanonicalNote(67, 0, 1, 88)])
+        original = Candidate(67, 0, 0.39, 0.82)
+        mix = [original, self.note, self.note]
+        stems = dict(self.stems, strings=mix)
+        revised = review_ensemble([sustained], mix, stems)
+        self.assertEqual(
+            [(n.start, n.end, n.velocity) for n in revised[0].notes],
+            [(0, 0.395, 88), (0.4, 1, 88)],
+        )
+        self.assertEqual(sustained.notes[0].end, 1)
+        for other in [
+            phrase("wind", 73, 67),
+            replace(sustained, role="wind", program=73),
+        ]:
+            other.notes = [CanonicalNote(67, 0.2, 0.85)]
+            tracks = [sustained, other]
+            self.assertEqual(review_ensemble(tracks, mix, stems), tracks)
+        for conflicting in [[original._replace(end=0.8), self.note], [self.note]]:
+            self.assertEqual(
+                review_ensemble([sustained], conflicting, stems), [sustained]
+            )
+        self.assertEqual(
+            review_ensemble([sustained], mix, dict(stems, wind=mix)), [sustained]
+        )
+
     def test_pure_tone_wont_seed_wind(self):
         t = np.arange(32000) / 16000
         sustained = np.sin(2 * np.pi * 440 * t)

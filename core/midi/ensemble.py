@@ -40,10 +40,26 @@ class _Timeline:
     def __init__(self, notes):
         self.starts = defaultdict(list)
         self.ends = defaultdict(list)
+        self.releases = defaultdict(list)
         for n in sorted(notes, key=lambda n: n.start):
             self.starts[n.pitch].append(n.start)
+            self.releases[n.pitch].append(n.end)
             ends = self.ends[n.pitch]
             ends.append(max(n.end, ends[-1] if ends else 0))
+
+        for releases in self.releases.values():
+            releases.sort()
+
+    def single_voice(self, pitch, time):
+        """同一音高在切分点前后只能有一条持续声部，防止重复分割齐奏。"""
+        starts = bisect_right(self.starts[pitch], time + 0.08)
+        releases = bisect_right(self.releases[pitch], time - 0.08)
+        return starts - releases == 1
+
+    def crosses(self, pitch, time):
+        """检查较早开始的同音声部是否明显越过新起点。"""
+        k = bisect_left(self.starts[pitch], time - 0.08)
+        return k > 0 and self.ends[pitch][k - 1] > time + 0.06
 
     def gap_end(self, n):
         starts = self.starts[n.pitch]
@@ -117,6 +133,53 @@ def _wind_anchors(wave, notes):
     ]
 
 
+def _restrike(track, role, mix_index, support, anchors, occupied, lanes):
+    """按独立检测到的同键连击拆分长音。首音、音尾、力度和原有齐奏保持不变。"""
+    other = support["strings" if role == "wind" else "wind"]
+    result = []
+    for note in track.notes:
+        primary = mix_index.get(note.pitch, ())
+        if (
+            note.end - note.start < 0.2
+            or not _match(mix_index, note)
+            or not _match(support[role], note)
+        ):
+            result.append(note)
+            continue
+        first = bisect_left(primary, note.start + 0.1, key=lambda n: n.start)
+        start = note.start
+        for j in range(first, len(primary)):
+            hit = primary[j]
+            if hit.start > note.end - 0.09:
+                break
+            if (
+                hit.start - start < 0.1
+                or hit.confidence < 0.45
+                or hit.end - hit.start < 0.07
+            ):
+                continue
+            if not occupied.single_voice(hit.pitch, hit.start) or _match(other, hit):
+                continue
+            # 任一检测通道另有延续声部时，两种解释都成立，避免把长音剪断。
+            if any(lane.crosses(hit.pitch, hit.start) for lane in lanes):
+                continue
+            peer = _match(support[role], hit)
+            if (
+                peer is None
+                or abs(peer.start - hit.start) > 0.05
+                or peer.end - peer.start < 0.07
+            ):
+                continue
+            if role == "wind" and peer not in anchors:
+                continue
+            result.append(replace(note, start=start, end=hit.start - 0.005))
+            start = hit.start
+        result.append(replace(note, start=start) if start != note.start else note)
+    if len(result) == len(track.notes):
+        return track
+    return replace(track, notes=sorted(result, key=lambda n: (n.start, n.pitch)))
+
+
 def review_ensemble(
     tracks: list[CanonicalTrack],
     mix: list[Candidate],
@@ -138,6 +201,9 @@ def review_ensemble(
         for tr in tracks
     ]
     # 邻近声部同时提供音色和力度参考。保留原声部，不增加额外 MIDI 通道。
+    mix_support = _support(mix)
+    mix_timeline = _Timeline(mix)
+    stem_timelines = {role: _Timeline(notes) for role, notes in stems.items()}
     instruments = defaultdict(list)
     for i, tr in enumerate(result):
         role = section(tr)
@@ -148,6 +214,15 @@ def review_ensemble(
         ):
             anchors = _wind_anchors(wind_wave, tr.notes) if role == "wind" else tr.notes
             instruments[role].extend((n.start, n.pitch, i, n.velocity) for n in anchors)
+            result[i] = _restrike(
+                tr,
+                role,
+                mix_support,
+                support,
+                wind_anchors,
+                timeline,
+                (mix_timeline, stem_timelines[role]),
+            )
     for seq in instruments.values():
         seq.sort()
     additions = defaultdict(list)

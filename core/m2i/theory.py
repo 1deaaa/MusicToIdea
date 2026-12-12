@@ -153,6 +153,20 @@ class ChordEvent:
     active_note_count: int = 0
 
 
+def chord_tone_roles(root_pc: int, quality: str, *, prefer_flats: bool = False) -> Dict[str, str]:
+    """返回和弦模板内的音名及功能，独立于转位低音和实际省略的音。"""
+    if root_pc < 0:
+        return {}
+    intervals = next((ivs for name, ivs, _, _ in _CHORD_TEMPLATES if name == quality), ())
+    labels = {
+        0: "根音", 2: "挂二音" if quality == "sus2" else "九音",
+        3: "小三音", 4: "大三音", 5: "挂四音", 6: "减五音", 7: "五音",
+        8: "增五音", 9: "减七音" if quality == "dim7" else "六音",
+        10: "小七音", 11: "大七音",
+    }
+    return {pc_to_name(root_pc + iv, prefer_flats=prefer_flats): labels[iv] for iv in intervals}
+
+
 def pc_to_name(pc: int, *, prefer_flats: bool = False) -> str:
     """将音级 0..11 转为规范音名。"""
     table = FLAT_NAMES if prefer_flats else SHARP_NAMES

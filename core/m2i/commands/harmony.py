@@ -7,7 +7,7 @@ from typing import List
 
 from core.m2i.document import load_score, parse_bar_range
 from core.m2i.registry import CommandContext, CommandResult, register_command
-from core.m2i.theory import analyze_harmony, compile_semantic_notes, estimate_key, format_bar_beat
+from core.m2i.theory import analyze_harmony, chord_tone_roles, compile_semantic_notes, estimate_key, format_bar_beat
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
@@ -71,6 +71,7 @@ def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
                 "confidence": c.confidence,
                 "runner_up": c.runner_up,
                 "chord_tones": list(c.chord_tones),
+                "template_roles": chord_tone_roles(c.root_pc, c.quality, prefer_flats=resolved_key.prefer_flats),
                 "non_chord_tones": list(c.non_chord_tones),
             }
             for c in chords
@@ -82,14 +83,15 @@ def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         f"- **估算调性**：{resolved_key.name}（置信度 {resolved_key.confidence:.2f}；候选：{', '.join(f'{k}({r})' for k, r in resolved_key.top_candidates)}）",
         f"- **切片精度**：每 {args.step:g} 拍（已合并 CC64 延音踏板并过滤极短扒谱杂音）",
         "",
-        "| 小节区间 | 和弦符号 | 调内级数 | 低音 | 置信度 | 备选二义 | 外音/延伸 |",
-        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+        "| 小节区间 | 和弦符号 | 调内级数 | 低音 | 置信度 | 备选二义 | 外音/延伸 | 模板音及功能 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
     ]
-    for c in chords:
+    for c, row in zip(chords, data["chords"]):
         span = f"{format_bar_beat(c.start_bar, c.start_beat)}–{format_bar_beat(c.end_bar, c.end_beat)}"
         alt = c.runner_up or "-"
         nct = ",".join(c.non_chord_tones) if c.non_chord_tones else "-"
-        lines.append(f"| {span} | **{c.symbol}** | `{c.roman}` | {c.bass_name} | {c.confidence:.2f} | {alt} | {nct} |")
+        roles = "、".join(f"{name} {label}" for name, label in row["template_roles"].items()) or "-"
+        lines.append(f"| {span} | **{c.symbol}** | `{c.roman}` | {c.bass_name} | {c.confidence:.2f} | {alt} | {nct} | {roles} |")
 
     if not chords:
         lines.append("> 所选区间内未检测到有效和声音符。")

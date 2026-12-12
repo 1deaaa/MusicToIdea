@@ -345,8 +345,13 @@ def merge_midi_files(
     mix_audio_path: Optional[Path] = None,
     smart_mix: bool = True,
     onset_provider: Optional[Callable[[], Onsets]] = None,
+    score_reviewer: Optional[
+        Callable[[Sequence[CanonicalTrack], Sequence[CanonicalTrack], Mapping[str, Path]], List[CanonicalTrack]]
+    ] = None,
 ) -> Optional[Path]:
     """将多条单轨 .mid 合并为带统一主拍速、零 bar_offset 漂移、物理响度平衡与方案 A 智能轨管的标准 SMF Type-1 总谱。"""
+    if score_reviewer is not None and onset_provider is not None:
+        raise ValueError("请只指定一种合谱复核方式")
     valid_pairs = [(label, Path(p)) for label, p in stem_midis if Path(p).is_file()]
     if not valid_pairs:
         return None
@@ -371,7 +376,9 @@ def merge_midi_files(
             stem_audio_paths=stem_audio_paths,
             mix_audio_path=mix_audio_path,
         )
-        if onset_provider is not None:
+        if score_reviewer is not None:
+            merged_tracks = score_reviewer(original, merged_tracks, stem_audio_paths or {})
+        elif onset_provider is not None:
             merged_tracks = recover_missing(original, merged_tracks, onset_provider)
 
     if chosen_grid is None:

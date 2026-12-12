@@ -1145,6 +1145,12 @@ _SUBFAMILY_OF: Dict[int, str] = {
 }
 
 
+def in_instrument_range(program: int, pitch: int) -> bool:
+    """按与声部归并一致的音域判断能否加入新音。"""
+    lo, hi = _HARD_PHYSICAL_RANGE.get(program, (21, 108))
+    return lo <= pitch <= hi
+
+
 def enforce_instrument_physical_ranges(
     tracks: Sequence[CanonicalTrack],
     *,
@@ -1787,8 +1793,8 @@ _RESIDUAL_SYNTH_AUX_PROGRAMS = frozenset(
 
 # 纯交响编制下常作为铜/木管泛音误拆的萨克斯 GM 家族
 _SAX_PROGRAMS = frozenset({64, 65, 66, 67})
-_ORCHESTRAL_WIND_PROGRAMS = frozenset({56, 57, 58, 60, 61, 68, 69, 70, 71, 72, 73})
-_ORCHESTRAL_STRING_PROGRAMS = frozenset({40, 41, 42, 43, 45, 48, 49})
+ORCHESTRAL_WIND_PROGRAMS = frozenset({56, 57, 58, 60, 61, 68, 69, 70, 71, 72, 73})
+ORCHESTRAL_STRING_PROGRAMS = frozenset({40, 41, 42, 43, 45, 48, 49})
 
 # 跨主流 GM SoundFont (MuseScore General SF3 & GeneralUser GS SF2) 实测标定的温和固有响度补偿系数：
 # 用于弥合不同 GM 采样间天然存在的 6~13 dB 响度鸿沟（如长号/大号/双簧管/独奏大提琴远响于弦乐合奏/钢琴/合唱），
@@ -2056,6 +2062,7 @@ def apply_multistem_mix_intelligence(
             has_native_velocity=tr.has_native_velocity,
             source_engine=tr.source_engine,
             role=(tr.role or "other").lower(),
+            pitch_bends=list(tr.pitch_bends),
             default_muted=bool(tr.default_muted),
             aux_reason=str(tr.aux_reason or ""),
         )
@@ -2078,7 +2085,7 @@ def apply_multistem_mix_intelligence(
         consolidated_all: List[CanonicalTrack] = []
         for rk in role_order:
             bucket = role_buckets[rk]
-            if rk in ("strings", "wind", "bass", "synth_misc"):
+            if rk in ("strings", "wind", "bass", "synth_misc") and not any(t.pitch_bends for t in bucket):
                 bucket = consolidate_voice_leading_hops(bucket, stem_role=rk)
             consolidated_all.extend(bucket)
         if consolidated_all:
@@ -2191,11 +2198,11 @@ def apply_multistem_mix_intelligence(
     # 4. 方案 A：残余辅助轨智能默认静音（保留全部音符，零信息损失；3轨及以上合奏启用，独奏/二重奏绝不干预）
     if auto_mute_aux and len(working) >= 3:
         has_strings_section = any(
-            (tr.role == "strings" or tr.program in _ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 60
+            (tr.role == "strings" or tr.program in ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 60
             for tr in working
         )
         wind_tracks = [tr for tr in working if tr.role == "wind" and not tr.is_drum]
-        wind_orch_notes = sum(len(tr.notes) for tr in wind_tracks if tr.program in _ORCHESTRAL_WIND_PROGRAMS)
+        wind_orch_notes = sum(len(tr.notes) for tr in wind_tracks if tr.program in ORCHESTRAL_WIND_PROGRAMS)
         wind_total_notes = sum(len(tr.notes) for tr in wind_tracks)
 
         synth_share = role_energy_share.get("synth_misc", role_energy_share.get("other", None))

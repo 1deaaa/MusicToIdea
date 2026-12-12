@@ -1661,9 +1661,11 @@ def transcribe_muscriptor(
 # ==================== 5. 统一路由与多轨总谱合并 ====================
 
 
-def mix_onset_provider(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
-    """只有出现合并缺口才载入独立检测器，推理不访问模型仓库。"""
-    from core.midi.mix_evidence import detect_notes
+def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
+    """同一次合谱中只解码一次混音。非管弦编制保持按需复核。"""
+    from core.midi.ensemble import has_ensemble, review_ensemble
+    from core.midi.mix_evidence import detect_candidates
+    from core.midi.recovery import recover_missing
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1671,13 +1673,43 @@ def mix_onset_provider(audio_path, models_dir, base_dir=None, log_cb=None, check
     if not status.is_ready:
         return None
 
-    def collect():
+    def detect(path):
+        if check_cancelled:
+            check_cancelled()
         if log_cb:
-            log_cb("    [Dettato] 正在复核合谱缺失的音符…")
-        wave = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
-        return ((n.pitch, n.start) for n in detect_notes(wave, status.ckpt_path, check_cancelled))
+            log_cb(f"    [Dettato] 复核起音与音尾：{Path(path).name}")
+        wave = load_audio_resampled(path, target_sr=16000, mono=True, base_dir=base_dir)
+        return wave, list(detect_candidates(wave, status.ckpt_path, check_cancelled))
 
-    return collect
+    def review(original, merged, paths):
+        mix = None
+
+        def events():
+            nonlocal mix
+            if mix is None:
+                mix = detect(audio_path)[1]
+            return ((n.pitch, n.start) for n in mix)
+
+        restored = recover_missing(original, merged, events)
+        if not has_ensemble(merged) or not all(
+            paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
+        ):
+            return restored
+        if mix is None:
+            mix = detect(audio_path)[1]
+        if not mix:
+            return restored
+        wind_wave, wind = detect(paths["wind"])
+        if not wind:
+            return restored
+        strings = detect(paths["strings"])[1]
+        result = review_ensemble(restored, mix, {"wind": wind, "strings": strings}, wind_wave)
+        if log_cb:
+            count = sum(len(t.notes) for t in result) - sum(len(t.notes) for t in restored)
+            log_cb(f"    [MIDI] 混音与管弦分轨共同确认，补入 {count} 个音符")
+        return result
+
+    return review
 
 
 def classify_stem_role(stem_filename: str) -> str:

@@ -204,6 +204,15 @@ class AgentTools(unittest.TestCase):
                     [dict(op="glide", track=i, start=0, end=0.2, semitones=1)],
                 )
 
+    def test_chord_roles(self):
+        from core.m2i.theory import chord_tone_roles
+        self.assertEqual(chord_tone_roles(4, "m9"), {
+            "E":"根音","F#":"九音","G":"小三音","B":"五音","D":"小七音"})
+        self.assertEqual(chord_tone_roles(-1, ""), {})
+        self.assertEqual(chord_tone_roles(0, "sus2")["D"], "挂二音")
+        self.assertEqual(chord_tone_roles(0, "dim7")["A"], "减七音")
+        self.assertIn("template_roles",self.cli("harmony","--bars","1")["chords"][0])
+
     def test_evidence(self):
         wav = self.path.with_suffix(".wav")
         sf.write(

@@ -88,10 +88,13 @@ def recover_missing(
             confirmed[i, n.pitch].append(n.start)
     for times in confirmed.values():
         times.sort()
-    recovered = CanonicalTrack("Recovered notes", program=0, role="recovered", source_engine="consensus")
+    # 补音保留来源音色，独立于原轨的静音状态及演奏曲线。弦乐/管乐复核只使用原始声部。
+    recovered: dict[int, CanonicalTrack] = {}
+    sounding = PitchTimeline(n for tr in merged if not tr.is_drum and not tr.default_muted for n in tr.notes)
     previous = {}
     for i, n in sorted(missing, key=lambda pair: (pair[1].start, pair[1].pitch, -pair[1].velocity)):
-        if not has_onset(mix, n, 0.08):
+        direct = has_onset(mix, n, 0.08)
+        if not direct:
             times = confirmed[i, n.pitch]
             count = bisect_right(times, n.start + 2) - bisect_left(times, n.start - 2)
             if count < 2 or not has_onset(mix, replace(n, pitch=n.pitch + 12), 0.08):
@@ -101,9 +104,18 @@ def recover_missing(
             if n.start - prev.start < 0.035:
                 continue
             prev.end = min(prev.end, n.start)
-        note = replace(n, velocity=max(1, min(85, round(n.velocity * 0.75))))
-        recovered.notes.append(note)
+        source = stems[i]
+        if i not in recovered:
+            recovered[i] = CanonicalTrack(f"补音 · {source.name}", program=source.program,
+                                          role="recovered", source_engine="consensus")
+        # 同度持续音上的新攻击与仅有八度支持的音容易过亮，保留音型并退到背景。
+        gain = 0.75 if direct else 0.53
+        if sounding.crosses(n.pitch, n.start):
+            gain *= 0.76
+        if source.program in (26, 80, 81):
+            gain *= 0.8
+        note = replace(n, velocity=max(1, min(85, round(n.velocity * gain))))
+        recovered[i].notes.append(note)
         previous[n.pitch] = note
-    if recovered.notes:
-        result.append(recovered)
+    result.extend(recovered.values())
     return result

@@ -26,6 +26,19 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(stems[0].notes[1].end, 0.7)
         self.assertEqual(len(active), 1)
 
+    def test_recovered_voices_preserve_source_instruments_and_repeated_picking(self):
+        stems = [
+            track(0, 0.07, 0.14, program=24, role="guitar"),
+            track(0.4, pitch=67, program=16, role="synth_misc"),
+            track(0.6, pitch=69, program=33, role="bass"),
+        ]
+        hits = [(n.pitch, n.start) for t in stems for n in t.notes]
+        out = recover_missing(stems, [], lambda: hits)
+        self.assertEqual([t.program for t in out], [24, 16, 33])
+        self.assertEqual([n.start for n in out[0].notes], [0, 0.07, 0.14])
+        self.assertTrue(all(t.role == "recovered" for t in out))
+        self.assertEqual(stems[0].notes[0].end, 0.5)
+
     def test_octave_requires_local_repetition(self):
         result = recover_missing([track(1, 2, 3, 9)], [], lambda: [(60, 1), (72, 2), (60, 3), (72, 9)])
         self.assertEqual([n.start for n in result[0].notes], [1, 2, 3])

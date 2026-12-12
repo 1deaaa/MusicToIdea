@@ -5,6 +5,8 @@ description: 跨轨声部连接。适用于管乐换轨、忽高忽低、齐奏�
 
 # 跨轨声部连接
 
+Windows PowerShell 预演时，将补丁数组放在单引号里，通过管道传给 `.\m2i.bat patch --patch - --dry-run --json`。直接把内联 JSON 作为批处理参数可能丢失双引号。
+
 先用 `review --kind changes --selection --json` 查询选区，离线换成 `--file 原谱.mid --bars 1-8`。这是转谱时的处理记录。正的 strings_db 表示该音谐波在弦乐分轨较强，level_db 是局部整体能量差，margin 为曲内判别值。三者都不能单独判定错轨。target 为空表示仅调整力度。current 缺失时用 inspect 重新定位，已有记录也要检查是否还需要柔化，避免叠加衰减。
 
 1. `inspect --view vertical --include-artifacts` 看目标前后一小节，分别用 `--track` 和 `--view melody` 查音域、呼吸位置、衔接与平行运动。

@@ -38,7 +38,7 @@ def handle(ctx, args):
         operations={k: v.split() for k, v in FIELDS.items()},
         drums=DRUMS,
         examples=EXAMPLES,
-        usage="示例分别使用，轨道从 0 开始，起止用秒。先 patch --dry-run --json。",
+        usage="示例分别使用，轨道从 0 开始，起止用秒。先 patch --dry-run --json。PowerShell 中优先使用管道传递 JSON 数组，如 '[...]' | .\\m2i.bat patch --patch - --dry-run --json。",
     )
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}

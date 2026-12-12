@@ -103,3 +103,15 @@ class ReviewCommand(unittest.TestCase):
         self.score.tracks[1].notes.append(CanonicalNote(60, 0.7, 1.0, 44))
         with self.assertRaisesRegex(ValueError, "同音重叠"):
             run(dict(op, view=note_index(self.score)[0]))
+
+    def test_json_pipe(self):
+        from io import StringIO
+        from core.m2i.commands.patch import _load_patch_spec
+        from core.m2i.commands.ui_cmd import _parse_notes_input
+
+        with patch("sys.stdin", StringIO('[{"op":"move_notes","keys":["n4"]}]')):
+            self.assertEqual(_load_patch_spec("-")[0]["keys"], ["n4"])
+        with patch("sys.stdin", StringIO('[{"pitch":"E4"}]')):
+            self.assertEqual(_parse_notes_input("-")[0]["pitch"], "E4")
+        with self.assertRaisesRegex(ValueError, "PowerShell"):
+            _load_patch_spec("[{op:move_notes}]")

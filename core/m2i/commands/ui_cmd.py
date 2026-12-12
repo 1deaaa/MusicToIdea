@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+from core.m2i.json_input import read_json_input
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.metrics import lint_midi_project
 from core.m2i.registry import CommandContext, CommandResult, register_command
@@ -65,7 +65,7 @@ def handle_focus(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
 
 def _configure_propose(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--name", required=True, help="新增草稿轨名称，例如 `AI变奏-钢琴CityPop`")
-    parser.add_argument("--notes-json", required=True, help="音符 JSON 文件路径或内联 JSON 数组（每项支持 pitch, bar, beat, duration_beats, velocity）")
+    parser.add_argument("--notes-json", required=True, help="音符 JSON 文件、数组或标准输入 -（每项支持 pitch, bar, beat, duration_beats, velocity）")
     parser.add_argument("--program", type=int, default=0, help="GM 乐器号（0=钢琴, 4=电钢, 24=吉他, 33=贝斯, 48=弦乐）")
     parser.add_argument("--preview", action="store_true", help="在选区旁预览，用户可采纳、替换或放弃")
     parser.add_argument("--drum", action="store_true", help="标记为鼓组通道（GM Channel 10）")
@@ -73,11 +73,7 @@ def _configure_propose(parser: argparse.ArgumentParser) -> None:
 
 
 def _parse_notes_input(raw_spec: str) -> List[Dict[str, Any]]:
-    cand = Path(raw_spec)
-    if not raw_spec.lstrip().startswith(("[", "{")) and cand.is_file():
-        data = json.loads(cand.read_text(encoding="utf-8"))
-    else:
-        data = json.loads(raw_spec)
+    data = read_json_input(raw_spec, "--notes-json")
     if isinstance(data, dict) and "notes" in data:
         data = data["notes"]
     if not isinstance(data, list) or not data:

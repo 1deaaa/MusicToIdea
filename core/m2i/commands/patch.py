@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.m2i.acoustic_audit import audit_midi_against_audio
+from core.m2i.json_input import read_json_input
 from core.m2i.document import load_score, parse_bar_range
 from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import DELTA_OPS, apply_score_patch
@@ -21,7 +21,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--patch",
         required=True,
-        help="修谱补丁 JSON 文件或数组，完整操作与示例见 m2i schema",
+        help="修谱补丁 JSON 文件、数组或标准输入 -，完整操作与示例见 m2i schema",
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
@@ -32,11 +32,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 
 
 def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
-    cand = Path(raw)
-    if not raw.lstrip().startswith(("[", "{")) and cand.is_file():
-        data = json.loads(cand.read_text(encoding="utf-8"))
-    else:
-        data = json.loads(raw)
+    data = read_json_input(raw, "--patch")
     if isinstance(data, dict):
         ops = data.get("operations") or data.get("ops") or []
     elif isinstance(data, list):

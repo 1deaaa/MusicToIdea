@@ -60,9 +60,12 @@ def _valid(row, kind):
         integer("after", 1)
         and all(number(k, -1000, 1000) for k in _CHANGE[7:10])
         and all(type(row.get(k)) is bool for k in _CHANGE[10:])
-        and all(
-            isinstance(name, str) and len(name) <= 256
-            for name in (row.get("source"), row.get("target") or "")
+        and isinstance(row.get("source"), str)
+        and len(row["source"]) <= 256
+        and "target" in row
+        and (
+            row["target"] is None
+            or (isinstance(row["target"], str) and len(row["target"]) <= 256)
         )
     )
 
@@ -79,7 +82,7 @@ def pack_review(review):
 def unpack_review(track):
     result = {}
     for msg in track:
-        if msg.type != "sequencer_specific" or len(msg.data) > 65536:
+        if msg.type != "sequencer_specific" or len(msg.data) > 262144:
             continue
         data = bytes(msg.data)
         if not data.startswith(_PREFIX):

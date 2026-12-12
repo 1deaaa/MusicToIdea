@@ -2035,6 +2035,7 @@ def apply_multistem_mix_intelligence(
     prune_fragments: bool = True,
     auto_mute_aux: bool = True,
     balance_velocities: bool = True,
+    prepared_stems: bool = False,
 ) -> List[CanonicalTrack]:
     """多轨总谱智能混音平衡与方案 A 轨管（纯函数，保留真实高潮不削峰，兼顾通用曲风）。
 
@@ -2070,8 +2071,8 @@ def apply_multistem_mix_intelligence(
     if not working:
         return []
 
-    # 0.5 按分轨角色执行幂等的跨窗声部连贯、物理音域校验与过度分轨收敛（对离线重合并旧单轨 .mid 同样生效）
-    if len(working) >= 2:
+    # 新分轨已在估算力度前完成声部整理。仅在导入未整理的单轨时补做一次。
+    if not prepared_stems and len(working) >= 2:
         role_order: List[str] = []
         role_buckets: Dict[str, List[CanonicalTrack]] = {}
         for tr in working:

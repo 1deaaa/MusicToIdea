@@ -201,10 +201,9 @@ def export_canonical_tracks_to_midi(
     return out
 
 
-def _detect_legacy_bar_offset(midi_path: Path) -> float:
+def _detect_legacy_bar_offset(mf: mido.MidiFile) -> float:
     """检测旧版 MuScriptor 写入的 muscriptor:bar_offset 标记，合并时自动回正至原音频零点。"""
     try:
-        mf = mido.MidiFile(str(midi_path))
         for tr in mf.tracks:
             for msg in tr:
                 if msg.type == "marker" and str(msg.text).startswith(_BAR_OFFSET_PREFIX):
@@ -214,10 +213,10 @@ def _detect_legacy_bar_offset(midi_path: Path) -> float:
     return 0.0
 
 
-def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
+def _extract_tempo_grid_from_midi(midi_path: Path | mido.MidiFile) -> Optional[MasterTempoGrid]:
     """从现有单轨 MIDI 中提取可复用的 MasterTempoGrid（优先读取非默认 120 BPM 的真实拍速）。"""
     try:
-        mf = mido.MidiFile(str(midi_path))
+        mf = midi_path if isinstance(midi_path, mido.MidiFile) else mido.MidiFile(str(midi_path))
         tpb = max(1, int(mf.ticks_per_beat))
         meters = []
         tempo_ticks: List[Tuple[int, float]] = []
@@ -262,13 +261,10 @@ def _extract_tempo_grid_from_midi(midi_path: Path) -> Optional[MasterTempoGrid]:
         return None
 
 
-def _extract_aux_muted_flags(midi_path: Path, review_out=None) -> List[Tuple[bool, str]]:
+def _extract_aux_muted_flags(mf: mido.MidiFile) -> List[Tuple[bool, str]]:
     """读取每条有效乐器轨道写入的 scorestem:aux_muted 标准文本元事件（DAW 完全兼容）。"""
     flags: List[Tuple[bool, str]] = []
     try:
-        mf = mido.MidiFile(str(midi_path))
-        if review_out is not None and mf.tracks:
-            review_out.update(unpack_review(mf.tracks[0]))
         for tr in mf.tracks:
             has_content = any(msg.type in ("note_on", "control_change") for msg in tr)
             if not has_content:
@@ -295,10 +291,20 @@ def read_midi_to_canonical_tracks(
     review_out: Optional[dict] = None,
 ) -> List[CanonicalTrack]:
     """将磁盘上的 MIDI 文件解析为 t=0 对齐原音频的 CanonicalTrack 列表。"""
-    path = Path(midi_path)
-    bar_offset = _detect_legacy_bar_offset(path)
-    aux_flags = _extract_aux_muted_flags(path, review_out)
-    pm = pretty_midi.PrettyMIDI(str(path))
+    tracks, _, review = read_midi_score(midi_path, default_label=default_label)
+    if review_out is not None:
+        review_out.update(review)
+    return tracks
+
+
+def read_midi_score(midi_path: str | Path, *, default_label: str = ""):
+    """一次解析同时读取元数据与音符。先读取相对 tick，最后交给会原地累加时间的 PrettyMIDI。"""
+    mf = mido.MidiFile(str(midi_path))
+    bar_offset = _detect_legacy_bar_offset(mf)
+    aux_flags = _extract_aux_muted_flags(mf)
+    grid = _extract_tempo_grid_from_midi(mf)
+    review = unpack_review(mf.tracks[0]) if mf.tracks else {}
+    pm = pretty_midi.PrettyMIDI(mido_object=mf)
 
     tracks: List[CanonicalTrack] = []
     valid_idx = 0
@@ -339,7 +345,7 @@ def read_midi_to_canonical_tracks(
                 aux_reason=aux_reason,
             )
         )
-    return tracks
+    return tracks, grid, review
 
 
 def merge_midi_files(
@@ -351,6 +357,7 @@ def merge_midi_files(
     stem_audio_paths: Optional[Mapping[str, Path]] = None,
     mix_audio_path: Optional[Path] = None,
     smart_mix: bool = True,
+    prepared_stems: bool = False,
     onset_provider: Optional[Callable[[], Onsets]] = None,
     score_reviewer: Optional[
         Callable[[Sequence[CanonicalTrack], Sequence[CanonicalTrack], Mapping[str, Path]], List[CanonicalTrack] | ReviewedScore]
@@ -364,16 +371,19 @@ def merge_midi_files(
         return None
 
     chosen_grid = tempo_grid
+    first_grid = None
     merged_tracks: List[CanonicalTrack] = []
     for stem_label, midi_path in valid_pairs:
         try:
-            sub_tracks = read_midi_to_canonical_tracks(midi_path, default_label=stem_label)
+            sub_tracks, cand_grid, _ = read_midi_score(midi_path, default_label=stem_label)
             merged_tracks.extend(tr for tr in sub_tracks if tr.notes)
             if chosen_grid is None:
-                cand_grid = _extract_tempo_grid_from_midi(midi_path)
+                first_grid = first_grid or cand_grid
                 if cand_grid is not None and abs(cand_grid.bpm - 120.0) > 1e-2:
                     chosen_grid = cand_grid
-        except Exception:
+        except Exception as exc:
+            if prepared_stems:
+                raise ValueError(f"无法读取本次转谱生成的分轨 {midi_path.name}，请检查文件。") from exc
             continue
 
     review = None
@@ -383,6 +393,7 @@ def merge_midi_files(
             merged_tracks,
             stem_audio_paths=stem_audio_paths,
             mix_audio_path=mix_audio_path,
+            prepared_stems=prepared_stems,
         )
         if score_reviewer is not None:
             result = score_reviewer(original, merged_tracks, stem_audio_paths or {})
@@ -393,18 +404,10 @@ def merge_midi_files(
         elif onset_provider is not None:
             merged_tracks = recover_missing(original, merged_tracks, onset_provider)
 
-    if chosen_grid is None:
-        # 退回第一条可读的拍速表或默认 120 BPM
-        for _, midi_path in valid_pairs:
-            cand_grid = _extract_tempo_grid_from_midi(midi_path)
-            if cand_grid is not None:
-                chosen_grid = cand_grid
-                break
-
     return export_canonical_tracks_to_midi(
         merged_tracks,
         out_midi_path,
-        tempo_grid=chosen_grid,
+        tempo_grid=chosen_grid or first_grid,
         ticks_per_beat=ticks_per_beat,
         review=review,
     )

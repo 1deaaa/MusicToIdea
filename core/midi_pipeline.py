@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import warnings
+from functools import cached_property
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -156,6 +157,18 @@ def load_audio_resampled(
 
     返回 float32 数组：mono=True 时为 [samples]，mono=False 时为 [samples, channels]。
     """
+    data, sr = _decode_audio(audio_path, target_sr, mono, base_dir)
+    samples = data.mean(axis=1) if mono else data
+    return _resample(samples, sr, target_sr)
+
+
+def _resample(samples, sr, target_sr):
+    if sr != target_sr:
+        samples = soxr.resample(samples, sr, target_sr)
+    return np.asarray(samples, dtype=np.float32)
+
+
+def _decode_audio(audio_path, target_sr, mono, base_dir):
     src = Path(audio_path)
     if not src.is_file():
         raise FileNotFoundError(f"找不到输入音频文件: {src}")
@@ -196,15 +209,25 @@ def load_audio_resampled(
             data, sr = sf.read(str(wav_tmp), dtype="float32", always_2d=True)
 
     assert data is not None
-    if mono:
-        wave = data.mean(axis=1)
-        if sr != target_sr:
-            wave = soxr.resample(wave, sr, target_sr)
-        return np.asarray(wave, dtype=np.float32)
+    return data, sr
 
-    if sr != target_sr:
-        data = soxr.resample(data, sr, target_sr)
-    return np.asarray(data, dtype=np.float32)
+
+class MixReference:
+    """一首歌共享一次原声解码。先合成中置通道再重采样，与单声道转谱保持一致。"""
+
+    def __init__(self, path, base_dir=None):
+        self.path = Path(path)
+        self.base_dir = base_dir
+
+    @cached_property
+    def channels(self):
+        from core.midi.stereo import mid_side
+        data, sr = _decode_audio(self.path, 16000, False, self.base_dir)
+        try:
+            mid, side = mid_side(data)
+        except ValueError:
+            return _resample(data.mean(axis=1), sr, 16000), None
+        return _resample(mid, sr, 16000), _resample(side, sr, 16000)
 
 
 _ORT_DLLS_PRELOADED: bool = False
@@ -333,12 +356,15 @@ def estimate_audio_master_tempo(
     tempo_mode: str = TEMPO_MODE_STEADY,
     device: Optional[str] = None,
     log_cb: Optional[LogFn] = None,
+    reference: Optional[MixReference] = None,
 ) -> MasterTempoGrid:
     """对输入音频执行一次鲁棒全局主节拍估计，供整首曲目所有轨道与合并总谱共享。"""
     if _has_local_beat_this_ckpt(models_dir) is None:
         return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
     try:
-        wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
+        wave_16k = reference.channels[0] if reference else load_audio_resampled(
+            audio_path, target_sr=16000, mono=True, base_dir=base_dir
+        )
     except Exception:
         return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
     return estimate_master_tempo(
@@ -1421,7 +1447,7 @@ def transcribe_muscriptor(
     tempo_mode: str = TEMPO_MODE_STEADY,
     recover_velocity: bool = True,
     refine_onsets: bool = True,
-    reference_mix_path: Optional[str | Path] = None,
+    reference_mix_path: Optional[str | Path | MixReference] = None,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 MuScriptor（本地 safetensors + 解耦无偏解码 + 统一后处理管线）转写多乐器至标准 SMF-1 MIDI。
@@ -1504,9 +1530,10 @@ def transcribe_muscriptor(
         mix_wave_16k: Optional[np.ndarray] = None
         if reference_mix_path is not None and prof_key in ("wind", "synth_misc", "other"):
             try:
-                ref_p = Path(reference_mix_path)
-                if ref_p.is_file() and ref_p.resolve() != Path(audio_path).resolve():
-                    mix_wave_16k = load_audio_resampled(ref_p, target_sr=16000, mono=True, base_dir=base_dir)
+                ref = (reference_mix_path if isinstance(reference_mix_path, MixReference)
+                       else MixReference(reference_mix_path, base_dir))
+                if ref.path.is_file() and ref.path.resolve() != Path(audio_path).resolve():
+                    mix_wave_16k = ref.channels[0]
             except Exception:
                 mix_wave_16k = None
 
@@ -1628,6 +1655,7 @@ def transcribe_muscriptor(
 
     if len(cleaned_tracks) > 1:
         cleaned_tracks = deduplicate_cross_track_overlaps(cleaned_tracks, stem_role=prof_low)
+    if len(cleaned_tracks) > 1 or prof_low in ("strings", "wind", "bass", "synth_misc"):
         cleaned_tracks = consolidate_voice_leading_hops(cleaned_tracks, stem_role=prof_low)
 
     if recover_velocity and cleaned_tracks:
@@ -1661,14 +1689,14 @@ def transcribe_muscriptor(
 # ==================== 5. 统一路由与多轨总谱合并 ====================
 
 
-def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None):
+def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None, *, reference=None):
     """合谱时复用混音起音，主谱与待试听的补音参考分开保存。"""
     from core.midi.ensemble import has_ensemble, review_ensemble
-    from core.midi.mix_evidence import detect_candidates
+    from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.ownership import resolve_brass
     from core.midi.recovery import recover_missing
     from core.midi.review import ReviewedScore
-    from core.midi.stereo import mid_side, stereo_candidates
+    from core.midi.stereo import stereo_candidates
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1676,32 +1704,34 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     if not status.is_ready:
         return None
 
-    def load(path, mono=True):
+    def load(path):
         if check_cancelled:
             check_cancelled()
         if log_cb:
             log_cb(f"    [Dettato] 复核起音与音尾：{Path(path).name}")
-        return load_audio_resampled(path, target_sr=16000, mono=mono, base_dir=base_dir)
+        return load_audio_resampled(path, target_sr=16000, mono=True, base_dir=base_dir)
 
     def review(original, merged, paths):
         from functools import cache
 
+        @cache
+        def detector():
+            return load_detector(status.ckpt_path)
+
         def detect(wave):
-            return list(detect_candidates(wave, status.ckpt_path, check_cancelled))
+            return list(detect_candidates(wave, status.ckpt_path, check_cancelled, detector=detector))
 
         # 多个有调声部可用时再比对侧声道，鼓组与单轨独奏不触发额外推理。
         stereo = sum(bool(t.notes) and not t.is_drum and not t.default_muted for t in merged) >= 2
 
         @cache
         def mixture():
-            wave = load(audio_path, mono=not stereo)
-            if wave.ndim == 1:
-                return detect(wave), None
-            try:
-                mid, side = mid_side(wave)
-            except ValueError:
-                return detect(wave.mean(axis=1)), None
-            return detect(mid), side
+            if check_cancelled:
+                check_cancelled()
+            if log_cb:
+                log_cb(f"    [Dettato] 复核原声起音与音尾：{Path(audio_path).name}")
+            mid, side = (reference or MixReference(audio_path, base_dir)).channels
+            return detect(mid), side if stereo else None
 
         def events():
             return ((n.pitch, n.start) for n in mixture()[0])
@@ -1718,7 +1748,9 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 strings_wave = load(paths["strings"])
                 stems = {"wind": wind, "strings": detect(strings_wave)}
                 restored = review_ensemble(tracks, mix, stems, wind_wave)
-                tracks_after, changes = resolve_brass(restored, wind_wave, strings_wave, stems, mix)
+                tracks_after, changes = resolve_brass(
+                    restored, wind_wave, strings_wave, stems, mix, baseline=tracks
+                )
                 if log_cb:
                     count = sum(len(t.notes) for t in restored) - sum(len(t.notes) for t in tracks)
                     moved = sum(bool(c["target"]) for c in changes)
@@ -1743,7 +1775,10 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
 
 def classify_stem_role(stem_filename: str) -> str:
     """根据分离输出的音轨文件名识别其对应的标准乐器角色。"""
-    lower = stem_filename.lower()
+    # 只认末尾的分轨标签，歌曲名可能本身含有乐器名。
+    lower = "_(" + Path(stem_filename).stem.lower().rsplit("_(", 1)[-1]
+    if lower in ("_(残余人声对照)", "_(sw人声参考)", "_(vocals_sw_debug)"):
+        return "diagnostic"
     if "_(piano)" in lower:
         return "piano"
     if "_(drums)" in lower:
@@ -1784,7 +1819,7 @@ def transcribe_stem_to_midi(
     piano_pedal_mode: str = PIANO_PEDAL_BAKE,
     tempo_grid: Optional[MasterTempoGrid] = None,
     tempo_mode: str = TEMPO_MODE_STEADY,
-    reference_mix_path: Optional[str | Path] = None,
+    reference_mix_path: Optional[str | Path | MixReference] = None,
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""

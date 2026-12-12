@@ -138,10 +138,10 @@ class EnsembleReview(unittest.TestCase):
             ) as loader,
             patch("core.midi.mix_evidence.detect_candidates", return_value=[self.note]),
         ):
-            reviewer = make_score_reviewer(Path(__file__), Path("."))
+            ref = SimpleNamespace(channels=(np.zeros(32000), None))
+            reviewer = make_score_reviewer(Path(__file__), Path("."), reference=ref)
             self.assertEqual(reviewer(self.tracks, self.tracks, {}), self.tracks)
-            self.assertEqual(loader.call_count, 1)
-            loader.reset_mock()
+            loader.assert_not_called()
             reviewer([self.wind], [self.wind], {})
             loader.assert_not_called()
             self.wind.notes *= 40
@@ -155,4 +155,4 @@ class EnsembleReview(unittest.TestCase):
                 self.tracks,
                 {"wind": Path(__file__), "strings": Path(__file__)},
             )
-            self.assertEqual(loader.call_count, 3)
+            self.assertEqual(loader.call_count, 2)

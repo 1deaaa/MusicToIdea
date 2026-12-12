@@ -28,7 +28,7 @@ setuptools>=68,<82
 # 转 MIDI 乐谱最小必需推理依赖（Transkun V2 / MuScriptor / 标准 MIDI 读写）
 mido>=1.3.3
 safetensors>=0.4.3
-pretty-midi>=0.2.10
+pretty-midi>=0.2.11
 moduleconf>=0.1.4
 ncls==0.0.68; sys_platform == "win32"
 ncls>=0.0.68; sys_platform != "win32"

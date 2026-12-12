@@ -19,18 +19,12 @@ class Candidate(NamedTuple):
     confidence: float
 
 
-def detect_candidates(
-    wave: np.ndarray,
-    weights: Path,
-    check_cancelled: Callable[[], None] | None = None,
-) -> Iterator[Candidate]:
-    """以重叠窗做局部复核，分段核心区互斥，不重复计入接缝音符。"""
+def load_detector(weights: Path):
+    """检测器由单次转谱任务持有，跨声道共享，任务结束后即可释放。"""
     from dettato.transcriber import Transcriber
     from dettato.transcriber.model import LaneNet
     from safetensors.torch import load_file
 
-    if not wave.size or np.max(np.abs(wave)) < 1e-5:
-        return
     cfg = json.loads(weights.with_name("config.json").read_text(encoding="utf-8"))
     network = LaneNet(**cfg["model"])
     network.load_state_dict(load_file(str(weights)))
@@ -39,7 +33,20 @@ def detect_candidates(
         if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
         else "cpu"
     )
-    model = Transcriber(network, cfg["thresholds"], device)
+    return Transcriber(network, cfg["thresholds"], device)
+
+
+def detect_candidates(
+    wave: np.ndarray,
+    weights: Path,
+    check_cancelled: Callable[[], None] | None = None,
+    *,
+    detector=None,
+) -> Iterator[Candidate]:
+    """以重叠窗做局部复核，分段核心区互斥，不重复计入接缝音符。"""
+    if not wave.size or np.max(np.abs(wave)) < 1e-5:
+        return
+    model = detector() if detector is not None else load_detector(weights)
     sr = 16000
     step = 60 * sr
     for start in range(0, len(wave), step):

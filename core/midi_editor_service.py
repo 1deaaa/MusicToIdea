@@ -24,9 +24,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, unquote, urlparse
 
 from core.midi.exporter import (
-    _extract_tempo_grid_from_midi,
     export_canonical_tracks_to_midi,
-    read_midi_to_canonical_tracks,
+    read_midi_score,
 )
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 from core.model_catalog import discover_soundfonts
@@ -175,9 +174,8 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
     if not path.is_file():
         raise FileNotFoundError(f"找不到 MIDI 文件: {path}")
 
-    review = {}
-    canonical_tracks = read_midi_to_canonical_tracks(path, default_label=path.stem, review_out=review)
-    grid = _extract_tempo_grid_from_midi(path) or MasterTempoGrid(
+    canonical_tracks, grid, review = read_midi_score(path, default_label=path.stem)
+    grid = grid or MasterTempoGrid(
         bpm=120.0,
         beats_per_bar=4,
         steady=True,

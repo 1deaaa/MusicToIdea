@@ -38,7 +38,7 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
     """在原谱时间轴上校验并应用修改，冲突或歧义时整批拒绝。"""
     midi = mido.MidiFile(str(source))
     timeline = pretty_midi.PrettyMIDI(str(source))
-    offset = _detect_legacy_bar_offset(source)
+    offset = _detect_legacy_bar_offset(midi)
 
     def to_tick(seconds):
         return int(timeline.time_to_tick(float(seconds) + offset))
@@ -149,7 +149,7 @@ def append_review_track(source: Path, draft) -> mido.MidiFile:
         raise ValueError("工程没有空闲的 MIDI 通道。")
     port, channel = free
     timeline = pretty_midi.PrettyMIDI(str(source))
-    offset = _detect_legacy_bar_offset(source)
+    offset = _detect_legacy_bar_offset(midi)
     added = mido.MidiTrack()
     added.append(
         mido.MetaMessage("track_name", name=draft.name.encode("utf8").decode("latin1"))

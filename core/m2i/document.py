@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.m2i.registry import CommandContext
 from core.m2i.session import LiveSessionClient, discover_live_session
-from core.midi.exporter import _extract_tempo_grid_from_midi, read_midi_to_canonical_tracks
+from core.midi.exporter import read_midi_score
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 
 
@@ -104,9 +104,8 @@ def load_score(
         mp = Path(explicit).expanduser().resolve()
         if not mp.is_file():
             raise FileNotFoundError(f"找不到 MIDI 文件：{mp}")
-        review = {}
-        tracks = read_midi_to_canonical_tracks(mp, default_label=mp.stem, review_out=review)
-        grid = _extract_tempo_grid_from_midi(mp) or MasterTempoGrid(
+        tracks, grid, review = read_midi_score(mp, default_label=mp.stem)
+        grid = grid or MasterTempoGrid(
             bpm=120.0,
             beats_per_bar=4,
             steady=True,

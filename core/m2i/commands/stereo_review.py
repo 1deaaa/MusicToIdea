@@ -22,7 +22,8 @@ def configure(parser):
 
 
 def analyze(root, audio, start, end):
-    from core.midi.mix_evidence import detect_candidates
+    from functools import cache
+    from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.stereo import mid_side
     from core.midi_pipeline import load_audio_resampled, get_model_status
 
@@ -36,10 +37,14 @@ def analyze(root, audio, start, end):
     if start >= len(wave) / 16000:
         raise ValueError("指定小节超出音频范围。")
 
+    @cache
+    def detector():
+        return load_detector(status.ckpt_path)
+
     def detect(channel):
         return [
             n._replace(start=n.start + left / 16000, end=n.end + left / 16000)
-            for n in detect_candidates(channel, status.ckpt_path)
+            for n in detect_candidates(channel, status.ckpt_path, detector=detector)
         ]
 
     mid, side = mid_side(wave[left:right])

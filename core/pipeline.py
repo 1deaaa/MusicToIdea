@@ -10,13 +10,14 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from core.midi_pipeline import (
     PIANO_PEDAL_BAKE,
     MidiCancelledError,
+    MixReference,
     classify_stem_role,
     estimate_audio_master_tempo,
     merge_midi_files,
@@ -1564,6 +1565,8 @@ class SeparationRunner:
 
         for stem_path in generated_stems:
             role = classify_stem_role(stem_path.name)
+            if role == "diagnostic" or (role == "full_mix" and config.mode_id not in ("vocal_inst", "lead_backing")):
+                continue
             if role == "vocals" and has_split_vocals:
                 continue
             # 检查是否匹配用户勾选的目标类别
@@ -1590,9 +1593,11 @@ class SeparationRunner:
             return []
 
         # 在原曲混音上统一分析一次全局主节拍，所有分轨与总谱严格共享同一拍速网格
+        reference = MixReference(source_audio_path, self.base_dir) if source_audio_path else None
         master_tempo = (
             estimate_audio_master_tempo(
                 source_audio_path,
+                reference=reference,
                 models_dir=self.models_dir,
                 base_dir=self.base_dir,
                 log_cb=log_cb,
@@ -1618,7 +1623,7 @@ class SeparationRunner:
                     game_language=config.game_language,
                     piano_pedal_mode=config.piano_pedal_mode,
                     tempo_grid=master_tempo,
-                    reference_mix_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
+                    reference_mix_path=reference,
                     log_cb=log_cb,
                 )
                 exported_midis.append((role, written))
@@ -1636,8 +1641,10 @@ class SeparationRunner:
                 tempo_grid=master_tempo,
                 stem_audio_paths=stem_audio_map,
                 mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
+                prepared_stems=True,
                 score_reviewer=make_score_reviewer(
                     source_audio_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                    reference=reference,
                 ),
             )
             if merged is not None:
@@ -1692,13 +1699,23 @@ class SeparationRunner:
             + (" | 联动转 MIDI：开" if config.enable_midi else "")
         )
 
+        # 用户的有损交付格式不得成为联动转谱、分轨再分离或投影的输入。
+        deliver_mp3 = config.enable_midi and config.output_format.upper() == "MP3"
+        if deliver_mp3:
+            config = replace(config, output_format="WAV")
+            log_cb("联动转谱使用临时无损分轨，交付音频仍为 MP3。")
+
         for track_idx, input_path in enumerate(config.input_files, start=1):
             self._check_cancelled()
             t0 = time.monotonic()
             song_stem = input_path.stem
             track_dir = config.output_dir / song_stem
             track_dir.mkdir(parents=True, exist_ok=True)
-            stage_dir = track_dir / "_tmp_stage"
+            output_dir = track_dir
+            stage_dir = output_dir / "_tmp_stage"
+            if deliver_mp3:
+                track_dir = stage_dir / "lossless"
+                track_dir.mkdir(parents=True, exist_ok=True)
             ext = config.output_format.lower()
 
             log_cb("")
@@ -1997,11 +2014,18 @@ class SeparationRunner:
                     raise ValueError(f"未知的工作流模式: {config.mode_id}")
 
                 if config.enable_midi:
+                    inputs = list(generated)
+                    if deliver_mp3:
+                        # 转谱失败时仍保留已完成的分离成果。
+                        generated = []
+                        for wav in inputs:
+                            self._check_cancelled()
+                            generated.append(self._export_final_audio(wav, output_dir / f"{wav.stem}.mp3", "MP3"))
                     emit_step(len(step_labels))
                     midi_files = self._run_midi_transcription_stage(
                         song_stem=song_stem,
-                        generated_stems=list(generated),
-                        track_dir=track_dir,
+                        generated_stems=inputs,
+                        track_dir=output_dir,
                         config=config,
                         log_cb=log_cb,
                         source_audio_path=input_path,
@@ -2016,7 +2040,7 @@ class SeparationRunner:
             log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
             track_res = TrackResult(
                 input_file=input_path,
-                track_output_dir=track_dir,
+                track_output_dir=output_dir,
                 generated_files=tuple(generated),
                 elapsed_seconds=elapsed,
             )
@@ -2241,8 +2265,10 @@ class SeparationRunner:
                             generated.append(inst_p)
 
                     # 在原曲混音上统一分析一次主节拍，确保 6 条分轨与总谱共享同一拍速网格且严格对齐
+                    reference = MixReference(input_path, self.base_dir)
                     master_tempo = estimate_audio_master_tempo(
                         input_path,
+                        reference=reference,
                         models_dir=self.models_dir,
                         base_dir=self.base_dir,
                         log_cb=log_cb,
@@ -2267,7 +2293,7 @@ class SeparationRunner:
                                 game_language=config.game_language,
                                 piano_pedal_mode=config.piano_pedal_mode,
                                 tempo_grid=master_tempo,
-                                reference_mix_path=input_path,
+                                reference_mix_path=reference,
                                 log_cb=log_cb,
                             )
                             exported_midis.append((role, written))
@@ -2285,8 +2311,10 @@ class SeparationRunner:
                             tempo_grid=master_tempo,
                             stem_audio_paths=stem_audio_map,
                             mix_audio_path=input_path,
+                            prepared_stems=True,
                             score_reviewer=make_score_reviewer(
                                 input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                                reference=reference,
                             ),
                         )
                         if merged is not None:

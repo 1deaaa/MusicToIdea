@@ -73,10 +73,17 @@ def _local_power(wave, notes):
     return (power[right] - power[left]) / np.maximum(right - left, 1)
 
 
-def resolve_brass(tracks, wind_wave, strings_wave, stems, mix):
+def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None):
     """保留真实齐奏；只有弦乐句前后相接、同键无碰撞且分轨支持时才换轨。"""
     if not stems.get("wind") or not stems.get("strings"):
         return tracks, []
+    # 弱谐波复核与声部复核使用同一初始力度，取更保守的目标值，避免连乘。
+    initial = {
+        (i, n.start, n.pitch): n.velocity
+        for i, tr in enumerate(baseline or ())
+        if section(tr) == "wind"
+        for n in tr.notes
+    }
     entries = [(i, n) for i, tr in enumerate(tracks) if section(tr) for n in tr.notes]
     if not entries:
         return tracks, []
@@ -127,7 +134,8 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix):
         # 同一录音校准失效时仍可检查异常响度，但不推断音符归属。
         suspect = not wind[j] and margin[j] >= 0.05 and advantage >= 6 and not connects
         level_gap = float(local_db[j])
-        spike = level_gap > 7 and advantage > 3 and n.velocity > 55 and not connects
+        velocity = initial.get((i, n.start, n.pitch), n.velocity)
+        spike = level_gap > 7 and advantage > 3 and velocity > 55 and not connects
         if not suspect and not spike:
             continue
         collision = any(
@@ -178,7 +186,7 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix):
                 if suspect
                 else min(0.65, (level_gap - 4) / 20)
             )
-            new_velocity = round(n.velocity + (floor - n.velocity) * amount)
+            new_velocity = round(velocity + (floor - velocity) * amount)
             if new_velocity >= n.velocity:
                 continue
             replacements[i, id(n)] = replace(n, velocity=new_velocity)
@@ -189,7 +197,7 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix):
                 pitch=n.pitch,
                 start=round(n.start, 4),
                 end=round(n.end, 4),
-                velocity=n.velocity,
+                velocity=velocity,
                 after=new_velocity,
                 strings_db=round(advantage, 1),
                 strings_onset=bool(string[j]),

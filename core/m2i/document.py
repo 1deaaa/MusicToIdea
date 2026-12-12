@@ -56,7 +56,7 @@ def _doc_json_to_canonical(
         for n_idx, rn in enumerate(raw_tr.get("notes") or []):
             start = max(0.0, float(rn.get("start") or 0.0))
             end = max(start + 0.01, float(rn.get("end") or (start + 0.25)))
-            pitch = max(0, min(127, int(rn.get("pitch") or 60)))
+            pitch = max(0, min(127, int(rn.get("pitch", 60))))
             vel = max(1, min(127, int(rn.get("velocity") or 80)))
             notes.append(CanonicalNote(pitch=pitch, start=start, end=end, velocity=vel))
             nid = str(rn.get("id") or f"t{t_idx}_n{n_idx}")
@@ -66,7 +66,7 @@ def _doc_json_to_canonical(
         for rcc in raw_tr.get("control_changes") or []:
             ccs.append(
                 CanonicalCC(
-                    number=max(0, min(127, int(rcc.get("number") or 64))),
+                    number=max(0, min(127, int(rcc.get("number", 64)))),
                     value=max(0, min(127, int(rcc.get("value") or 0))),
                     time=max(0.0, float(rcc.get("time") or 0.0)),
                 )

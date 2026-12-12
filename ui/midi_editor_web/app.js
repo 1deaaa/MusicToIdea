@@ -2,6 +2,7 @@
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
 
+import { editedTracks } from "./note_edits.js";
 import { MidiAudioEngine } from "./audio_engine.js";
 import { PianoRollRenderer, TRACK_COLORS } from "./piano_roll.js";
 
@@ -2198,6 +2199,25 @@ class ScoreEditorApp {
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast(`AI 灵感草稿轨「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
+      return;
+    }
+
+    if (action === "edit_notes") {
+      const tracks = editedTracks(this.doc.tracks, params.edits);
+      if (!tracks) {
+        this.showToast("目标音符已变化，未执行本次精修。请重新读取选区。");
+        return;
+      }
+      this._pushUndoSnapshot();
+      this.doc.tracks = tracks;
+      this.roll.selectedIds.clear();
+      this._recalcDuration();
+      this._markDirty(true);
+      this._renderTrackList();
+      this._updateCountsUi();
+      this.roll.requestRender();
+      this._scheduleUiContextSync(true);
+      this.showToast("逐音精修已应用，Ctrl+Z 可整批撤销。");
       return;
     }
 

@@ -13,6 +13,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from core.m2i.note_edits import edit_notes
 from core.m2i.document import resolve_track_indices
 from core.m2i.theory import (
     bar_beat_to_time,
@@ -60,6 +61,7 @@ class PatchApplyResult:
     notes_after: int
     active_tracks_before: int
     active_tracks_after: int
+    note_delta: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def parse_bar_set(spec: Any) -> Optional[Set[int]]:
@@ -180,6 +182,7 @@ def apply_score_patch(
     tracks: Sequence[CanonicalTrack],
     grid: MasterTempoGrid,
     operations: Sequence[Dict[str, Any]],
+    *, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
 ) -> PatchApplyResult:
     """按顺序执行一组原子乐谱精修操作，返回新轨道列表与完整变更日志。"""
     working = _clone_tracks(tracks)
@@ -187,13 +190,21 @@ def apply_score_patch(
     active_before = sum(1 for t in working if not t.default_muted)
     op_results: List[PatchOpResult] = []
     dirty_indices: Set[int] = set()
+    delta = []
 
     for idx, raw_op in enumerate(operations):
         if not isinstance(raw_op, dict) or "op" not in raw_op:
             raise ValueError(f"第 {idx + 1} 条操作缺少 `op` 字段。")
         op = str(raw_op["op"]).strip().lower()
 
-        if op == "mute_track":
+        if op == "edit_notes":
+            if len(operations) != 1:
+                raise ValueError("逐音修改须独立预演和执行，请将多处修改合并进 edits。")
+            delta = edit_notes(working, raw_op.get("edits"), note_id_map or {})
+            names = sorted({d["name"] for d in delta})
+            op_results.append(PatchOpResult(idx, op, f"逐音修改 {len(delta)} 处", len(delta), names))
+
+        elif op == "mute_track":
             t_idxs = resolve_track_indices(working, str(raw_op.get("track", "")))
             if not t_idxs:
                 raise ValueError(f"第 {idx + 1} 条 `mute_track` 未匹配到轨道：{raw_op.get('track')}")
@@ -629,6 +640,7 @@ def apply_score_patch(
 
     return PatchApplyResult(
         tracks=final_tracks,
+        note_delta=delta,
         op_results=op_results,
         notes_before=notes_before,
         notes_after=sum(len(t.notes) for t in final_tracks),

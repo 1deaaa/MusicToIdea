@@ -20,7 +20,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--patch",
         required=True,
-        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes/dedup_against_tracks/adjust_durations）",
+        help="修谱补丁 JSON 文件路径或内联 JSON 数组（支持 edit_notes/mute_track/unmute_track/set_program/scale_velocity/prune_notes/delete_bars/keep_bars/transpose_notes/move_notes/merge_tracks/legato_stitch/add_notes/dedup_against_tracks/adjust_durations）",
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
@@ -32,7 +32,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 
 def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
     cand = Path(raw)
-    if cand.is_file():
+    if not raw.lstrip().startswith(("[", "{")) and cand.is_file():
         data = json.loads(cand.read_text(encoding="utf-8"))
     else:
         data = json.loads(raw)
@@ -47,6 +47,44 @@ def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
     return ops
 
 
+def _send_live_patch(client, res):
+    if res.note_delta:
+        client.send_ui_command("edit_notes", {"edits": res.note_delta})
+        return
+    wire_tracks = [
+        {
+            "name": tr.name,
+            "program": tr.program,
+            "is_drum": tr.is_drum,
+            "muted": tr.default_muted,
+            "is_aux": tr.default_muted and bool(tr.aux_reason),
+            "aux_reason": tr.aux_reason,
+            "role": tr.role,
+            "notes": [
+                {
+                    "pitch": n.pitch,
+                    "start": round(float(n.start), 4),
+                    "end": round(float(n.end), 4),
+                    "velocity": n.velocity,
+                }
+                for n in tr.notes
+            ],
+            "control_changes": [
+                {"number": c.number, "value": c.value, "time": round(float(c.time), 4)}
+                for c in tr.control_changes
+            ],
+        }
+        for tr in res.tracks
+    ]
+    client.send_ui_command(
+        "apply_score_patch",
+        {
+            "tracks": wire_tracks,
+            "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
+        },
+    )
+
+
 @register_command(
     "patch",
     summary="对多轨乐谱执行确定性乐理外科精修（支持 --dry-run 预演、前后代理听觉对比与钢琴窗单步撤销）",
@@ -58,7 +96,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     operations = _load_patch_spec(args.patch)
 
     # 1. 执行纯函数外科修谱
-    res = apply_score_patch(score.tracks, score.tempo_grid, operations)
+    res = apply_score_patch(score.tracks, score.tempo_grid, operations, note_id_map=score.note_id_map)
 
     # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
     before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
@@ -77,7 +115,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             a_meta = boot.get("audio") or {}
             if a_meta.get("path"):
                 cand = Path(str(a_meta["path"]))
-                if cand.is_file():
+                if not raw.lstrip().startswith(("[", "{")) and cand.is_file():
                     audio_path = cand
         if audio_path is None and score.file_path is not None:
             audio_path = find_matching_reference_audio(score.file_path)
@@ -113,6 +151,8 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     if not args.dry_run:
         if args.out:
             out_p = Path(args.out).expanduser().resolve()
+            if score.file_path and out_p == score.file_path.resolve():
+                raise ValueError("请为精修版指定不同的输出文件名。")
             export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid)
             saved_path = str(out_p)
         if args.apply_live:
@@ -122,42 +162,12 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                     error="指定了 `--apply-live`，但未检测到活跃钢琴窗会话。",
                     exit_code=1,
                 )
-            wire_tracks = [
-                {
-                    "name": tr.name,
-                    "program": tr.program,
-                    "is_drum": tr.is_drum,
-                    "muted": tr.default_muted,
-                    "is_aux": tr.default_muted and bool(tr.aux_reason),
-                    "aux_reason": tr.aux_reason,
-                    "role": tr.role,
-                    "notes": [
-                        {
-                            "pitch": n.pitch,
-                            "start": round(float(n.start), 4),
-                            "end": round(float(n.end), 4),
-                            "velocity": n.velocity,
-                        }
-                        for n in tr.notes
-                    ],
-                    "control_changes": [
-                        {"number": c.number, "value": c.value, "time": round(float(c.time), 4)}
-                        for c in tr.control_changes
-                    ],
-                }
-                for tr in res.tracks
-            ]
-            score.live_client.send_ui_command(
-                "apply_score_patch",
-                {
-                    "tracks": wire_tracks,
-                    "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
-                },
-            )
+            _send_live_patch(score.live_client, res)
             pushed_live = True
 
     data = {
         "dry_run": bool(args.dry_run),
+        "note_delta": res.note_delta,
         "operations": [
             {
                 "index": r.index,

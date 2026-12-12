@@ -6,6 +6,7 @@ import argparse
 from typing import Dict, List
 
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
+from core.m2i.note_edits import edit_key
 from core.m2i.metrics import summarize_track_texture
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.m2i.theory import (
@@ -86,6 +87,11 @@ def handle_inspect(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         "notes": [
             {
                 "id": n.note_id,
+                "key": edit_key(n.track_index, score.tracks[n.track_index], n.note_id,
+                                n.pitch, n.start_sec, n.end_sec, n.velocity),
+                "track_index": n.track_index,
+                "start": n.start_sec,
+                "end": n.end_sec,
                 "track": n.track_name,
                 "bar": n.bar,
                 "beat": n.beat,

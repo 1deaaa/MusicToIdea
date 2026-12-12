@@ -2,7 +2,7 @@
 
 基于 `PySide6 6.8.2` + `audio-separator 0.48.0` 构建的 Windows 便携式 **多轨音频分离 + 分轨专精转 MIDI 乐谱 + 面向 AI Agent 的 `m2i` 音乐拆解/启发脚手架** 一体化工作台（原名 ScoreStem Studio / RoFormer Studio，采用古典印刷乐谱纸 / Urtext 视觉设计）。
 
-核心理念：**从真实好音乐出发（music2idea）**——把任意成品音频反编译为高纯度分轨与精确多轨 MIDI 工程，通过内置 GPU 钢琴卷帘与 **`m2i` CLI + 28 项音乐技能库（`skills/`）**，让 Claude Code、Codex CLI、Cursor、Antigravity 等外部成熟 Agent 零幻觉读懂乐谱、用人话帮编曲新手拆解大师手法，并抽离技法 DNA 派生可试听的原创灵感草稿。
+核心理念：**从真实好音乐出发（music2idea）**——把任意成品音频反编译为高纯度分轨与精确多轨 MIDI 工程，通过内置 GPU 钢琴卷帘与 **`m2i` CLI + 35 项音乐技能库（`skills/`）**，让 Claude Code、Codex CLI、Cursor、Antigravity 等外部成熟 Agent 零幻觉读懂乐谱、用人话帮编曲新手拆解大师手法，并抽离技法 DNA 派生可试听的原创灵感草稿。
 
 ---
 
@@ -80,6 +80,6 @@
 Music2Idea 不内置独立 API 聊天框，而是直接为你常用的 **Claude Code / OpenAI Codex / Cursor / Antigravity** 提供开箱即用的音乐工程脚手架：
 
 1. **双视角 [`AGENTS.md`](AGENTS.md)**：自动识别用户意图——聊代码走开发者规范；聊音乐则自动切入零计算机门槛的音乐导师视角，并调用 `.\m2i.bat init "<歌名>"` 自动建档整理工程目录。
-2. **实时钢琴窗双向桥接**：在「Ⅱ. 校谱试听」中框选任意音符，外部 Agent 通过 `.\m2i.bat context` 即可实时感知选区与播放头；点击工具栏 **「复制选区给 AI」**（`Ctrl+Shift+C`）可冻结选区快照（`@m2i(sel=s01, ...)`）；Agent 讲解或写变奏时，可通过 `m2i focus` 高亮钢琴窗音符，或通过 `m2i propose-track` 写入可一键撤销的非破坏性 AI 草稿轨。
+2. **钢琴窗和 Agent 联动**。框选音符后直接切到 Agent 说“帮我分析一下这个”。局部修谱会在钢琴窗彩色标出，可用 Ctrl+Z 撤销。仿写和整体替换时，Agent 可用 `propose-track --preview` 在选区旁展示候选。试听后选择加入新轨、替换选区或关闭。详见[修谱与试听指南](skills/m2i-workspace-workflow/SKILL.md)。
 3. **确定性乐理与代理听觉引擎（`core/m2i/`）**：内置 `context`、`inspect`、`harmony`、`audit`、`lint`、`diff`、`focus`、`propose-track`、`init`、`projects` 等插件化子命令——既把调性、踏板合并和弦、罗马级数与鬼音检测交由确定性代码计算，又通过 **`m2i audit` 声学对照（CQT Chroma / ±55ms Onset / RMS 包络 / 四频段 / Plomp-Levelt 粗糙度）** 弥补文本大模型没有真实听力的短板。
 4. **29 项内置音乐技能（[`skills/`](skills/README.md)）**：包含 7 项 Music2Idea 原生技能（含专门的 [`m2i-acoustic-ears-audit`](skills/m2i-acoustic-ears-audit/SKILL.md) 代理听觉质检技能），以及 22 项 MIT 协议完整引入的社区权威乐理与 9 大曲风技能（源自 `jtydhr88/music-composition-skills`）。

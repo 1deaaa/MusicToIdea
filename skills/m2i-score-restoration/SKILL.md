@@ -35,6 +35,8 @@ description: 用户要修正转谱错音、漏音、串音、声部归属或演�
 
 ## 精确改动
 
+局部问题先按工作流总纲读取专项技能。先查 `anomalies`，再用 melody、vertical、velocity 或 events 视图验证。短编号走 `edit_notes` 的 view 版本校验，操作字段以运行时 `schema` 为准。
+
 `inspect --json` 中的 `notes[].key` 是当前音符的校验键，区别于顶层调名。每个音符复制自己的键。一个补丁只放一条 `edit_notes` 操作，内部可批量修改。起止用绝对秒，力度 1–127，音高 0–127。只写有证据的字段。删除只用 `delete: true`，不得与 set 混用。下列键为占位符。
 
 ```json

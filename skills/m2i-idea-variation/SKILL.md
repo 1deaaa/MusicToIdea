@@ -45,12 +45,12 @@ description: 基于现有真实音乐抽取技法 DNA，做合法启发、仿写
 ### 第 4 步：非破坏性写入钢琴窗草稿轨 + 自动体检
 将生成的 JSON 写入临时文件或直接调用：
 ```bash
-.\m2i.bat propose-track --name "AI灵感-CityPop电钢" --program 4 --notes-json drafts/idea_01.json --out "projects/<歌名>/drafts/idea_01.mid"
+.\m2i.bat propose-track --preview --name "AI灵感-CityPop电钢" --program 4 --notes-json drafts/idea_01.json --out "projects/<歌名>/drafts/idea_01.mid"
 ```
-- 该命令会**自动执行 `m2i lint` 体检**，并把新轨推送至运行中的钢琴窗（不会覆盖用户原轨道，按 `Ctrl+Z` 一键撤销）。
+- 该命令会**自动执行 `m2i lint` 体检**，候选在选区旁弹出。先试听，采纳后可按 `Ctrl+Z` 撤销。离线时只导出文件。
 - 若 `lint` 报告任何警告（如 `low_end_masking_clash` 低频打架、`register_out_of_range` 音域越界、`flat_velocity_ai_tell` 力度过于机械），**必须立刻修正后再交付**！
 
 ### 第 5 步：交付试听指南
 告诉用户：
 - 新草稿轨叫什么、改了哪几个关键手法；
-- 如何在钢琴窗把原钢琴轨点「M（静音）」、保留新草稿轨 + 原鼓/原人声，按空格对比试听。
+- 如何在候选窗试听、加入新轨、替换选区或关闭。替换时会把首音对齐原选区首音。

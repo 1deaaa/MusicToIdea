@@ -5,6 +5,8 @@ description: 跨轨声部连接。适用于管乐换轨、忽高忽低、齐奏�
 
 # 跨轨声部连接
 
+先用 `review --kind changes --selection --json` 查询选区，离线换成 `--file 原谱.mid --bars 1-8`。这是转谱时的处理记录。正的 strings_db 表示该音谐波在弦乐分轨较强，level_db 是局部整体能量差，margin 为曲内判别值。三者都不能单独判定错轨。target 为空表示仅调整力度。current 缺失时用 inspect 重新定位，已有记录也要检查是否还需要柔化，避免叠加衰减。
+
 1. `inspect --view vertical --include-artifacts` 看目标前后一小节，分别用 `--track` 和 `--view melody` 查音域、呼吸位置、衔接与平行运动。
 2. 对照原声与两个可疑分轨的 evidence，并检查重复配器。弦乐分部、木管八度加倍、铜管齐奏、合成器叠层都可能同时保留，单凭音高重合不足以删轨。
 3. 若单音跳错先用 edit_notes。若确有声部错置，用 `schema move_notes` 限定源轨、目标轨、音高、小节。预演核对两轨的数量、连续性和相邻音，同音重叠或整段换配器优先试听候选。

@@ -1,4 +1,5 @@
 import { timeline } from "./meter.js";
+import { bindReview } from "./review.js";
 import { showPhrase } from "./phrase_preview.js";
 /**
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
@@ -437,8 +438,9 @@ class ScoreEditorApp {
   }
 
   _wireCallbacks() {
+    this.review = bindReview(this, showPhrase);
     this.audioEngine.bindCallbacks({
-      getDocument: () => this.doc,
+      getDocument: () => this.review.playback(this.doc),
       onPlaybackStop: () => this._syncPlayButton(false),
       onStatusChange: (state, label) => {
         this.el.sfDot.className = `sf-dot ${state}`;
@@ -758,6 +760,7 @@ class ScoreEditorApp {
         tr.muted = false;
         tr.solo = false;
       }
+      this.review.refresh();
       this.audioEngine.syncTrackMuteSolo({ force: true });
       this._renderTrackList();
       this.roll.requestRender();
@@ -964,6 +967,7 @@ class ScoreEditorApp {
     this.closePhrase?.();
     this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
+    this.review.refresh(true);
     this.audioMeta = data.audio || null;
     this.audioBound = false;
     this.activeTrackIndex = 0;
@@ -1266,6 +1270,7 @@ class ScoreEditorApp {
           ev.stopPropagation();
           tr.muted = !tr.muted;
           if (tr.muted) tr.solo = false;
+          this.review.refresh();
           this.audioEngine.syncTrackMuteSolo();
           this._renderTrackList();
           this.roll.requestRender();
@@ -1275,6 +1280,7 @@ class ScoreEditorApp {
           ev.stopPropagation();
           tr.solo = !tr.solo;
           if (tr.solo) tr.muted = false;
+          this.review.refresh();
           this.audioEngine.syncTrackMuteSolo();
           this._renderTrackList();
           this.roll.requestRender();
@@ -1942,6 +1948,7 @@ class ScoreEditorApp {
   _markDirty(dirty) {
     if (dirty && this.doc) {
       this.doc.edit_version = crypto.randomUUID();
+      this.review.refresh();
       this._scheduleUiContextSync(true);
     }
     this.isDirty = Boolean(dirty);
@@ -2190,7 +2197,7 @@ class ScoreEditorApp {
       this.roll.markAgent(newNotes);
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
-      this.showToast(`AI 灵感草稿轨「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
+      this.showToast(`${params.reference ? "" : "AI 灵感草稿轨"}「${newTrack.name}」已加入（按空格试听 · Ctrl+Z 可撤销）`);
       return;
     }
 

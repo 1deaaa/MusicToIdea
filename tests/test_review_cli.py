@@ -1,0 +1,72 @@
+"""复核命令不能用候选覆盖有效音、过期编号或当前选区。"""
+
+import unittest
+from unittest.mock import Mock, patch
+from core.m2i.cli import run_cli
+from core.m2i.document import LoadedScore
+from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
+
+
+class ReviewCommand(unittest.TestCase):
+    def setUp(self):
+        note = dict(pitch=60, start=0.5, end=1.0, velocity=70, octave=False)
+        track = CanonicalTrack("圆号", 60, notes=[CanonicalNote(60, 0.5, 1.0, 70)])
+        self.score = LoadedScore(
+            "live",
+            None,
+            "校谱",
+            [track],
+            MasterTempoGrid(),
+            note_id_map={(0, 0): "9"},
+            ui_context={"selected_note_ids": ["9"]},
+            live_client=Mock(),
+            document_version="v1",
+            review={
+                "notes": [
+                    note,
+                    dict(note, pitch=72, octave=True),
+                    dict(note, pitch=63),
+                    dict(note, start=3, end=4),
+                ],
+                "changes": [
+                    dict(
+                        note,
+                        source="圆号",
+                        target=None,
+                        after=70,
+                        strings_db=10,
+                        wind_onset=False,
+                        strings_onset=True,
+                        mix_onset=True,
+                    )
+                ],
+            },
+        )
+
+    def call(self, *args):
+        with patch("core.m2i.commands.review.load_score", return_value=self.score):
+            return run_cli(["review", *args])
+
+    def test_selection(self):
+        result = self.call(
+            "--selection", "--skip-octaves", "--preview", "--program", "48"
+        )
+        self.assertTrue(result.ok, result.error)
+        self.assertEqual(result.data["total"], 1)
+        params = self.score.live_client.send_ui_command.call_args.args[1]
+        self.assertEqual(params["notes"][0]["pitch"], 63)
+        self.assertEqual(params["document_version"], "v1")
+        self.assertTrue(params["preview"] and params["reference"])
+        self.assertEqual(params["program"], 48)
+        self.score.ui_context.clear()
+        self.assertFalse(self.call("--selection").ok)
+        self.assertFalse(self.call("--kind", "changes", "--preview").ok)
+
+    def test_read_only(self):
+        self.assertEqual(self.call("--bars", "2").data["total"], 1)
+        self.assertEqual(
+            self.call("--kind", "changes").data["rows"][0]["current"], "n1"
+        )
+        self.score.tracks[0].notes[0].velocity = 80
+        self.assertIsNone(self.call("--kind", "changes").data["rows"][0]["current"])
+        self.score.live_client.send_ui_command.assert_not_called()

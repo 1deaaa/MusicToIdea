@@ -18,8 +18,13 @@ export function showPhrase(app, params) {
   card.querySelector("span").textContent = params.name + " · " + notes.length + " 音";
   document.body.append(card);
   const [dismiss, play, add, replace] = card.querySelectorAll("button");
+  if (params.reference) {
+    card.querySelector("b").textContent = "补音参考";
+    card.querySelector("span").textContent = begin.toFixed(1) + " 秒起 · " + notes.length + " 音";
+    replace.remove();
+  }
   const ids = new Set(params.source_ids || []);
-  replace.disabled = !selected.length || track.is_drum !== !!params.is_drum ||
+  replace.disabled = params.reference || !selected.length || track.is_drum !== !!params.is_drum ||
     params.source_track !== app.activeTrackIndex || ids.size !== selected.length ||
     selected.some(n => !ids.has(String(n.id)));
   if (!replace.disabled) replace.textContent = "替换选区 (" + selected.length + ")";
@@ -61,7 +66,7 @@ export function showPhrase(app, params) {
     if (timers.length) return stop();
     await app.audioEngine.ensureContext();
     if (!card.isConnected) return;
-    if (app.audioEngine.isPlaying) app.audioEngine.pause();
+    if (app.audioEngine.isPlaying) app.stopPlayback();
     play.textContent = "■ 停止";
     for (const n of notes) {
       timers.push(setTimeout(() => app.audioEngine.auditionNote(n.pitch, n.velocity,

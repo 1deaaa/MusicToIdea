@@ -136,6 +136,11 @@
           <span id="ms-summary-text"></span>
           <button id="btn-reset-ms" class="ms-reset-btn" title="一键恢复全部乐器发声（取消所有静音与独奏）">全部恢复</button>
         </div>
+        <div id="review-bar" class="ms-summary-bar hidden">
+          <span id="review-count" title="和声道与侧声道共同检出的补音候选，可能含八度泛音。默认不播放，不计入主谱。"></span>
+          <button id="review-overlay" class="ms-reset-btn" aria-pressed="false" title="随主谱一起听，再按一次回到主谱。不会改谱。">叠听</button>
+          <button id="review-excerpt" class="ms-reset-btn" title="单听框选或循环段的参考音。未选时从下一处起听 8 秒，可加入新轨。">听片段</button>
+        </div>
         <div id="track-list" class="track-list"></div>
         <div class="sidebar-footer">
           <div class="shortcut-hint">

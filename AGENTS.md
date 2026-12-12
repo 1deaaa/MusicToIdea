@@ -20,6 +20,7 @@
   - `m2i context [--snapshot s01]` — 读取实时钢琴窗选区、激活轨、播放头、循环区与轨道目录
   - `m2i inspect [--selection | --snapshot s01 | --bars 17-20] [--track Piano]` — 确定性读谱视图（含小节.拍位、调号拼写、踏板与鬼音标记）
   - `m2i harmony [--selection | --bars 1-16] [--step 2]` — 踏板感知调性、和弦符号、转位与罗马级数分析
+  - `m2i review [--selection | --bars 1-8] [--kind changes]` — 查静默补音或管弦归属记录，补音可用 `--preview` 在钢琴窗单听
   - `m2i audit [--audio 原声.wav] [--bars 1-16] [--track Piano]` — **代理听觉声学质检**（原声 vs MIDI 逐小节色度、起音 ±55ms、能量包络、四频段与心理声学粗糙度对照，弥补文本模型无听力短板）
   - `m2i lint [--bars 1-32]` — 确定性工程体检（扒谱鬼音、音域越界、低频打架、机械力度、踏板糊音）
   - `m2i diff --a 5-12 --b 21-28` — 对比同曲两个段落的乐器进退场、织体密度与和声差异

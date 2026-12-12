@@ -82,6 +82,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
             "candidates": key.top_candidates,
         },
         "tracks": track_rows,
+        "review": {k: len(score.review.get(k, [])) for k in ("notes", "changes")},
         "active_track_index": active_track_idx,
         "active_track_name": score.tracks[active_track_idx].name if 0 <= active_track_idx < len(score.tracks) else "",
         "playhead": {"sec": round(playhead_sec, 3), "bar_beat": format_bar_beat(ph_bar, ph_beat)},
@@ -107,13 +108,19 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
             )
             lines.append(f"  - 样例音符：{', '.join(selected_summary['sample_notes'])}")
         else:
-            lines.append("- **当前选区**：未框选音符（可让用户在钢琴窗框选或按 Ctrl+Shift+C 复制选区锚点）")
+            lines.append("- **当前选区**：未框选音符，可直接在钢琴窗框选")
         if data["available_snapshots"]:
             lines.append(f"- **已冻结选区快照**：{', '.join(data['available_snapshots'])}")
 
     lines.append("\n### 轨道清单")
+    if any(data["review"].values()):
+        counts = data["review"]
+        lines.append(f"转谱时留存 {counts['notes']} 个静默候选、{counts['changes']} 条归属处理记录。"
+                     "按范围查 review 或 review --kind changes。")
     for row in track_rows:
-        flags = []
+        flags = [f"GM {row['program']}"]
+        if row["muted"]:
+            flags.append("静音")
         if row["is_drum"]:
             flags.append("鼓组")
         if row["has_cc64"]:

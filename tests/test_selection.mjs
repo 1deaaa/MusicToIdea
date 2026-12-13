@@ -25,7 +25,8 @@ const highlights = Object.assign(Object.create(NoteHighlights.prototype), {
 });
 highlights.reset();
 const roll = Object.assign(Object.create(PianoRollRenderer.prototype), {
-  highlights, agentIds: new Set(), callbacks: { isPlaying: () => false },
+  highlights, agentIds: new Set(), callbacks: { isPlaying: () => false, getPlayheadTime: () => 0 },
+  cursors: [{style:{}},{style:{}}], KEYS_WIDTH:72, _width:960, scrollX:0, pxPerSec:120,
   _deleteAnims: [], _deleteParticles: [], _rightEraseRing: null, _dirty: true,
   _renderRoll() { grid++; }, _renderLane() { lane++; },
 });
@@ -75,3 +76,11 @@ assert.equal(clears, afterClear);
 roll.markAgent([{id: 1}]);
 roll.markAgent([{id: 2}]);
 assert.deepEqual([...roll.agentIds], [1, 2]);
+tick();
+const before = [grid, lane];
+roll.callbacks.isPlaying = () => true;
+roll.callbacks.getPlayheadTime = () => 2;
+tick();
+assert.deepEqual([grid,lane], before);
+assert.equal(roll.cursors[0].style.transform, "translate3d(312px, 0, 0)");
+assert.equal(roll.cursors[0].style.transform, roll.cursors[1].style.transform);

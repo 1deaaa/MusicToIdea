@@ -96,6 +96,16 @@ export class PianoRollRenderer {
 
     this.selectedIds = new Set();
     this.highlights = new NoteHighlights(rollCanvas);
+    // 播放时只移动两根独立的指针，底层乐谱与力度栏可复用上一帧。
+    this.cursors = [rollCanvas, laneCanvas].map((base, index) => {
+      const line = document.createElement("div");
+      line.className = "playback-cursor";
+      line.setAttribute("aria-hidden", "true");
+      line.hidden = true;
+      if (index === 0) line.style.top = this.RULER_HEIGHT + "px";
+      base.after(line);
+      return line;
+    });
     this.agentIds = new Set();
     this.hoveredNoteId = null;
     this.hoveredKeyPitch = null;
@@ -976,19 +986,18 @@ export class PianoRollRenderer {
   _startLoop() {
     const tick = () => {
       const playing = this.callbacks.isPlaying();
-      if (playing) {
-        // 仅在启用自动跟随时才在播放头临近视口边界时自动翻页；用户手动拖拽滑块/滚轮期间绝不反推！
-        if (this.followPlayhead) {
-          const playT = this.callbacks.getPlayheadTime();
-          const px = this.timeToX(playT);
+      const playT = this.callbacks.getPlayheadTime();
+      if (playing && this.followPlayhead) {
+        const px = this.timeToX(playT);
+        if (px > this._width - 48 || px < this.KEYS_WIDTH) {
           const m = this.getHorizontalViewMetrics();
-          if (px > this._width - 48) {
-            this.scrollX = Math.max(0, Math.min(m.maxScrollX, playT - (this._width - this.KEYS_WIDTH) * 0.22 / this.pxPerSec));
-          } else if (px < this.KEYS_WIDTH) {
-            this.scrollX = Math.max(0, Math.min(m.maxScrollX, playT - 0.5));
+          const margin = px < this.KEYS_WIDTH ? .5 : (this._width - this.KEYS_WIDTH) * .22 / this.pxPerSec;
+          const next = Math.max(0, Math.min(m.maxScrollX, playT - margin));
+          if (next !== this.scrollX) {
+            this.scrollX = next;
+            this._dirty = true;
           }
         }
-        this._dirty = true;
       }
 
       const hasActiveAnims =
@@ -1005,6 +1014,16 @@ export class PianoRollRenderer {
         this._renderRoll();
         this._renderLane();
         this.callbacks.onViewChange?.(this.getHorizontalViewMetrics());
+        this._cursorX = null;
+      }
+      const x = Math.round(this.timeToX(playT));
+      if (x !== this._cursorX) {
+        this._cursorX = x;
+        for (const cursor of this.cursors) {
+          cursor.hidden = x < this.KEYS_WIDTH || x >= this._width;
+          cursor.style.transform = `translate3d(${x}px, 0, 0)`;
+        }
+        this.callbacks.onPlayhead?.(playT);
       }
       if (this.highlights.bounds || this.highlights.painted) {
         this.highlights.animate(performance.now(), this.KEYS_WIDTH, this.RULER_HEIGHT, this._width, this._height);
@@ -1234,17 +1253,6 @@ export class PianoRollRenderer {
       ctx.setLineDash([]);
     }
 
-    // 9. 实时朱砂红播放头指针
-    const playT = this.callbacks.getPlayheadTime();
-    const playX = Math.round(this.timeToX(playT)) + 0.5;
-    if (playX >= KW && playX <= W) {
-      ctx.strokeStyle = "#9B3B2B";
-      ctx.lineWidth = 1.6;
-      ctx.beginPath();
-      ctx.moveTo(playX, RH);
-      ctx.lineTo(playX, H);
-      ctx.stroke();
-    }
     ctx.restore();
 
     // 10. 顶部时间标尺
@@ -1288,17 +1296,6 @@ export class PianoRollRenderer {
         ctx.fillStyle = "#8E8472";
         ctx.fillText(formatShortSec(t), bx + 4, 22);
       }
-    }
-
-    // 标尺播放头三角游标
-    if (playX >= KW && playX <= W) {
-      ctx.fillStyle = "#9B3B2B";
-      ctx.beginPath();
-      ctx.moveTo(playX - 5.5, RH - 10);
-      ctx.lineTo(playX + 5.5, RH - 10);
-      ctx.lineTo(playX, RH);
-      ctx.closePath();
-      ctx.fill();
     }
 
     // 11. 左侧钢琴琴键 / 鼓件标尺
@@ -1565,16 +1562,6 @@ export class PianoRollRenderer {
       }
     }
 
-    // 播放头同步线
-    const playX = Math.round(this.timeToX(this.callbacks.getPlayheadTime())) + 0.5;
-    if (playX >= KW && playX <= W) {
-      ctx.strokeStyle = "#9B3B2B";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(playX, 0);
-      ctx.lineTo(playX, H);
-      ctx.stroke();
-    }
     ctx.restore();
   }
 }

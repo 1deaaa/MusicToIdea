@@ -513,6 +513,7 @@ class ScoreEditorApp {
       onViewChange: (metrics) => {
         this._syncHorizontalScrollbar(metrics);
       },
+      onPlayhead: (time) => this._moveMinimapCursor(time),
       onFollowChange: (following) => {
         this._syncFollowButton(following);
       },
@@ -1688,10 +1689,17 @@ class ScoreEditorApp {
     }
   }
 
+  _moveMinimapCursor(time) {
+    const cursor = this.el.hscrollPlayhead;
+    if (!cursor || !this._minimapScale) return;
+    const { width, total } = this._minimapScale;
+    const x = Math.round(width * Math.max(0, Math.min(1, time / total)));
+    cursor.style.transform = `translate3d(${x}px, 0, 0)`;
+  }
+
   _syncHorizontalScrollbar(metrics = null) {
     const track = this.el.hscrollTrack;
     const thumb = this.el.hscrollThumb;
-    const playEl = this.el.hscrollPlayhead;
     const lblEl = this.el.hscrollLabel;
     if (!track || !thumb || !this.roll) return;
 
@@ -1711,12 +1719,8 @@ class ScoreEditorApp {
     thumb.style.width = `${thumbW}px`;
     thumb.style.transform = `translate3d(${leftPx}px, 0, 0)`;
 
-    const playT = this.audioEngine ? this.audioEngine.getPlayheadTime() : 0;
-    if (playEl) {
-      const pRatio = Math.max(0, Math.min(1, playT / Math.max(1, m.totalSec)));
-      const pX = Math.round(trackW * pRatio);
-      playEl.style.transform = `translate3d(${pX}px, 0, 0)`;
-    }
+    this._minimapScale = {width:trackW, total:Math.max(1, m.totalSec)};
+    this._moveMinimapCursor(this.audioEngine?.getPlayheadTime() ?? 0);
 
     if (lblEl) {
       const fmt = (sec) => {

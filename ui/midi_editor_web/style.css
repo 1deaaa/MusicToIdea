@@ -1326,6 +1326,25 @@ html, body {
   background: var(--paper-sheet);
 }
 
+.playback-cursor {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1.5px;
+  background: #9B3B2B;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.roll-container .playback-cursor::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: -5px;
+  border: 5.5px solid transparent;
+  border-top: 10px solid #9B3B2B;
+  border-bottom: none;
+}
+
 .note-highlights {
   position: absolute;
   inset: 0;

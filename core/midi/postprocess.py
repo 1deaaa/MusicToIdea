@@ -19,6 +19,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from core.midi.choir import VOCAL_ROLES
+from core.midi.vocal_dynamics import balance_vocal_velocities
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
@@ -963,6 +964,8 @@ def estimate_harmonic_velocities(
         db_scores[idx] = 20.0 * np.log10(energy + 1e-7) + register_tilt_db
 
     vels = _map_db_to_velocity(db_scores, min_vel=min_vel, max_vel=max_vel, min_span_db=20.0)
+    if track.role in VOCAL_ROLES:
+        vels = balance_vocal_velocities(track.notes, vels, mag, times, df)
     new_notes = [
         CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
         for n, v in zip(track.notes, vels)
@@ -1798,6 +1801,8 @@ def estimate_harmonic_velocities_grouped(
             v_fused = v_global
 
         vels = np.clip(np.round(v_fused), 32, 122).astype(np.int32)
+        if tr.role in VOCAL_ROLES and len(tracks) == 1:
+            vels = balance_vocal_velocities(tr.notes, vels, mag, times, df)
         new_notes = [
             CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
             for n, v in zip(tr.notes, vels)

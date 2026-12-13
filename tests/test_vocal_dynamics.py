@@ -1,0 +1,62 @@
+"""人声乐句平衡的声学门限和转谱入口回归测试。"""
+
+import unittest
+from dataclasses import replace
+
+import numpy as np
+
+from core.midi.postprocess import estimate_harmonic_velocities, estimate_harmonic_velocities_grouped
+from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.vocal_dynamics import balance_vocal_velocities
+
+
+class VocalDynamicsTests(unittest.TestCase):
+    def setUp(self):
+        self.notes = [CanonicalNote(69, t, t + 0.45) for t in (0, 0.5, 1)]
+        self.values = np.array([100, 48, 104])
+        self.times = np.arange(150) / 100
+        self.mag = np.zeros((201, 150))
+        self.mag[44] = 1
+        self.mag[44, 50:65] = 0.1
+
+    def balance(self):
+        return balance_vocal_velocities(self.notes, self.values, self.mag, self.times, 10)
+
+    def test_delayed_vowel_keeps_some_accent_difference(self):
+        np.testing.assert_array_equal(self.balance(), [100, 96, 104])
+        np.testing.assert_array_equal(self.values, [100, 48, 104])
+        self.notes.reverse()
+        self.values = self.values[::-1]
+        np.testing.assert_array_equal(self.balance(), [104, 96, 100])
+
+    def test_true_soft_note_and_unrelated_energy(self):
+        self.mag[44, 50:95] *= 0.2
+        np.testing.assert_array_equal(self.balance(), self.values)
+        self.mag[44, 50:95] = 0.1
+        self.mag[30, 65:95] = 1
+        np.testing.assert_array_equal(self.balance(), self.values)
+
+    def test_short_notes_overlap_and_phrase_break(self):
+        for onset, end in [(0.5, 0.56), (0.4, 0.92), (0.5, 1.1), (3, 3.4)]:
+            self.notes[1] = CanonicalNote(69, onset, end)
+            np.testing.assert_array_equal(self.balance(), self.values)
+
+    def test_only_raise_isolated_vocal_dips(self):
+        sr = 44100
+        wave = np.sin(np.arange(sr * 3 // 2) * 440 * 2 * np.pi / sr).astype(np.float32)
+        wave[int(0.46 * sr):int(0.66 * sr)] *= 0.08
+        voice = CanonicalTrack("主唱", notes=self.notes, role="vocals")
+        piano = replace(voice, role="piano")
+        for estimate in (estimate_harmonic_velocities, estimate_harmonic_velocities_grouped):
+            def velocities(track):
+                if estimate is estimate_harmonic_velocities:
+                    result = estimate(track, wave, sr)
+                else:
+                    result = estimate([track], wave, sr)[0]
+                return [n.velocity for n in result.notes]
+
+            original = velocities(piano)
+            balanced = velocities(voice)
+            self.assertGreater(balanced[1], original[1])
+            self.assertEqual(balanced[::2], original[::2])
+            self.assertEqual(velocities(replace(voice, has_native_velocity=True)), [80] * 3)

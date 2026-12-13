@@ -245,7 +245,7 @@ class MainWindow(QMainWindow):
         self.activity_meter = AudioLevelMeter(bars=9, bpm=120.0, auto_beat=True)
         bp_layout.addSpacing(4)
         bp_layout.addWidget(self.activity_meter)
-        self.guide_button = QPushButton("AI 入门")
+        self.guide_button = QPushButton("入门引导")
         self.guide_button.setObjectName("SecondaryButton")
         self.guide_button.setToolTip("连接自己的 AI 助手，试一段四小节练习")
         self.guide_button.clicked.connect(self.show_ai_guide)

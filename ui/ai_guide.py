@@ -67,7 +67,7 @@ class GuideDialog(QDialog):
     def __init__(self, root, parent=None):
         super().__init__(parent)
         self.root = root
-        self.setWindowTitle("Music2Idea  ·  AI 入门")
+        self.setWindowTitle("Music2Idea  ·  入门引导")
         self.setMinimumWidth(544)
         self.setStyleSheet("QFrame#Folder {background:#F0E9D9;border:1px solid #D7CDBA;border-radius:5px;}"
                            "QLineEdit {background:transparent;border:none;color:#423923;padding:2px;}")
@@ -139,7 +139,7 @@ class GuideDialog(QDialog):
             self.title.setText("和自己的 AI 一起听懂一段音乐")
             self.intro.setText("打开能读本地文件、运行工具的 AI 助手，例如 Codex、Claude Code 或 Antigravity。在助手里选“打开文件夹”或“添加项目”，选择下面这个文件夹。")
             self.help.setText("选中放着 Music2Idea.exe 的文件夹就对了。保持两个窗口都开着，稍后直接在助手里提问，无需上传乐谱。")
-            self.notice.setText("普通网页聊天通常读不到编曲台。助手可能将读到的内容发往其服务商，第一次建议用练习谱。随时可以从顶部“AI 入门”回来。")
+            self.notice.setText("普通网页聊天通常读不到编曲台。助手可能将读到的内容发往其服务商，第一次建议用练习谱。随时可以从顶部“入门引导”回来。")
             self.next.setText("下一步 · 选乐谱")
         else:
             self.title.setText("先试四小节钢琴和弦")

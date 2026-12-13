@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.downloader import import_custom_soundfont_file
+from core.midi_association import MIDI_EXTENSIONS, register_midi_app
 from core.midi_editor_service import (
     MidiEditorHttpServer,
     MidiEditorSessionState,
@@ -26,7 +27,7 @@ from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import _accept_url_drag_event, _extract_dropped_local_paths
 
-_MIDI_EXTS = {".mid", ".midi"}
+_MIDI_EXTS = set(MIDI_EXTENSIONS)
 _SF_EXTS = {".sf3", ".sf2", ".dls"}
 
 
@@ -35,6 +36,7 @@ class _MidiBridgeObject(QObject):
 
     open_midi_requested = Signal()
     save_as_requested = Signal()
+    default_midi_requested = Signal()
     open_audio_requested = Signal()
     reveal_file_requested = Signal()
     open_soundfont_downloader_requested = Signal()
@@ -46,6 +48,10 @@ class _MidiBridgeObject(QObject):
     @Slot()
     def requestOpenMidiDialog(self) -> None:  # noqa: N802
         self.open_midi_requested.emit()
+
+    @Slot()
+    def requestDefaultMidiApp(self) -> None:  # noqa: N802
+        self.default_midi_requested.emit()
 
     @Slot()
     def requestSaveAsDialog(self) -> None:  # noqa: N802
@@ -115,6 +121,7 @@ class MidiEditorPage(QWidget):
         self._last_dir = self.base_dir / "output"
 
         self._bridge.open_midi_requested.connect(self._on_open_midi_dialog)
+        self._bridge.default_midi_requested.connect(self._set_default_midi_app)
         self._bridge.save_as_requested.connect(self._on_save_as_dialog)
         self._bridge.open_audio_requested.connect(self._on_open_audio_dialog)
         self._bridge.reveal_file_requested.connect(self._on_reveal_current_file)
@@ -372,6 +379,17 @@ class MidiEditorPage(QWidget):
         )
         if chosen:
             self.open_midi_file(Path(chosen))
+
+    def _set_default_midi_app(self) -> None:
+        if os.name != "nt":
+            return
+        try:
+            uri = register_midi_app(self.base_dir)
+            if not QDesktopServices.openUrl(QUrl(uri)):
+                raise OSError("请在 Windows 设置的“默认应用”中搜索 Music2Idea。")
+            self.log_message.emit("请在系统设置中为 .mid 和 .midi 选择 Music2Idea。")
+        except OSError as exc:
+            QMessageBox.warning(self, "无法打开默认应用设置", str(exc))
 
     def _on_save_as_dialog(self) -> None:
         cur = self.session.get_current_midi_path()

@@ -426,6 +426,9 @@ class ScoreEditorApp {
         try {
           new window.QWebChannel(window.qt.webChannelTransport, (channel) => {
             this.bridge = channel.objects.midiBridge || null;
+            if (this.bridge?.requestDefaultMidiApp && navigator.userAgent.includes("Windows")) {
+              document.getElementById("default-midi-row").classList.remove("hidden");
+            }
             resolve();
           });
           return;
@@ -600,6 +603,12 @@ class ScoreEditorApp {
       if (this.bridge) this.bridge.requestSaveAsDialog();
       else this.saveDocument("");
     });
+
+    document.getElementById("btn-default-midi").onclick = () => {
+      this.el.morePopover.classList.add("hidden");
+      this.showToast("请在系统设置中为 .mid 和 .midi 选择 Music2Idea");
+      this.bridge?.requestDefaultMidiApp();
+    };
 
     this.el.btnReveal.addEventListener("click", () => {
       this.el.morePopover.classList.add("hidden");

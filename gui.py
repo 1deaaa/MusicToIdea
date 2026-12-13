@@ -41,6 +41,9 @@ def signal_launcher_ready() -> None:
 
 def main() -> int:
     """初始化配置、加载 PySide6 主题并启动 Music2Idea 主界面。"""
+    from core.midi_association import midi_argument
+
+    midi = midi_argument(sys.argv[1:])
     ensure_runtime_paths()
 
     from PySide6.QtCore import Qt, QTimer
@@ -94,7 +97,7 @@ def main() -> int:
         except Exception:
             pass
 
-    app = QApplication(sys.argv)
+    app = QApplication(sys.argv[:1] if midi else sys.argv)
     app.setApplicationName("Music2Idea")
     app_icon = build_svg_app_icon(resolve_app_logo_path(BASE_DIR))
     if not app_icon.isNull():
@@ -123,6 +126,8 @@ def main() -> int:
     )
     window.show()
     QTimer.singleShot(0, signal_launcher_ready)
+    if midi is not None:
+        QTimer.singleShot(0, lambda: window.open_midi_in_editor(str(midi), ""))
     return app.exec()
 
 

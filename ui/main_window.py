@@ -307,7 +307,7 @@ class MainWindow(QMainWindow):
         # ---- 跨页面信号联动 ----
         self.workspace_page.request_download_models.connect(self._on_request_download_models)
         self.workspace_page.request_open_model_center.connect(lambda: self.switch_page(self.TAB_MODELS))
-        self.workspace_page.request_open_midi_editor.connect(self._on_open_midi_in_editor)
+        self.workspace_page.request_open_midi_editor.connect(self.open_midi_in_editor)
         self.workspace_page.output_dir_changed.connect(self.midi_editor_page.set_output_dir)
         self.workspace_page.activity_changed.connect(self._on_sep_activity)
 
@@ -367,7 +367,7 @@ class MainWindow(QMainWindow):
 
             QTimer.singleShot(220, _activate_editor)
 
-    def _on_open_midi_in_editor(self, midi_path_str: str, ref_audio_str: str) -> None:
+    def open_midi_in_editor(self, midi_path_str: str, ref_audio_str: str) -> None:
         """切换至编曲台并自动载入指定 MIDI 及对应参考原声。"""
         self.switch_page(self.TAB_EDITOR)
         if midi_path_str:

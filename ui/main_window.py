@@ -471,7 +471,7 @@ class MainWindow(QMainWindow):
         return (
             f"显卡型号：{self.hw_info.gpu_name}\n"
             f"架构代际：{self.hw_info.gpu_arch} ({cc})\n"
-            f"可用显存：{self.hw_info.vram_gb:.1f} GB\n"
+            f"总显存：{self.hw_info.vram_gb:.1f} GB\n"
             f"推荐精度：{self.hw_info.recommended_precision}\n"
             f"ONNX CUDA：{'已就绪' if self.hw_info.onnx_cuda_available else 'CPU 极速回退'}"
         )

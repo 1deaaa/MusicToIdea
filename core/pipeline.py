@@ -12,7 +12,7 @@ import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from core.midi_pipeline import (
     PIANO_PEDAL_BAKE,
@@ -25,9 +25,10 @@ from core.midi_pipeline import (
     transcribe_stem_to_midi,
 )
 from core.model_catalog import (
+    GAME_VRAM_GB,
     MODEL_SPECS,
     MUSCRIPTOR_CPU_RAM_GB,
-    MUSCRIPTOR_VRAM_HALF_GB,
+    MUSCRIPTOR_VRAM_GB,
     OTHER_REFINE_SUPPORTED_MODES,
     SEPARATION_VRAM_PARAMS,
     WORKFLOW_MODES,
@@ -38,6 +39,8 @@ from core.model_catalog import (
     get_missing_models_for_mode,
     get_required_model_ids,
     get_model_status,
+    recommend_game_model,
+    recommend_muscriptor_variant,
 )
 
 
@@ -52,6 +55,7 @@ SUPPORTED_AUDIO_EXTENSIONS = {
     ".opus",
     ".aiff",
 }
+_WIENER_BLOCK_FRAMES = 2048
 
 
 class SeparationCancelledError(RuntimeError):
@@ -108,7 +112,7 @@ class SeparationConfig:
     merge_accompaniment: bool = True  # 仅 six_stem_direct 模式生效
     keep_debug_stems: bool = False  # 是否保留对比调试残余轨
     precision: str = "BF16"  # "BF16" | "FP16" | "FP32"
-    segment_size_override: int = 0  # 0 = 原生大窗, 1024 = 均衡, 512 = 省显存
+    segment_size_override: int = 0  # 0 = 原生大窗，正值覆盖分离模型分段
     enable_midi: bool = False
     midi_targets: Tuple[str, ...] = ("vocals", "piano", "drums", "guitar", "bass", "strings", "wind", "other")
     midi_merge_score: bool = True
@@ -286,19 +290,17 @@ def detect_hardware_info() -> HardwareInfo:
             else:
                 rec_precision = "FP32"
 
-            low_vram = vram_gb < 6.5
-            if vram_gb >= 10.0:
+            low_vram = vram_gb < 5.5
+            if vram_gb >= 9.5:
                 rec_preset = "max_perf"
                 rec_seg = 0
-                rec_muscriptor = "large" if vram_gb >= 12.0 else "medium"
-            elif vram_gb >= 6.5:
+            elif not low_vram:
                 rec_preset = "balanced"
-                rec_seg = 0
-                rec_muscriptor = "medium"
+                rec_seg = 768 if vram_gb < 7.5 else 1024
             else:
                 rec_preset = "low_vram"
                 rec_seg = 512
-                rec_muscriptor = "small"
+            rec_muscriptor = recommend_muscriptor_variant(vram_gb, rec_precision)
 
             short_gpu = gpu_name.replace("NVIDIA GeForce ", "").strip()
             summary = f"GPU: {short_gpu} ({vram_gb:.1f} GB · {arch_name} · {rec_precision})"
@@ -379,8 +381,9 @@ def resolve_preset_parameters(
             "muscriptor_variant": hw_info.recommended_muscriptor_variant,
         }
     if preset_id == "balanced":
-        seg = 1024 if (hw_info.vram_gb or 8.0) < 9.0 else 0
-        mus = "small" if (hw_info.vram_gb or 8.0) < 6.5 else "medium"
+        vram_gb = hw_info.vram_gb or 8.0
+        seg = (768 if vram_gb < 7.5 else 1024) if vram_gb < 9.5 else 0
+        mus = "small" if vram_gb < 5.5 else "medium"
         return {
             "precision": best_prec,
             "segment_size": seg,
@@ -440,6 +443,7 @@ def estimate_peak_vram(
 
     # 1. 分轨阶段峰值估算（各模型依次执行，取最大单模型峰值）
     sep_peak = 0.0
+    wiener_peak = 0.0
     effective_sep_mode = "six_stem_hybrid" if is_auto_sota_pipe else (
         mode_id if workflow_kind == "separate" else None
     )
@@ -457,6 +461,10 @@ def estimate_peak_vram(
             prec_scale = 1.0 if is_half else 1.72
             est_m = cuda_ctx_gb + w_gb * (1.0 if is_half else 1.45) + act_half_gb * seg_ratio * prec_scale + ov_extra
             sep_peak = max(sep_peak, est_m)
+        if refine_other_stems and effective_sep_mode in OTHER_REFINE_SUPPORTED_MODES:
+            # 2048 帧约合 24 秒双声道音频，以历史整段峰值折算并留出工作区余量。
+            wiener_peak = 0.9
+            sep_peak = max(sep_peak, wiener_peak)
 
     # 2. 转 MIDI 阶段峰值估算
     midi_peak = 0.0
@@ -473,22 +481,25 @@ def estimate_peak_vram(
         if "drums" in targets:
             midi_peak = max(midi_peak, 0.35 if hw_info.onnx_cuda_available else 0.15)
         if any(t in targets for t in ("vocals", "lead_vocals", "backing_vocals")):
-            midi_peak = max(midi_peak, 0.65 if hw_info.onnx_cuda_available else 0.25)
+            if hw_info.onnx_cuda_available:
+                game = get_best_available_game_model(models_dir, vram_gb=hw_info.vram_gb) if models_dir else None
+                game_id = game.spec.model_id if game else recommend_game_model(hw_info.vram_gb)
+                midi_peak = max(midi_peak, GAME_VRAM_GB[game_id])
+            if "vocals" in targets:
+                midi_peak = max(midi_peak, cuda_ctx_gb + 1.06)
 
         uses_muscriptor = any(
             t in ("auto", "full_mix", "guitar", "bass", "strings", "wind", "synth_misc", "other") for t in targets
         )
         if uses_muscriptor:
-            eff_var = muscriptor_variant
-            if eff_var == "auto":
-                if models_dir is not None:
-                    best_st = get_best_available_muscriptor_model(models_dir, "auto")
-                    if best_st is not None:
-                        eff_var = best_st.spec.model_id.replace("muscriptor_", "")
-                if eff_var == "auto":
-                    eff_var = hw_info.recommended_muscriptor_variant
-            mus_vram_half = MUSCRIPTOR_VRAM_HALF_GB.get(eff_var, 2.25)
-            mus_vram = cuda_ctx_gb + (mus_vram_half if is_half else mus_vram_half * 1.78)
+            eff_var = hw_info.recommended_muscriptor_variant if muscriptor_variant == "auto" else muscriptor_variant
+            if models_dir is not None:
+                best_st = get_best_available_muscriptor_model(
+                    models_dir, preferred_variant=muscriptor_variant, recommended_variant=eff_var,
+                )
+                if best_st is not None:
+                    eff_var = best_st.spec.model_id.removeprefix("muscriptor_")
+            mus_vram = MUSCRIPTOR_VRAM_GB.get(eff_var, MUSCRIPTOR_VRAM_GB["medium"])[0 if is_half else 1]
             midi_peak = max(midi_peak, mus_vram)
 
     total_peak = round(max(sep_peak, midi_peak), 1)
@@ -500,21 +511,23 @@ def estimate_peak_vram(
         status_note = "余量充足"
     elif ratio <= 0.95:
         risk = "tight"
-        status_note = "接近上限·建议均衡/省显存"
+        status_note = "接近上限 · 可选省显存预设或较小模型"
     else:
         risk = "exceed"
-        status_note = "可能爆显存·请切「省显存」"
+        status_note = "显存可能不足 · 建议省显存预设或较小模型"
 
     detail = ""
     if sep_peak > 0 and midi_peak > 0:
         detail = f"（分轨 {sep_peak:.1f}G / 扒谱 {midi_peak:.1f}G）"
+    if wiener_peak:
+        detail += f"（Wiener 分块约 {wiener_peak:.1f}G）"
     return VramEstimate(
         sep_peak_gb=round(sep_peak, 2),
         midi_peak_gb=round(midi_peak, 2),
         total_peak_gb=total_peak,
         available_gb=avail,
         risk_level=risk,
-        label_text=f"预计峰值显存 ≈ {total_peak:.1f} GB / 可用 {avail:.1f} GB{detail} · {status_note}",
+        label_text=f"预计峰值显存 ≈ {total_peak:.1f} GB / 总显存 {avail:.1f} GB{detail} · {status_note}",
     )
 
 
@@ -714,6 +727,59 @@ def evaluate_other_stem_presence(
     }
 
 
+def _wiener_project_torch(
+    other: "np.ndarray",
+    s_raw: "np.ndarray",
+    w_raw: "np.ndarray",
+    *,
+    has_s: bool,
+    has_w: bool,
+    power: float,
+    nperseg: int,
+    hop: int,
+    device: str,
+):
+    import numpy as np
+    import torch
+
+    n_samples = len(other)
+    strings_out = np.zeros_like(other, dtype=np.float32)
+    wind_out = np.zeros_like(other, dtype=np.float32)
+    block = _WIENER_BLOCK_FRAMES * hop
+    # 分析窗和合成窗都会跨越接缝。用整跳长的上下文计算，再仅保留块中央。
+    halo = ((nperseg + hop - 1) // hop) * hop
+    window = torch.hann_window(nperseg, periodic=True, device=device, dtype=torch.float32)
+    stft_params = dict(n_fft=nperseg, hop_length=hop, window=window, center=True)
+
+    def _project_block(left: int, right: int, keep: slice) -> None:
+        def _spectrum(audio):
+            wave = np.ascontiguousarray(audio[left:right].T, dtype=np.float32)
+            return torch.stft(torch.from_numpy(wave).to(device), return_complex=True, **stft_params)
+
+        z_o = _spectrum(other)
+        a_o = z_o.abs()
+        a_s = _spectrum(s_raw).abs() if has_s else torch.zeros_like(a_o)
+        a_w = _spectrum(w_raw).abs() if has_w else torch.zeros_like(a_o)
+        a_r = torch.clamp(a_o - 1.15 * (a_s + a_w), min=0.0)
+        p_s = a_s.pow_(power) if has_s else a_s
+        p_w = a_w.pow_(power) if has_w else a_w
+        denom = (p_s + p_w).add_(a_r.pow_(power)).add_(1e-10)
+
+        for present, source, output in ((has_s, p_s, strings_out), (has_w, p_w, wind_out)):
+            if present:
+                rec = torch.istft(z_o * (source / denom), length=right - left, **stft_params)
+                output[left + keep.start : left + keep.stop] = rec[:, keep].T.cpu().numpy()
+
+    with torch.no_grad():
+        for start in range(0, n_samples, block):
+            end = min(n_samples, start + block)
+            left = max(0, start - halo)
+            right = min(n_samples, end + halo)
+            _project_block(left, right, slice(start - left, end - left))
+
+    return strings_out, wind_out, (other - strings_out - wind_out).astype(np.float32)
+
+
 def _wiener_project_core(
     other: "np.ndarray",
     s_raw: "np.ndarray",
@@ -738,52 +804,16 @@ def _wiener_project_core(
         zeros = np.zeros_like(other, dtype=np.float32)
         return zeros, zeros.copy(), other.copy()
 
-    # 长音频优先走 PyTorch CUDA 复数谱 STFT/ISTFT（比 SciPy CPU 快 10~20× 且零 CPU 尖峰）
+    # GPU 仅保留当前块的频谱，整曲输出拼接在系统内存。
     if n_samples >= 65536:
         try:
             import torch
 
             if torch.cuda.is_available():
-                dev = torch.device("cuda")
-                with torch.no_grad():
-                    win_t = torch.hann_window(nperseg, periodic=True, device=dev, dtype=torch.float32)
-                    t_o = torch.from_numpy(np.ascontiguousarray(other.T, dtype=np.float32)).to(dev)
-                    z_o = torch.stft(t_o, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True)
-                    a_o = z_o.abs()
-
-                    if has_s:
-                        t_s = torch.from_numpy(np.ascontiguousarray(s_raw.T, dtype=np.float32)).to(dev)
-                        a_s = torch.stft(t_s, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True).abs()
-                    else:
-                        a_s = torch.zeros_like(a_o)
-
-                    if has_w:
-                        t_w = torch.from_numpy(np.ascontiguousarray(w_raw.T, dtype=np.float32)).to(dev)
-                        a_w = torch.stft(t_w, n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, return_complex=True).abs()
-                    else:
-                        a_w = torch.zeros_like(a_o)
-
-                    a_r = torch.clamp(a_o - 1.15 * (a_s + a_w), min=0.0)
-                    p_s = torch.pow(a_s, p) if has_s else torch.zeros_like(a_o)
-                    p_w = torch.pow(a_w, p) if has_w else torch.zeros_like(a_o)
-                    p_r = torch.pow(a_r, p)
-                    denom = p_s + p_w + p_r + 1e-10
-
-                    if has_s:
-                        rec_s = torch.istft(z_o * (p_s / denom), n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, length=n_samples)
-                        strings_out = rec_s.T.contiguous().cpu().numpy().astype(np.float32)
-                    else:
-                        strings_out = np.zeros_like(other, dtype=np.float32)
-
-                    if has_w:
-                        rec_w = torch.istft(z_o * (p_w / denom), n_fft=nperseg, hop_length=hop, win_length=nperseg, window=win_t, center=True, length=n_samples)
-                        wind_out = rec_w.T.contiguous().cpu().numpy().astype(np.float32)
-                    else:
-                        wind_out = np.zeros_like(other, dtype=np.float32)
-
-                    del t_o, z_o, a_o, a_s, a_w, a_r, p_s, p_w, p_r, denom
-                synth_misc = (other - strings_out - wind_out).astype(np.float32)
-                return strings_out, wind_out, synth_misc
+                return _wiener_project_torch(
+                    other, s_raw, w_raw, has_s=has_s, has_w=has_w, power=p,
+                    nperseg=nperseg, hop=hop, device="cuda",
+                )
         except Exception:
             pass
 

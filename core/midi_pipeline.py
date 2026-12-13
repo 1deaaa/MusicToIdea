@@ -46,10 +46,14 @@ from core.midi import (
     sanitize_track_notes,
 )
 from core.model_catalog import (
+    GAME_GPU_HEADROOM_GB,
+    GAME_VRAM_GB,
     MODEL_SPECS,
+    MUSCRIPTOR_VRAM_GB,
     get_best_available_game_model,
     get_best_available_muscriptor_model,
     get_model_status,
+    recommend_muscriptor_variant,
 )
 
 from core.midi.choir import VOCAL_ROLES
@@ -277,6 +281,16 @@ def _create_ort_session(onnx_path: str | Path, *, force_cpu: bool = False):
         # 无 GPU 或极轻量索引辅助图时限制 CPU 并发线程，避免 UI 与系统卡死在 100%
         opts.intra_op_num_threads = 1 if force_cpu else max(1, (os.cpu_count() or 4) // 2)
     return ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
+
+
+def _cuda_memory_gb(device: str | int) -> Tuple[Optional[float], Optional[float]]:
+    """读取指定设备的实时空闲显存和总显存，探测失败时返回未知。"""
+    try:
+        index = torch.device(device).index if isinstance(device, str) else device
+        free, total = torch.cuda.mem_get_info(index)
+        return free / 1024 ** 3, total / 1024 ** 3
+    except (RuntimeError, AssertionError):
+        return None, None
 
 
 # ==================== 0. 全曲共享主节拍分析入口 ====================
@@ -864,7 +878,13 @@ def transcribe_vocals_game(
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 OpenVPI GAME v1.0.3 ONNX 将人声干声转写为高精人声 MIDI。"""
-    st = get_best_available_game_model(models_dir)
+    if torch.cuda.is_available():
+        # ONNX Runtime 无法使用 PyTorch 分配器保留的空闲缓存。
+        torch.cuda.empty_cache()
+        free_gb, total_gb = _cuda_memory_gb(0)
+    else:
+        free_gb, total_gb = None, None
+    st = get_best_available_game_model(models_dir, vram_gb=total_gb, free_vram_gb=free_gb)
     if st is None:
         raise FileNotFoundError("本地未就绪 OpenVPI GAME v1.0.3 ONNX 模型，请先前往模型中心下载。")
 
@@ -893,9 +913,12 @@ def transcribe_vocals_game(
         )
         return export_canonical_tracks_to_midi([empty_vocal], out_midi_path, tempo_grid=tempo_grid)
 
-    enc = _create_ort_session(game_dir / "encoder.onnx")
-    seg = _create_ort_session(game_dir / "segmenter.onnx")
-    est = _create_ort_session(game_dir / "estimator.onnx")
+    force_cpu = free_gb is not None and free_gb < GAME_VRAM_GB[st.spec.model_id] + GAME_GPU_HEADROOM_GB
+    if force_cpu and log_cb:
+        log_cb(f"    [GAME ONNX] 当前空闲显存 {free_gb:.1f} GB，使用 CPU 转写。")
+    enc = _create_ort_session(game_dir / "encoder.onnx", force_cpu=force_cpu)
+    seg = _create_ort_session(game_dir / "segmenter.onnx", force_cpu=force_cpu)
+    est = _create_ort_session(game_dir / "estimator.onnx", force_cpu=force_cpu)
     # dur2bd / bd2dur 为 <10KB 纯索引换算辅助图，含动态 0 维 ReduceSum（CUDA EP 不支持），固定单线程 CPU 仅耗时 <0.1ms
     dur2bd = _create_ort_session(game_dir / "dur2bd.onnx", force_cpu=True)
     bd2dur = _create_ort_session(game_dir / "bd2dur.onnx", force_cpu=True)
@@ -1162,6 +1185,7 @@ def _iter_muscriptor_events_guarded(
     mask_instruments: Optional[List[str]] = None,
     use_prelude_forcing: bool = True,
     batch_size: int = 1,
+    log_cb: Optional[LogFn] = None,
     max_gen_len: int = 1024,
     max_tie_notes: int = 18,
     silent_chunk_db: float = -54.0,
@@ -1207,7 +1231,7 @@ def _iter_muscriptor_events_guarded(
     sr = 16000
     seg_dur = 5.0
     seg_samples = int(seg_dur * sr)
-    wav_t = torch.from_numpy(wave_agc_16k).float().unsqueeze(0).to(model._device)
+    wav_t = torch.from_numpy(wave_agc_16k).float().unsqueeze(0)
     total_samples = int(wav_t.shape[-1])
     num_chunks = max(1, math.ceil(total_samples / seg_samples))
 
@@ -1241,43 +1265,57 @@ def _iter_muscriptor_events_guarded(
         chunk_t = wav_t[:, s0:s1]
         if chunk_t.shape[-1] < seg_samples:
             chunk_t = F.pad(chunk_t, (0, seg_samples - chunk_t.shape[-1]))
-        return model._build_conditions(chunk_t, inst_group)[0]
+        return model._build_conditions(chunk_t.to(model._device), inst_group)[0]
+
+    def _decode_batch(indices: List[int]) -> List[List[int]]:
+        conds = [_chunk_cond(ci) for ci in indices]
+        bufs: List[List[int]] = [[] for _ in indices]
+        done = [False] * len(indices)
+        for step in model._model.generate(
+            prompt=None,
+            conditions=conds,
+            max_gen_len=max_gen_len,
+            use_sampling=False,
+            temp=1.0,
+            top_k=0,
+            top_p=0.0,
+            cfg_coef=1.0,
+            early_stop_on_token=eos_id,
+            beam_size=1,
+            forbidden_tokens=forbidden_tokens,
+        ):
+            row = step.tolist()
+            for j in range(len(indices)):
+                if not done[j]:
+                    tok = int(row[j])
+                    if tok == eos_id:
+                        done[j] = True
+                    else:
+                        bufs[j].append(tok)
+        return bufs
 
     def _raw_token_stream():
         if not use_prelude_forcing:
-            # 高速并发模式：仅将非静音块打包 batch_size 并发推理，按原时间顺序回流
+            # 批次成功后才接收音符，缩小批量重试时保持窗口顺序且不会重复写入。
             active_indices = [i for i, ok in enumerate(active_flags) if ok]
             chunk_tokens: Dict[int, List[int]] = {}
-            for b0 in range(0, len(active_indices), batch_size):
-                sub_idxs = active_indices[b0 : b0 + batch_size]
-                conds = [_chunk_cond(ci) for ci in sub_idxs]
-                n = len(sub_idxs)
-                bufs: List[List[int]] = [[] for _ in range(n)]
-                done = [False] * n
-                for step in model._model.generate(
-                    prompt=None,
-                    conditions=conds,
-                    max_gen_len=max_gen_len,
-                    use_sampling=False,
-                    temp=1.0,
-                    top_k=0,
-                    top_p=0.0,
-                    cfg_coef=1.0,
-                    early_stop_on_token=eos_id,
-                    beam_size=1,
-                    forbidden_tokens=forbidden_tokens,
-                ):
-                    row = step.tolist()
-                    for j in range(n):
-                        if done[j]:
-                            continue
-                        tok = int(row[j])
-                        if tok == eos_id:
-                            done[j] = True
-                        else:
-                            bufs[j].append(tok)
-                for j, ci in enumerate(sub_idxs):
-                    chunk_tokens[ci] = bufs[j]
+            offset = 0
+            limit = batch_size
+            while offset < len(active_indices):
+                indices = active_indices[offset : offset + limit]
+                try:
+                    tokens = _decode_batch(indices)
+                except torch.cuda.OutOfMemoryError:
+                    if len(indices) == 1:
+                        raise
+                    limit = len(indices) // 2
+                else:
+                    chunk_tokens.update(zip(indices, tokens))
+                    offset += len(indices)
+                    continue
+                torch.cuda.empty_cache()
+                if log_cb:
+                    log_cb(f"    [MuScriptor] 显存不足，批量降到 {limit} 后重试。")
             for i in range(num_chunks):
                 next_seek = (i + 1) * seg_dur if (i + 1) < num_chunks else None
                 yield ChunkBoundary(i * seg_dur, next_seek)
@@ -1368,6 +1406,34 @@ def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
     return torch.float32
 
 
+def _load_muscriptor_model(weights_path: Path, device: str, dtype: torch.dtype):
+    """在 CPU 完成权重加载和类型转换，再将单份模型送入 CUDA。"""
+    from muscriptor import TranscriptionModel
+
+    if torch.device(device).type != "cuda":
+        return TranscriptionModel.load_model(weights_path=weights_path, device=device, dtype=dtype)
+
+    model = TranscriptionModel.load_model(weights_path=weights_path, device="cpu", dtype=dtype)
+    target = torch.device(device)
+    model._model.to(target)
+    # muscriptor 0.4.0 的条件编码器另外保存设备，Module.to 不会更新这些字段。
+    model._device = target
+    provider = model._model.condition_provider
+    provider.device = target
+    for conditioner in provider.conditioners.values():
+        conditioner.device = target
+    return model
+
+
+def _muscriptor_batch_size(free_gb: Optional[float], dtype: torch.dtype) -> int:
+    """用模型驻留后的空闲显存给解码批次留余量。"""
+    budget = (free_gb or 0.0) / (2 if dtype == torch.float32 else 1)
+    for threshold, batch in ((8, 8), (5, 4), (3, 2)):
+        if budget >= threshold:
+            return batch
+    return 1
+
+
 def transcribe_muscriptor(
     audio_path: str | Path,
     out_midi_path: str | Path,
@@ -1390,30 +1456,25 @@ def transcribe_muscriptor(
     相比上游原生导出，本函数直接读取纯净秒数音符流，将多乐器正向条件与家族词表掩码彻底解耦以减少
     跨轨漂移与幻觉乐器，绕过双轨重复 set_tempo 与隐式 bar_offset 偏移，并补全频谱谐波力度与起音精修。
     """
-    from muscriptor import TranscriptionModel
     from muscriptor.events import NoteEndEvent, NoteStartEvent, ProgressEvent
     from muscriptor.models.lm import TorchAutocast
-
-    st = get_best_available_muscriptor_model(models_dir, preferred_variant=preferred_variant)
-    if st is None:
-        raise FileNotFoundError("本地未就绪 MuScriptor 模型权重，请先前往模型中心下载 small/medium/large。")
 
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     dtype = _resolve_muscriptor_dtype(precision, device)
+    is_cuda = torch.device(device).type == "cuda"
+    free_gb, total_gb = _cuda_memory_gb(device) if is_cuda else (None, None)
+    capacity = total_gb or 0.0
+    if free_gb is not None:
+        capacity = min(capacity, free_gb + 1.0)
+    recommended = recommend_muscriptor_variant(capacity, (precision or "FP16").upper())
+    st = get_best_available_muscriptor_model(
+        models_dir, preferred_variant=preferred_variant, recommended_variant=recommended,
+    )
+    if st is None:
+        raise FileNotFoundError("本地没有符合所选档位的 MuScriptor 权重，请先前往组件下载。")
     instruments = MUSCRIPTOR_INSTRUMENT_GROUPS.get(target_profile.lower())
-
-    if log_cb:
-        if instruments and len(instruments) > 1:
-            inst_text = f"家族掩码({len(instruments)}类 · 无偏条件解码)"
-        elif instruments:
-            inst_text = ", ".join(instruments)
-        else:
-            inst_text = "全乐器自动识别"
-        log_cb(
-            f"    [MuScriptor] 加载 {st.spec.short_name} ({device.upper()} · {str(dtype).split('.')[-1]}) | 策略：{inst_text}"
-        )
 
     # 先转为 16kHz mono float32 tensor，确保 mp3/m4a/aac/opus/flac 均可靠解码
     wave_16k = load_audio_resampled(audio_path, target_sr=16000, mono=True, base_dir=base_dir)
@@ -1450,13 +1511,34 @@ def transcribe_muscriptor(
     total_dur_s = len(wave_16k) / 16000.0
     model = None
     try:
-        model = TranscriptionModel.load_model(
-            weights_path=str(st.ckpt_path),
-            device=device,
-            dtype=dtype,
-        )
+        if is_cuda:
+            torch.cuda.empty_cache()
+            free_gb, _ = _cuda_memory_gb(device)
+            variant = st.spec.model_id.removeprefix("muscriptor_")
+            # Large 用单批次预算判断能否启动，界面仍展示高并发保守峰值。
+            half_gb, fp32_gb = (5.0, 9.0) if variant == "large" else MUSCRIPTOR_VRAM_GB[variant]
+            single_batch_gb = fp32_gb if dtype == torch.float32 else half_gb
+            if free_gb is not None and free_gb < single_batch_gb + 0.5:
+                if log_cb:
+                    log_cb(f"    [MuScriptor] 当前空闲显存 {free_gb:.1f} GB，改用 CPU。")
+                device, dtype, is_cuda = "cpu", torch.float32, False
+
+        try:
+            model = _load_muscriptor_model(st.ckpt_path, device, dtype)
+        except torch.cuda.OutOfMemoryError:
+            if not is_cuda:
+                raise
+        if model is None:
+            torch.cuda.empty_cache()
+            if log_cb:
+                log_cb("    [MuScriptor] CUDA 加载显存不足，改用 CPU。")
+            device, dtype, is_cuda = "cpu", torch.float32, False
+            model = _load_muscriptor_model(st.ckpt_path, device, dtype)
+
+        if log_cb:
+            log_cb(f"    [MuScriptor] 使用 {st.spec.short_name}（{device.upper()} · {str(dtype).split('.')[-1]}）")
         # 严格对齐 LMModel.autocast 与权重 dtype，避免 BF16 权重在 CUDA 上被误设为 FP16 autocast
-        if device == "cuda" and dtype in (torch.bfloat16, torch.float16):
+        if is_cuda and dtype in (torch.bfloat16, torch.float16):
             model._model.autocast = TorchAutocast(enabled=True, device_type="cuda", dtype=dtype)
         else:
             model._model.autocast = TorchAutocast(enabled=False)
@@ -1481,12 +1563,9 @@ def transcribe_muscriptor(
         # 弹拨/残余轨启用高速并发 batch + 静音跳过 + 5s 边界缝合，兼顾质量与 3~5 倍推理速度。
         use_pf = prof_key in ("wind", "strings", "vocals", "lead_vocals", "backing_vocals", "auto", "full_mix")
         fast_batch = 1
-        if not use_pf and device == "cuda":
-            try:
-                vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024 ** 3)
-                fast_batch = 8 if vram_gb >= 14.0 else (4 if vram_gb >= 10.0 else (2 if vram_gb >= 7.5 else 1))
-            except Exception:
-                fast_batch = 2
+        if not use_pf and is_cuda:
+            free_after_load, _ = _cuda_memory_gb(device)
+            fast_batch = _muscriptor_batch_size(free_after_load, dtype)
 
         # 直接采集音频零点对齐（t=0.0s）的纯净 NoteStart/NoteEnd 事件流
         open_notes: Dict[int, Tuple[int, bool, str, int, float]] = {}
@@ -1498,6 +1577,7 @@ def transcribe_muscriptor(
             instruments=instruments,
             use_prelude_forcing=use_pf,
             batch_size=fast_batch,
+            log_cb=log_cb,
         ):
             if isinstance(ev, ProgressEvent):
                 continue

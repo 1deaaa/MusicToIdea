@@ -298,6 +298,7 @@ def handle_models(ctx: CommandContext, args: argparse.Namespace) -> CommandResul
             refine_other_stems=bool(args.refine_other),
             muscriptor_variant=args.muscriptor_variant,
             recommended_muscriptor=rec_mus,
+            vram_gb=hw_info.vram_gb if hw_info else None,
         )
 
     explicit_ids = (
@@ -368,6 +369,7 @@ def handle_models(ctx: CommandContext, args: argparse.Namespace) -> CommandResul
                 refine_other_stems=bool(args.refine_other),
                 muscriptor_variant=args.muscriptor_variant,
                 recommended_muscriptor=rec_mus,
+                vram_gb=hw_info.vram_gb if hw_info else None,
             )
         ]
         midi_targets_summary.append(
@@ -575,6 +577,7 @@ def handle_download_model(ctx: CommandContext, args: argparse.Namespace) -> Comm
             refine_other_stems=bool(args.refine_other),
             muscriptor_variant=args.muscriptor_variant,
             recommended_muscriptor=rec_mus,
+            vram_gb=hw_info.vram_gb if hw_info else None,
         )
         for mid in target_res["required_model_ids"]:
             if mid not in requested_ids:
@@ -744,6 +747,7 @@ def handle_download_model(ctx: CommandContext, args: argparse.Namespace) -> Comm
             refine_other_stems=bool(args.refine_other),
             muscriptor_variant=args.muscriptor_variant,
             recommended_muscriptor=rec_mus,
+            vram_gb=hw_info.vram_gb if hw_info else None,
         )
 
     all_ok = len(failed) == 0

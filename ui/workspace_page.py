@@ -274,14 +274,14 @@ class WorkspacePage(QWidget):
         self._direct_midi_profile: str = "auto"
         self._output_format: str = "WAV"
         self._perf_preset: str = hw_info.recommended_preset
-        self._precision: str = hw_info.recommended_precision
-        self._segment_size_override: int = hw_info.recommended_segment_size
-        self._overlap: int = resolve_preset_parameters(self._perf_preset, hw_info)["overlap"]
+        preset_params = resolve_preset_parameters(self._perf_preset, hw_info)
+        self._precision = str(preset_params["precision"])
+        self._segment_size_override = int(preset_params["segment_size"])
+        self._overlap = int(preset_params["overlap"])
         self._hybrid_strategy: str = "parallel"
-        self._muscriptor_variant: str = "auto"
+        self._muscriptor_variant = str(preset_params["muscriptor_variant"]) if self._perf_preset == "low_vram" else "auto"
         self._game_language: str = "auto"
         self._piano_pedal_mode: str = "bake"
-        self._applying_preset: bool = False
 
         self._queued_files: List[Path] = []
         self._mode_cards: Dict[str, WorkflowModeCard] = {}
@@ -651,7 +651,7 @@ class WorkspacePage(QWidget):
         seg_flow.addWidget(seg_lbl)
 
         self.segment_selector = SlidingSegmentedControl(
-            [(0, "原生大窗"), (1024, "1024"), (512, "512 省显存")],
+            [(0, "原生大窗"), (1024, "1024"), (768, "768"), (512, "512 省显存")],
             initial_value=self._segment_size_override,
             compact=True,
         )
@@ -730,7 +730,7 @@ class WorkspacePage(QWidget):
 
         self.muscriptor_selector = SlidingSegmentedControl(
             [("auto", "自动"), ("small", "Small"), ("medium", "Medium"), ("large", "Large")],
-            initial_value="auto",
+            initial_value=self._muscriptor_variant,
             compact=True,
         )
         self.muscriptor_selector.selection_changed.connect(self._on_muscriptor_variant_changed)
@@ -1236,6 +1236,8 @@ class WorkspacePage(QWidget):
         route_rows = get_stem_sota_routing_table(
             self.models_dir,
             muscriptor_variant=self._muscriptor_variant,
+            vram_gb=self.hw_info.vram_gb,
+            recommended_variant=self.hw_info.recommended_muscriptor_variant,
         )
         route_text = " · ".join(f"{'✓' if ok else '○'}{stem}({model_name})" for stem, model_name, ok in route_rows)
         self.direct_sota_route_label.setText(f"当前扒谱引擎状态：{route_text}")
@@ -1247,6 +1249,7 @@ class WorkspacePage(QWidget):
             refine_other_stems=refine_other,
             muscriptor_variant=self._muscriptor_variant,
             recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
+            vram_gb=self.hw_info.vram_gb,
         )
         if not missing:
             self.direct_profile_status.setText("✓ 已就绪")
@@ -1300,6 +1303,7 @@ class WorkspacePage(QWidget):
             self.models_dir,
             muscriptor_variant=self._muscriptor_variant,
             recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
+            vram_gb=self.hw_info.vram_gb,
         )
         if not missing:
             self.midi_readiness_hint.setText("✓ 所选乐器扒谱引擎均已就绪")
@@ -1332,17 +1336,15 @@ class WorkspacePage(QWidget):
     def _on_preset_selected(self, preset: object) -> None:
         self._perf_preset = str(preset)
         vals = resolve_preset_parameters(self._perf_preset, self.hw_info)
-        self._applying_preset = True
-        try:
-            self._precision = str(vals["precision"])
-            self._segment_size_override = int(vals["segment_size"])
-            self._overlap = int(vals["overlap"])
-            self.precision_selector.set_current_value(self._precision, emit=False, animate=True)
-            self.segment_selector.set_current_value(self._segment_size_override, emit=False, animate=True)
-            self.overlap_selector.set_current_value(self._overlap, emit=False, animate=True)
-        finally:
-            self._applying_preset = False
-        self._update_vram_estimate()
+        self._precision = str(vals["precision"])
+        self._segment_size_override = int(vals["segment_size"])
+        self._overlap = int(vals["overlap"])
+        self.precision_selector.set_current_value(self._precision, emit=False, animate=True)
+        self.segment_selector.set_current_value(self._segment_size_override, emit=False, animate=True)
+        self.overlap_selector.set_current_value(self._overlap, emit=False, animate=True)
+        variant = str(vals["muscriptor_variant"])
+        self.muscriptor_selector.set_current_value(variant, emit=False, animate=True)
+        self._on_muscriptor_variant_changed(variant)
 
     def _on_precision_changed(self, prec: object) -> None:
         self._precision = str(prec)
@@ -1689,6 +1691,7 @@ class WorkspacePage(QWidget):
                 refine_other_stems=direct_refine,
                 muscriptor_variant=self._muscriptor_variant,
                 recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
+                vram_gb=self.hw_info.vram_gb,
             )
             if missing_midi:
                 prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
@@ -1766,6 +1769,7 @@ class WorkspacePage(QWidget):
                 self.models_dir,
                 muscriptor_variant=self._muscriptor_variant,
                 recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
+                vram_gb=self.hw_info.vram_gb,
             )
             if missing_midi:
                 dlg = MissingModelsDialog(

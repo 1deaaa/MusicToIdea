@@ -754,12 +754,13 @@ class PySide6UITests(unittest.TestCase):
                 # 默认根据 Ada 16GB 自动选择自动最强 + BF16
                 self.assertEqual(wp._precision, "BF16")
                 self.assertEqual(wp._perf_preset, "max_perf")
-                self.assertIn("可用 16.0 GB", wp.vram_estimate_label.text())
+                self.assertIn("总显存 16.0 GB", wp.vram_estimate_label.text())
 
                 # 切到省显存预设应联动分段与精细度
                 wp.perf_preset_selector.set_current_value("low_vram", emit=True, animate=False)
                 self.assertEqual(wp._segment_size_override, 512)
                 self.assertEqual(wp._overlap, 2)
+                self.assertEqual(wp._muscriptor_variant, "small")
 
                 # 切换至转 MIDI 乐谱模式：默认「整首歌」显示保留分轨选项，底层路由摘要收在进阶抽屉中
                 wp.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
@@ -804,6 +805,38 @@ class PySide6UITests(unittest.TestCase):
 
 
 class MidiAndHardwareTests(unittest.TestCase):
+    def test_model_selection_respects_vram_and_preset_limit(self) -> None:
+        from types import SimpleNamespace
+
+        from core.midi_pipeline import _muscriptor_batch_size
+        from core.model_catalog import (
+            get_best_available_game_model, get_best_available_muscriptor_model, recommend_game_model,
+        )
+        import torch
+
+        def status(mid, _models_dir):
+            return SimpleNamespace(spec=MODEL_SPECS[mid], is_ready=mid != "muscriptor_small")
+
+        with (
+            mock.patch("core.model_catalog.get_model_status", side_effect=status),
+            mock.patch("core.model_catalog.load_preferred_variants", return_value={}) as preferences,
+        ):
+            self.assertEqual(get_best_available_game_model(".", vram_gb=4).spec.model_id, "game_small")
+            self.assertEqual(get_best_available_game_model(".", vram_gb=6).spec.model_id, "game_medium")
+            self.assertEqual(
+                get_best_available_game_model(".", vram_gb=16, free_vram_gb=3.3).spec.model_id,
+                "game_medium",
+            )
+            self.assertIsNone(get_best_available_muscriptor_model(".", preferred_variant="small"))
+            preferences.return_value = {"game_group": "game_large"}
+            self.assertEqual(get_best_available_game_model(".", vram_gb=4).spec.model_id, "game_large")
+
+        self.assertEqual(_muscriptor_batch_size(8, torch.bfloat16), 8)
+        self.assertEqual(_muscriptor_batch_size(4, torch.bfloat16), 2)
+        self.assertEqual(_muscriptor_batch_size(4, torch.float32), 1)
+        self.assertEqual(_muscriptor_batch_size(None, torch.bfloat16), 1)
+        self.assertEqual(recommend_game_model(4), "game_small")
+
     """验证转 MIDI 乐谱模型目录、净度校验、纯 NumPy 算法、硬件探测与混血管线。"""
 
     def test_midi_catalog_licenses_and_validators(self) -> None:
@@ -1844,6 +1877,29 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
 
 
 class OtherRefinementTests(unittest.TestCase):
+    def test_wiener_blocks_match_whole_fft_on_unaligned_stereo_tail(self) -> None:
+        import numpy as np
+        from core.pipeline import _wiener_project_torch
+
+        rng = np.random.default_rng(805)
+        strings = rng.standard_normal((9173, 2), dtype=np.float32) * 0.2
+        wind = rng.standard_normal((9173, 2), dtype=np.float32) * 0.1
+        other = strings + wind + rng.standard_normal((9173, 2), dtype=np.float32) * 0.1
+
+        def project(frame_count, has_w):
+            with mock.patch("core.pipeline._WIENER_BLOCK_FRAMES", frame_count):
+                return _wiener_project_torch(
+                    other, strings, wind, has_s=True, has_w=has_w,
+                    power=2.0, nperseg=512, hop=131, device="cpu",
+                )
+
+        for has_w in (True, False):
+            with self.subTest(has_w=has_w):
+                whole = project(200, has_w)
+                blocked = project(11, has_w)
+                np.testing.assert_allclose(blocked, whole, rtol=2e-5, atol=2e-7)
+                np.testing.assert_allclose(sum(blocked), other, atol=1e-7)
+
     """验证 Other 轨细拆（弓弦乐 + 管乐 + 合成器杂项）复数谱投影、管线编排、MIDI 分组与 UI 联动。"""
 
     def test_wiener_projection_phase_conservation_and_separation(self) -> None:
@@ -2687,6 +2743,27 @@ class OtherRefinementTests(unittest.TestCase):
             )
             self.assertIsNotNone(recorded_cond_groups[-1])
             self.assertEqual(recorded_forbidden[-1], ["voice"])
+
+            attempted_sizes = []
+
+            def generate_with_memory_limit(*, conditions, **kwargs):
+                attempted_sizes.append(len(conditions))
+                if len(conditions) > 1:
+                    raise torch.cuda.OutOfMemoryError("模拟批量显存不足")
+                yield torch.tensor([1])
+
+            two_chunks = np.tile(sig, 3)
+            with (
+                mock.patch.object(fake_m._model, "generate", side_effect=generate_with_memory_limit),
+                mock.patch("torch.cuda.empty_cache") as empty_cache,
+            ):
+                list(
+                    _iter_muscriptor_events_guarded(
+                        fake_m, two_chunks, two_chunks, use_prelude_forcing=False, batch_size=2,
+                    )
+                )
+            self.assertEqual(attempted_sizes, [2, 1, 1])
+            empty_cache.assert_called_once()
 
 
 if __name__ == "__main__":

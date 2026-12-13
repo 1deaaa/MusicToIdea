@@ -180,17 +180,38 @@ SEPARATION_VRAM_PARAMS: Dict[str, Tuple[float, int, float]] = {
     "wind_mega53": (0.22, 1101, 1.05),
 }
 
-# MuScriptor 各档位半精度显存与纯 CPU 内存估算（GB）
-MUSCRIPTOR_VRAM_HALF_GB: Dict[str, float] = {
-    "small": 1.15,
-    "medium": 2.25,
-    "large": 4.95,
+# Large 沿用原加载路径的历史峰值作为预估，待新路径完成实卡复测后再校准。
+MUSCRIPTOR_VRAM_GB: Dict[str, Tuple[float, float]] = {
+    "small": (1.6, 2.5),
+    "medium": (2.7, 4.5),
+    "large": (13.9, 16.0),
 }
+GAME_VRAM_GB = {"game_small": 2.0, "game_medium": 2.68, "game_large": 3.05}
+GAME_RECOMMENDED_VRAM_GB = {"game_small": 4.0, "game_medium": 5.5, "game_large": 7.5}
+GAME_GPU_HEADROOM_GB = 0.5
+MUSCRIPTOR_LARGE_RECOMMENDED_VRAM_GB = 15.0
 MUSCRIPTOR_CPU_RAM_GB: Dict[str, float] = {
     "small": 2.2,
     "medium": 4.2,
     "large": 8.8,
 }
+
+
+def recommend_muscriptor_variant(vram_gb: float, precision: str) -> str:
+    """根据标称显存档位推荐自动选择的模型。"""
+    if vram_gb >= MUSCRIPTOR_LARGE_RECOMMENDED_VRAM_GB and precision in ("FP16", "BF16"):
+        return "large"
+    return "medium" if vram_gb >= 5.5 else "small"
+
+
+def recommend_game_model(vram_gb: Optional[float]) -> str:
+    """按标称显存档位推荐 GAME 下载版本，保留无硬件信息时的均衡默认。"""
+    if vram_gb is None:
+        return "game_medium"
+    return next(
+        (mid for mid in reversed(GAME_RECOMMENDED_VRAM_GB) if vram_gb >= GAME_RECOMMENDED_VRAM_GB[mid]),
+        "game_small",
+    )
 
 # 各模型实证效果、硬件资源与配置需求清单（严格依据项目 benchmark 与推理管线）
 MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
@@ -322,10 +343,10 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "game_small": {
         "effect_summary": "OpenVPI GAME v1.0.3（D3PM 离散扩散边界切分，Small 轻量版），支持中/粤/日/英人声旋律与音符边界识别，工程推理 F1 约 0.977–0.979。",
-        "vram_half_gb": 0.65,
-        "vram_fp32_gb": 0.65,
+        "vram_half_gb": GAME_VRAM_GB["game_small"],
+        "vram_fp32_gb": GAME_VRAM_GB["game_small"],
         "cpu_ram_gb": 0.25,
-        "min_vram_gb": 1.0,
+        "min_vram_gb": 4.0,
         "min_ram_gb": 2.0,
         "supports_cpu": True,
         "recommended_precision": "ONNX Runtime（有 CUDA 运行库优先 GPU，否则 CPU）",
@@ -336,24 +357,24 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "game_medium": {
         "effect_summary": "OpenVPI GAME v1.0.3 均衡推荐版（171.4 MB），D3PM 扩散边界切分与真假音音高稳定度明显高于 Small，工程 F1 约 0.977–0.979。",
-        "vram_half_gb": 0.65,
-        "vram_fp32_gb": 0.65,
+        "vram_half_gb": GAME_VRAM_GB["game_medium"],
+        "vram_fp32_gb": GAME_VRAM_GB["game_medium"],
         "cpu_ram_gb": 0.4,
-        "min_vram_gb": 1.0,
+        "min_vram_gb": 6.0,
         "min_ram_gb": 2.0,
         "supports_cpu": True,
         "recommended_precision": "ONNX Runtime（GPU/CPU 均可）",
-        "segment_tip": "自动静音切段推理，内存与显存占用均不到 1 GB。",
+        "segment_tip": "自动静音切段推理，显存会随切片长度变化。",
         "audio_requirements": "推荐输入纯净人声或主唱干声，支持中/粤/日/英四语种。",
         "dependencies": "onnxruntime + zip 自动解压校验",
         "config_tips": "日常流行/ACG/民谣人声主旋律扒谱均衡推荐。",
     },
     "game_large": {
         "effect_summary": "OpenVPI GAME v1.0.3 旗舰版（344.9 MB），对滑音、倚音、装饰音与颤音边界刻画最细，人声扒谱精度最高。",
-        "vram_half_gb": 0.85,
-        "vram_fp32_gb": 0.85,
+        "vram_half_gb": GAME_VRAM_GB["game_large"],
+        "vram_fp32_gb": GAME_VRAM_GB["game_large"],
         "cpu_ram_gb": 0.6,
-        "min_vram_gb": 1.5,
+        "min_vram_gb": 6.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
         "recommended_precision": "ONNX Runtime（GPU/CPU 均可）",
@@ -364,8 +385,8 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "muscriptor_small": {
         "effect_summary": "MuScriptor 100M 轻量版，支持 35+ 乐器条件锁定；在全曲一键模式下负责吉他/贝斯/弦乐/管乐/合成器等轨转写与全曲兜底。",
-        "vram_half_gb": 1.6,
-        "vram_fp32_gb": 2.5,
+        "vram_half_gb": MUSCRIPTOR_VRAM_GB["small"][0],
+        "vram_fp32_gb": MUSCRIPTOR_VRAM_GB["small"][1],
         "cpu_ram_gb": 2.2,
         "min_vram_gb": 3.0,
         "min_ram_gb": 4.0,
@@ -378,8 +399,8 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "muscriptor_medium": {
         "effect_summary": "MuScriptor 307M 均衡主力版，精度显著高于 Small 且耗时适中；支持吉他/贝斯/弦乐/管乐/合成器条件锁定。",
-        "vram_half_gb": 2.7,
-        "vram_fp32_gb": 4.5,
+        "vram_half_gb": MUSCRIPTOR_VRAM_GB["medium"][0],
+        "vram_fp32_gb": MUSCRIPTOR_VRAM_GB["medium"][1],
         "cpu_ram_gb": 4.2,
         "min_vram_gb": 6.0,
         "min_ram_gb": 8.0,
@@ -392,17 +413,17 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     "muscriptor_large": {
         "effect_summary": "MuScriptor 1.4B 旗舰版：372 曲 D_Test 上 Multi F1 47.8–48.2（约 2.2× 于 YourMT3+ 21.9）、Onset F1 60.4、Frame F1 72.4；对复音扫弦与复杂管弦编曲捕捉最强。",
-        "vram_half_gb": 5.4,
-        "vram_fp32_gb": 9.3,
+        "vram_half_gb": MUSCRIPTOR_VRAM_GB["large"][0],
+        "vram_fp32_gb": MUSCRIPTOR_VRAM_GB["large"][1],
         "cpu_ram_gb": 8.8,
-        "min_vram_gb": 10.0,
+        "min_vram_gb": 16.0,
         "min_ram_gb": 16.0,
         "supports_cpu": True,
-        "recommended_precision": "强制建议开启 BF16 / FP16（约 5.4 GB 显存；FP32 需 >9 GB 显存）",
+        "recommended_precision": "建议 BF16 / FP16；旧版 BF16 八批次峰值保留约 13.9 GB",
         "segment_tip": "内部按 5 秒切片推理，单曲耗时约为 Transkun 的 6.5–8.5 倍（100s+）。",
         "audio_requirements": "内部重采样至 16 kHz 单声道；吉他/贝斯/弦乐/管乐/其他轨最高精度首选。",
         "dependencies": "muscriptor==0.4.0 + safetensors + config.json",
-        "config_tips": "建议 ≥10–12 GB 显存显卡开启 BF16/FP16 使用；下载后可设为 muscriptor_group 工作默认。",
+        "config_tips": "建议 16 GB 显卡使用半精度；显存紧张时自动减少批量。",
     },
     "beat_this": {
         "effect_summary": "ISMIR 2024 基准：Ballroom Beat F1 97.5% / Downbeat 95.3%、GTZAN Beat F1 92.6% / Downbeat 85.4%；叠加本工程 RANSAC 稳态锁拍后 8/8 实测 100% 锁拍。",
@@ -1873,39 +1894,56 @@ def get_all_midi_model_statuses(models_dir: str | Path) -> Dict[str, ModelStatus
     return {mid: get_model_status(mid, models_dir) for mid in MIDI_MODEL_ORDER}
 
 
-def get_best_available_game_model(models_dir: str | Path) -> Optional[ModelStatus]:
-    """优先返回用户设为工作默认的 OpenVPI GAME ONNX 模型，否则按 Large -> Medium -> Small 回退。"""
+def get_best_available_game_model(
+    models_dir: str | Path,
+    *,
+    vram_gb: Optional[float] = None,
+    free_vram_gb: Optional[float] = None,
+) -> Optional[ModelStatus]:
+    """优先使用工作默认；自动选择时优先使用适合显存预算的已安装版本。"""
     pref_id = load_preferred_variants(models_dir).get("game_group")
-    if pref_id in ("game_large", "game_medium", "game_small"):
+    if pref_id in GAME_VRAM_GB:
         st = get_model_status(pref_id, models_dir)
         if st.is_ready:
             return st
+    fallback = None
     for mid in ("game_large", "game_medium", "game_small"):
         st = get_model_status(mid, models_dir)
-        if st.is_ready:
+        if not st.is_ready:
+            continue
+        fallback = st
+        if (vram_gb is None or vram_gb >= GAME_RECOMMENDED_VRAM_GB[mid]) and (
+            free_vram_gb is None or free_vram_gb >= GAME_VRAM_GB[mid] + GAME_GPU_HEADROOM_GB
+        ):
             return st
-    return None
+    return fallback
 
 
 def get_best_available_muscriptor_model(
     models_dir: str | Path,
     preferred_variant: str = "auto",
+    *,
+    recommended_variant: Optional[str] = None,
 ) -> Optional[ModelStatus]:
     """根据显式档位或用户在组件下载页设定的工作默认，返回本地已就绪的 MuScriptor 模型。"""
     pref = (preferred_variant or "auto").lower()
-    if pref in ("small", "medium", "large"):
-        cand = f"muscriptor_{pref}"
-        st = get_model_status(cand, models_dir)
-        if st.is_ready:
-            return st
+    if pref in MUSCRIPTOR_VRAM_GB:
+        # 手选及预设指定的档位同时是上限，缺失时只尝试更小的权重。
+        variants = tuple(MUSCRIPTOR_VRAM_GB)
+        candidates = tuple(reversed(variants[:variants.index(pref) + 1]))
     else:
         saved_pref = load_preferred_variants(models_dir).get("muscriptor_group")
         if saved_pref in ("muscriptor_small", "muscriptor_medium", "muscriptor_large"):
             st = get_model_status(saved_pref, models_dir)
             if st.is_ready:
                 return st
-    for mid in ("muscriptor_medium", "muscriptor_small", "muscriptor_large"):
-        st = get_model_status(mid, models_dir)
+        if recommended_variant in MUSCRIPTOR_VRAM_GB:
+            st = get_model_status(f"muscriptor_{recommended_variant}", models_dir)
+            if st.is_ready:
+                return st
+        candidates = ("medium", "small", "large")
+    for variant in candidates:
+        st = get_model_status(f"muscriptor_{variant}", models_dir)
         if st.is_ready:
             return st
     return None
@@ -1962,6 +2000,7 @@ def get_missing_models_for_midi_targets(
     *,
     muscriptor_variant: str = "auto",
     recommended_muscriptor: str = "muscriptor_medium",
+    vram_gb: Optional[float] = None,
 ) -> List[ModelSpec]:
     """检查给定转 MIDI 目标清单缺失的最优专精/通用模型（去重返回）。"""
     missing_ids: List[str] = []
@@ -1988,7 +2027,7 @@ def get_missing_models_for_midi_targets(
                     _add(drum_id)
         elif t in ("vocals", "lead_vocals", "backing_vocals"):
             if get_best_available_game_model(models_dir) is None:
-                _add("game_medium")
+                _add(recommend_game_model(vram_gb))
         else:
             if get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is None:
                 pref_id = (
@@ -2011,6 +2050,7 @@ def get_missing_models_for_direct_midi(
     refine_other_stems: bool = False,
     muscriptor_variant: str = "auto",
     recommended_muscriptor: str = "muscriptor_medium",
+    vram_gb: Optional[float] = None,
 ) -> List[ModelSpec]:
     """校验「一键转 MIDI」模式所需全套模型：
     - 全曲自动模式（默认 skip_separation=False）：需分轨(Leap Xe + SW-Fixed，开启细拆时加 Bowed Strings V2 + Wind Mega-53)
@@ -2034,6 +2074,7 @@ def get_missing_models_for_direct_midi(
             models_dir,
             muscriptor_variant=muscriptor_variant,
             recommended_muscriptor=recommended_muscriptor,
+            vram_gb=vram_gb,
         ):
             if spec.model_id not in seen:
                 seen.add(spec.model_id)
@@ -2045,6 +2086,7 @@ def get_missing_models_for_direct_midi(
         models_dir,
         muscriptor_variant=muscriptor_variant,
         recommended_muscriptor=recommended_muscriptor,
+        vram_gb=vram_gb,
     )
 
 
@@ -2052,13 +2094,17 @@ def get_stem_sota_routing_table(
     models_dir: str | Path,
     *,
     muscriptor_variant: str = "auto",
+    vram_gb: Optional[float] = None,
+    recommended_variant: Optional[str] = None,
 ) -> List[Tuple[str, str, bool]]:
     """返回各音轨与唯一最佳 SOTA 模型的对应关系及当前本地就绪状态。"""
     transkun_ready = get_model_status("transkun_v2", models_dir).is_ready
     enhanced = get_model_status("dettato_drums", models_dir).is_ready
     notes_ready = get_model_status("dettato_notes", models_dir).is_ready
-    game_st = get_best_available_game_model(models_dir)
-    mus_st = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant)
+    game_st = get_best_available_game_model(models_dir, vram_gb=vram_gb)
+    mus_st = get_best_available_muscriptor_model(
+        models_dir, preferred_variant=muscriptor_variant, recommended_variant=recommended_variant,
+    )
     return [
         ("钢琴轨", "Transkun V2", transkun_ready),
         ("鼓组轨", "ADTOF + Dettato", enhanced and get_model_status("adtof_drums", models_dir).is_ready),
@@ -2150,7 +2196,7 @@ def evaluate_model_hardware_fit(model_id: str, hw_info: Optional[Any]) -> Dict[s
         }
 
     need_vram = vram_half if rec_prec in ("BF16", "FP16") else vram_fp32
-    if model_id == "muscriptor_large" and avail_vram < 10.0:
+    if model_id == "muscriptor_large" and avail_vram < MUSCRIPTOR_LARGE_RECOMMENDED_VRAM_GB:
         return {
             "fit": "tight_or_exceed",
             "advice": f"当前显存 {avail_vram:.1f} GB，Large 预计占用 ≈ {need_vram:.1f} GB 显存，推荐改用 muscriptor_medium 或 muscriptor_small",
@@ -2165,14 +2211,19 @@ def evaluate_model_hardware_fit(model_id: str, hw_info: Optional[Any]) -> Dict[s
             "fit": "recommended" if extra else "ok",
             "advice": f"当前 {avail_vram:.1f} GB 显存下以 {rec_prec} 运行预计 ≈ {need_vram:.1f} GB{extra}",
         }
+    action = (
+        "建议选用较小模型或 CPU"
+        if model_id.startswith(("muscriptor_", "game_"))
+        else "建议开启省显存分段 512"
+    )
     if need_vram <= avail_vram * 0.96:
         return {
             "fit": "tight",
-            "advice": f"当前 {avail_vram:.1f} GB 显存接近上限（预计 ≈ {need_vram:.1f} GB），建议开启省显存分段 512",
+            "advice": f"当前 {avail_vram:.1f} GB 显存接近上限（预计 ≈ {need_vram:.1f} GB），{action}",
         }
     return {
         "fit": "tight_use_low_vram",
-        "advice": f"当前 {avail_vram:.1f} GB 显存偏紧（默认窗口需 ≈ {need_vram:.1f} GB），需配合分段 512 或回退 CPU",
+        "advice": f"当前 {avail_vram:.1f} GB 显存偏紧（预计 ≈ {need_vram:.1f} GB），{action}",
     }
 
 
@@ -2184,6 +2235,7 @@ def resolve_model_target_spec(
     refine_other_stems: bool = False,
     muscriptor_variant: str = "auto",
     recommended_muscriptor: str = "muscriptor_medium",
+    vram_gb: Optional[float] = None,
 ) -> Dict[str, Any]:
     """统一将工作流名或转 MIDI 目标解析为所需与缺失模型 ID 列表。"""
     raw = (target or "").strip().lower()
@@ -2259,22 +2311,25 @@ def resolve_model_target_spec(
             refine_other_stems=refine_other_stems,
             muscriptor_variant=muscriptor_variant,
             recommended_muscriptor=recommended_muscriptor,
+            vram_gb=vram_gb,
         )
         eff_mus = (
             f"muscriptor_{muscriptor_variant}"
             if muscriptor_variant in ("small", "medium", "large")
             else recommended_muscriptor
         )
+        game = get_best_available_game_model(models_dir, vram_gb=vram_gb) if midi_key in ("auto", "vocals") else None
+        game_id = game.spec.model_id if game else recommend_game_model(vram_gb)
         if midi_key == "auto":
             req_ids = list(
                 get_required_model_ids("six_stem_hybrid", refine_other_stems=refine_other_stems)
-            ) + ["transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", eff_mus]
+            ) + ["transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", game_id, eff_mus]
         elif midi_key == "piano":
             req_ids = ["transkun_v2"]
         elif midi_key == "drums":
             req_ids = ["adtof_drums", "dettato_drums"]
         elif midi_key == "vocals":
-            req_ids = ["game_medium", "dettato_notes"]
+            req_ids = [game_id, "dettato_notes"]
         else:
             req_ids = [eff_mus]
         # 去重保持顺序

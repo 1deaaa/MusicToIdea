@@ -1,12 +1,13 @@
-"""与独立参考谱做起音级比较。对齐只接收原声与参考谱，不访问预测结果。"""
+"""与独立参考谱比较起音及发声时值。对齐只接收原声与参考谱，不访问预测结果。"""
 
 from collections import defaultdict
 from collections.abc import Callable, Sequence
+from math import isfinite
 
 from core.midi.schema import CanonicalTrack
 
 
-def _groups(tracks, warp, percussion, collapse):
+def _groups(tracks, warp, percussion, collapse, start, end):
     groups = defaultdict(list)
     for tr in tracks:
         if tr.default_muted:
@@ -16,7 +17,9 @@ def _groups(tracks, warp, percussion, collapse):
         if not percussion and tr.is_drum:
             continue
         for n in tr.notes:
-            groups[0 if percussion else n.pitch].append(warp(n.start))
+            time = warp(n.start)
+            if start <= time < end:
+                groups[0 if percussion else n.pitch].append(time)
     for pitch, times in groups.items():
         times.sort()
         if collapse:
@@ -42,25 +45,95 @@ def match_onsets(reference, estimate, tolerance):
                 i += 1
     nr = sum(map(len, reference.values()))
     ne = sum(map(len, estimate.values()))
+    return _metrics(nr, ne, hits)
+
+
+def _metrics(nr, ne, hits):
     return {
-        "reference": nr, "estimate": ne, "matched": hits,
+        "reference": nr,
+        "estimate": ne,
+        "matched": hits,
         "precision": round(100 * hits / ne, 2) if ne else None,
         "recall": round(100 * hits / nr, 2) if nr else None,
         "f1": round(200 * hits / (nr + ne), 2) if nr + ne else None,
     }
 
 
+def _activity(tracks, warp, start, end):
+    """将同度齐奏合并为互斥的 50 毫秒帧区间。跨入片段的长音仍计入发声时长。"""
+    intervals = defaultdict(list)
+    for tr in tracks:
+        if tr.default_muted or tr.is_drum:
+            continue
+        for n in tr.notes:
+            left = round(max(start, warp(n.start)) * 20)
+            right = round(min(end, warp(n.end)) * 20)
+            if right > left:
+                intervals[n.pitch].append((left, right))
+    for pitch, rows in intervals.items():
+        merged = []
+        for left, right in sorted(rows):
+            if merged and left <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(right, merged[-1][1]))
+            else:
+                merged.append((left, right))
+        intervals[pitch] = merged
+    return intervals
+
+
+def _compare_activity(a, b):
+    def length(rows):
+        return sum(right - left for seq in rows.values() for left, right in seq)
+
+    hits = 0
+    for pitch in a.keys() & b.keys():
+        left, right = a[pitch], b[pitch]
+        i = j = 0
+        while i < len(left) and j < len(right):
+            x, y = left[i], right[j]
+            hits += max(0, min(x[1], y[1]) - max(x[0], y[0]))
+            if x[1] <= y[1]:
+                i += 1
+            else:
+                j += 1
+    return dict(frame_ms=50, **_metrics(length(a), length(b), hits))
+
+
 def compare_scores(
-    reference: Sequence[CanonicalTrack], estimate: Sequence[CanonicalTrack],
+    reference: Sequence[CanonicalTrack],
+    estimate: Sequence[CanonicalTrack],
     warp: Callable[[float], float] = float,
+    *,
+    start=0.0,
+    end=None,
+    program=None,
 ) -> dict:
-    report = {}
-    for label, percussion, collapse in (
-        ("pitched", False, False), ("unique_pitch", False, True), ("percussion", True, True),
+    if (
+        not isfinite(start)
+        or start < 0
+        or (end is not None and (not isfinite(end) or end <= start))
     ):
-        a = _groups(reference, warp, percussion, collapse)
-        b = _groups(estimate, float, percussion, collapse)
-        report[label] = {str(ms): match_onsets(a, b, ms / 1000) for ms in (50, 100, 200)}
+        raise ValueError("请使用有效秒数，结束时刻须大于非负的开始时刻。")
+    if program is not None:
+        if not 0 <= program <= 127:
+            raise ValueError("GM 音色编号应为 0 到 127。")
+        reference = [t for t in reference if not t.is_drum and t.program == program]
+        estimate = [t for t in estimate if not t.is_drum and t.program == program]
+    report = {"scope": dict(start=start, end=end, program=program)}
+    end = float("inf") if end is None else end
+    for label, percussion, collapse in (
+        ("pitched", False, False),
+        ("unique_pitch", False, True),
+        ("percussion", True, True),
+    ):
+        a = _groups(reference, warp, percussion, collapse, start, end)
+        b = _groups(estimate, float, percussion, collapse, start, end)
+        report[label] = {
+            str(ms): match_onsets(a, b, ms / 1000) for ms in (50, 100, 200)
+        }
+    report["pitch_activity"] = _compare_activity(
+        _activity(reference, warp, start, end), _activity(estimate, float, start, end)
+    )
     return report
 
 
@@ -107,8 +180,13 @@ def align_reference(reference: Sequence[CanonicalTrack], audio_path):
     import soxr
     from scipy.ndimage import uniform_filter1d
 
-    notes = [n for tr in reference if not tr.is_drum and not tr.default_muted
-             for n in tr.notes if 24 <= n.pitch < 108]
+    notes = [
+        n
+        for tr in reference
+        if not tr.is_drum and not tr.default_muted
+        for n in tr.notes
+        if 24 <= n.pitch < 108
+    ]
     if not notes:
         raise ValueError("对齐需要可用的有调声部，纯鼓谱请直接使用同时间轴参考。")
     frames = round(max(n.end for n in notes) * 20) + 1
@@ -119,13 +197,17 @@ def align_reference(reference: Sequence[CanonicalTrack], audio_path):
     mono = soxr.resample(wave.mean(axis=1), sr, 12800)
     if len(mono) < 12800 or np.max(np.abs(mono)) < 1e-5:
         raise ValueError("原声音频太短或静音，无法对齐。")
-    z = np.abs(librosa.cqt(mono, sr=12800, hop_length=640, fmin=librosa.midi_to_hz(24), n_bins=84))
+    z = np.abs(
+        librosa.cqt(
+            mono, sr=12800, hop_length=640, fmin=librosa.midi_to_hz(24), n_bins=84
+        )
+    )
     z = np.sqrt(z / np.maximum(z.mean(axis=1, keepdims=True), 1e-5))
-    z = np.maximum(z - uniform_filter1d(z, 9, axis=0) * .8, 0)
+    z = np.maximum(z - uniform_filter1d(z, 9, axis=0) * 0.8, 0)
     score = np.zeros((84, frames), np.float32)
     for note in notes:
         first = round(note.start * 20)
-        score[note.pitch - 24, first:max(round(note.end * 20), first + 1)] = 1
+        score[note.pitch - 24, first : max(round(note.end * 20), first + 1)] = 1
     for values in (score, z):
         values /= np.maximum(np.linalg.norm(values, axis=0), 1e-6)
     path = _alignment_path(score, z)

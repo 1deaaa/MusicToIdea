@@ -82,7 +82,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
             "candidates": key.top_candidates,
         },
         "tracks": track_rows,
-        "review": {k: len(score.review.get(k, [])) for k in ("notes", "changes")},
+        "review": {k: len(score.review.get(k, [])) for k in ("notes", "changes", "held")},
         "active_track_index": active_track_idx,
         "active_track_name": score.tracks[active_track_idx].name if 0 <= active_track_idx < len(score.tracks) else "",
         "playhead": {"sec": round(playhead_sec, 3), "bar_beat": format_bar_beat(ph_bar, ph_beat)},
@@ -115,8 +115,10 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
     lines.append("\n### 轨道清单")
     if any(data["review"].values()):
         counts = data["review"]
-        lines.append(f"转谱时留存 {counts['notes']} 个静默候选、{counts['changes']} 条归属处理记录。"
+        lines.append(f"转谱时留存 {counts['notes']} 个待补音、{counts['changes']} 条归属处理记录。"
                      "按范围查 review 或 review --kind changes。")
+        if counts["held"]:
+            lines.append(f"原轨暂存 {counts['held']} 个音，默认不发声。用 review --kind held 查询与预听，勿按漏音重复添加。")
     for row in track_rows:
         flags = [f"GM {row['program']}"]
         if row["muted"]:

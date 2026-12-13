@@ -1,5 +1,5 @@
 // 临时乐句只在用户采纳后写入当前文档。
-export function showPhrase(app, params) {
+export function showPhrase(app, params, onRestore = null) {
   app.closePhrase?.();
   const doc = app.doc;
   const track = app._activeTrack();
@@ -19,8 +19,12 @@ export function showPhrase(app, params) {
   document.body.append(card);
   const [dismiss, play, add, replace] = card.querySelectorAll("button");
   if (params.reference) {
-    card.querySelector("b").textContent = "补音参考";
+    card.querySelector("b").textContent = onRestore ? "暂存原音" : "补音参考";
     card.querySelector("span").textContent = begin.toFixed(1) + " 秒起 · " + notes.length + " 音";
+    if (onRestore) {
+      add.textContent = "恢复到原轨";
+      card.querySelector("span").textContent = params.name + " · " + begin.toFixed(1) + " 秒 · " + notes.length + " 音";
+    }
     replace.remove();
   }
   const ids = new Set(params.source_ids || []);
@@ -76,6 +80,7 @@ export function showPhrase(app, params) {
   };
   add.onclick = () => {
     close();
+    if (onRestore) return onRestore();
     if (doc === app.doc) app._handleRemoteUiCommand("add_draft_track", { ...params, preview: false });
   };
   replace.onclick = () => {

@@ -62,6 +62,40 @@ class ReviewCommand(unittest.TestCase):
         self.assertFalse(self.call("--selection").ok)
         self.assertFalse(self.call("--kind", "changes", "--preview").ok)
 
+    def test_restore_specific_held_notes(self):
+        held = dict(
+            source="圆号",
+            program=60,
+            start=0.6,
+            end=1,
+            pitch=64,
+            velocity=54,
+            stem=0.1,
+            mix=0.01,
+        )
+        self.score.review["held"] = [
+            dict(held, start=2, end=3),
+            held,
+            dict(held, pitch=60),
+        ]
+        query = ["--kind", "held", "--selection"]
+        rows = self.call(*query).data["rows"]
+        self.assertEqual({r["id"] for r in rows}, {"h2", "h3"})
+        for ids, version in (
+            ("h2", "old"),
+            ("h1", "v1"),
+            ("h3", "v1"),
+            ("h2,h2", "v1"),
+        ):
+            self.assertFalse(
+                self.call(*query, "--restore", ids, "--version", version).ok
+            )
+        self.score.live_client.send_ui_command.assert_not_called()
+        self.assertTrue(self.call(*query, "--restore", "h2", "--version", "v1").ok)
+        self.score.live_client.send_ui_command.assert_called_once_with(
+            "restore_held", {"indices": [1], "document_version": "v1"}
+        )
+
     def test_read_only(self):
         self.assertEqual(self.call("--bars", "2").data["total"], 1)
         self.assertEqual(

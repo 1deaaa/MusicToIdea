@@ -2,7 +2,7 @@
 
 import numpy as np
 
-# 仅供管弦短音复听排序，未校准为错误概率。
+# 管弦短音的可恢复暂存阈值，未校准为错误概率。
 MIX_LIMIT = 0.05
 STEM_LIMIT = 0.20
 
@@ -119,6 +119,6 @@ def weak_sources(start, end, mix, stem):
 
 
 def weak_pair(start, end, mix, stem):
-    """两路都缺乏音高支持的短音。分数仅用于安排试听顺序。"""
+    """两路都缺乏音高支持的短音。供原轨暂存与复听。"""
     a, b = weak_sources(start, end, mix, stem)
     return a & b

@@ -1241,8 +1241,8 @@ def _iter_muscriptor_events_guarded(
       1. 对多乐器候选池（`len(instruments) > 1`），默认设 `cond_instruments=None`（零正向催眠）、
          `mask_instruments=instruments`（仅禁止越出本分轨物理大类的词元，避免模型先验把长笛/竖琴塌缩为 voice/guitar）；
       2. 仅对单一确切乐器轨（`len(instruments) == 1`，如 `["voice"]`、`["drums"]`）同时保留正向条件与掩码；
-    - 持续发声类轨（Wind/Strings/Vocals）：配合 `use_prelude_forcing=True`，在无正向催眠干扰下原生 tie
-      可将 5s 跨轨跳变清零并将虚高子轨收敛至真实编制；
+    - 持续发声类轨（Wind/Strings/Vocals）沿用上窗未结束音，减少切片边界处的突变。
+      该策略也可能延续误认的乐器，须独立核对音色和持续时长。
     - 弹拨/残余类轨（Guitar/Bass/Synth_Misc）：启用高速并发 batch + 静音块跳过 + 5s 边界缝合。
     """
     eff_mask = mask_instruments if mask_instruments is not None else instruments
@@ -1452,7 +1452,7 @@ def transcribe_muscriptor(
 ) -> Path:
     """使用 MuScriptor（本地 safetensors + 解耦无偏解码 + 统一后处理管线）转写多乐器至标准 SMF-1 MIDI。
 
-    相比上游原生导出，本函数直接读取纯净秒数音符流，将多乐器正向条件与家族词表掩码彻底解耦以消灭
+    相比上游原生导出，本函数直接读取纯净秒数音符流，将多乐器正向条件与家族词表掩码彻底解耦以减少
     跨轨漂移与幻觉乐器，绕过双轨重复 set_tempo 与隐式 bar_offset 偏移，并补全频谱谐波力度与起音精修。
     """
     from muscriptor import TranscriptionModel
@@ -1542,7 +1542,7 @@ def transcribe_muscriptor(
             target_profile=target_profile,
             mix_wave_16k=mix_wave_16k,
         )
-        # 持续发声管弦/人声轨启用防熔断 prelude_forcing=True 消除 5s 截断与跨轨乱跳；
+        # 持续发声管弦/人声轨启用防熔断 prelude_forcing=True 缓解 5s 截断与跨轨乱跳；
         # 弹拨/残余轨启用高速并发 batch + 静音跳过 + 5s 边界缝合，兼顾质量与 3~5 倍推理速度。
         use_pf = prof_key in ("wind", "strings", "vocals", "lead_vocals", "backing_vocals", "auto", "full_mix")
         fast_batch = 1
@@ -1694,6 +1694,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     from core.midi.ensemble import has_ensemble, review_ensemble
     from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.ownership import resolve_brass
+    from core.midi.held import HeldReview
     from core.midi.recovery import recover_missing
     from core.midi.review import ReviewedScore
     from core.midi.stereo import stereo_candidates
@@ -1719,8 +1720,16 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
         def detector():
             return load_detector(status.ckpt_path)
 
-        def detect(wave):
-            return list(detect_candidates(wave, status.ckpt_path, check_cancelled, detector=detector))
+        ensemble = has_ensemble(merged) and all(
+            paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
+        )
+        held = HeldReview(merged) if ensemble else None
+
+        def detect(wave, role=None):
+            observer = held.observer(role) if held and role else None
+            return list(detect_candidates(
+                wave, status.ckpt_path, check_cancelled, detector=detector, observe=observer,
+            ))
 
         # 多个有调声部可用时再比对侧声道，鼓组与单轨独奏不触发额外推理。
         stereo = sum(bool(t.notes) and not t.is_drum and not t.default_muted for t in merged) >= 2
@@ -1732,7 +1741,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if log_cb:
                 log_cb(f"    [Dettato] 复核原声起音与音尾：{Path(audio_path).name}")
             mid, side = (reference or MixReference(audio_path, base_dir)).channels
-            return detect(mid), side if stereo else None
+            return detect(mid, "mix"), side if stereo else None
 
         def events():
             return ((n.pitch, n.start) for n in mixture()[0])
@@ -1746,15 +1755,13 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb:
                     log_cb("    [Dettato] 核对侧声道的持续音与独立起音…")
                 side_hits = detect(side)
-        if has_ensemble(merged) and all(
-            paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
-        ) and mixture()[0]:
+        if held and mixture()[0]:
             mix = mixture()[0]
             wind_wave = load(paths["wind"])
-            wind = detect(wind_wave)
+            wind = detect(wind_wave, "wind")
             if wind:
                 strings_wave = load(paths["strings"])
-                stems = {"wind": wind, "strings": detect(strings_wave)}
+                stems = {"wind": wind, "strings": detect(strings_wave, "strings")}
                 restored = review_ensemble(tracks, mix, stems, wind_wave)
                 if side_hits:
                     restored = reconcile_sustains(restored, mix, side_hits, stems)
@@ -1772,8 +1779,16 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             stereo_candidates(tracks, mix, side_hits, observations=notes)
             if log_cb:
                 log_cb(f"    [MIDI] 另存 {len(notes)} 个补音参考，默认不发声")
-        if notes or changes:
-            return ReviewedScore(tracks, {"notes": notes, "changes": changes})
+        # 补音检索先看未暂存的完整谱面，避免同一音同时列为补音和原轨暂存。
+        records = {"notes": notes, "changes": changes}
+        if held:
+            tracks, parked = held.apply(tracks)
+            if parked:
+                records["held"] = parked
+                if log_cb:
+                    log_cb(f"    [MIDI] 原曲和分轨均弱的短音 {len(parked)} 个已静默保留，可在钢琴窗恢复原轨")
+        if any(records.values()):
+            return ReviewedScore(tracks, records)
         return tracks
 
     return review

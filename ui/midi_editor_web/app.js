@@ -438,7 +438,7 @@ class ScoreEditorApp {
   }
 
   _wireCallbacks() {
-    this.review = bindReview(this, showPhrase);
+    this.review = bindReview(this, showPhrase, programShortName);
     this.audioEngine.bindCallbacks({
       getDocument: () => this.review.playback(this.doc),
       onPlaybackStop: () => this._syncPlayButton(false),
@@ -1877,6 +1877,7 @@ class ScoreEditorApp {
     return JSON.stringify({
       tempo_grid: this.doc.tempo_grid,
       tracks: this.doc.tracks,
+      held: this.doc.review?.held,
       activeTrackIndex: this.activeTrackIndex,
     });
   }
@@ -1899,6 +1900,8 @@ class ScoreEditorApp {
     const prev = JSON.parse(this.undoStack.pop());
     this.doc.tempo_grid = prev.tempo_grid;
     this.doc.tracks = prev.tracks;
+    if (prev.held) this.doc.review.held = prev.held;
+    this._recalcDuration();
     this.activeTrackIndex = Math.min(prev.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
     this.roll.markAgent([]);
@@ -1917,6 +1920,8 @@ class ScoreEditorApp {
     const next = JSON.parse(this.redoStack.pop());
     this.doc.tempo_grid = next.tempo_grid;
     this.doc.tracks = next.tracks;
+    if (next.held) this.doc.review.held = next.held;
+    this._recalcDuration();
     this.activeTrackIndex = Math.min(next.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
     this.roll.markAgent([]);
@@ -2135,6 +2140,8 @@ class ScoreEditorApp {
       return;
     }
 
+    if (action === "restore_held") return this.review.held.remote(params, true);
+    if (action === "preview_held") return this.review.held.remote(params);
     if (action === "focus_range") {
       const tIdx = typeof params.track_index === "number" ? params.track_index : this.activeTrackIndex;
       if (tIdx >= 0 && tIdx < this.doc.tracks.length && tIdx !== this.activeTrackIndex) {

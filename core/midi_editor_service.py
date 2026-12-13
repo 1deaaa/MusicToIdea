@@ -248,6 +248,8 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
     )
 
     return {
+        # 同路径重开后暂存编号可能已变，不能沿用上次打开时的恢复请求。
+        "edit_version": secrets.token_hex(16),
         "file_path": str(path),
         "file_name": path.name,
         "ticks_per_beat": 480,

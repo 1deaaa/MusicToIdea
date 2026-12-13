@@ -563,12 +563,15 @@ html, body {
   cursor: pointer;
 }
 
+#held-bar { flex-wrap:wrap; justify-content:flex-start; background:var(--paper-sheet); }
+#held-source { min-width:0; flex:1 1 60%; color:inherit; background:var(--paper-folio); border:1px solid var(--barline); border-radius:3px; font:inherit; padding:3px; }
+#held-restore { margin-left:auto }
 #review-bar {
   background: var(--paper-sheet);
   flex-wrap: wrap;
 }
 #review-count { margin-right: auto; font-family: var(--font-serif); }
-#review-overlay[aria-pressed="true"] {
+#held-overlay[aria-pressed="true"], #review-overlay[aria-pressed="true"] {
   color: var(--paper-folio);
   background: var(--brass-note);
 }

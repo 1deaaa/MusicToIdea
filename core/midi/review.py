@@ -1,8 +1,8 @@
-"""将只读的原声复核记录随谱携带，不创建可发声轨道。"""
+"""将原声复核记录和可恢复的暂存音随谱携带，不创建可发声轨道。"""
 
-from dataclasses import dataclass
 import json
 import math
+from dataclasses import dataclass
 
 from .schema import CanonicalTrack
 
@@ -32,7 +32,8 @@ _CHANGE = (
     "mix_onset",
     "overlap",
 )
-_FIELDS = {"notes": _NOTE, "changes": _CHANGE}
+_HELD = ("pitch", "start", "end", "velocity", "source", "program", "mix", "stem")
+_FIELDS = {"notes": _NOTE, "changes": _CHANGE, "held": _HELD}
 
 
 def _valid(row, kind):
@@ -54,6 +55,14 @@ def _valid(row, kind):
         and row["end"] > row["start"]
     ):
         return False
+    if kind == "held":
+        return (
+            integer("program", 0)
+            and isinstance(row.get("source"), str)
+            and 0 < len(row["source"]) <= 256
+            and number("mix", 0, 1)
+            and number("stem", 0, 1)
+        )
     if kind == "notes":
         return type(row.get("octave")) is bool
     return (

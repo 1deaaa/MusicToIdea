@@ -42,6 +42,7 @@ def detect_candidates(
     check_cancelled: Callable[[], None] | None = None,
     *,
     detector=None,
+    observe=None,
 ) -> Iterator[Candidate]:
     """以重叠窗做局部复核，分段核心区互斥，不重复计入接缝音符。"""
     if not wave.size or np.max(np.abs(wave)) < 1e-5:
@@ -55,6 +56,8 @@ def detect_candidates(
         end = min(start + step, len(wave))
         left = max(0, start - 8 * sr)
         maps, _ = model.run(wave[left : end + 8 * sr])
+        if observe is not None:
+            observe(maps, model.hop, left / sr, start / sr, end / sr, len(wave) / sr)
         notes = model.notes(maps)
         for pitch, t, end_time, confidence in zip(
             notes["pitch"], notes["onset"], notes["offset"], notes["conf"]

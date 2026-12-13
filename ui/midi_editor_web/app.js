@@ -177,6 +177,7 @@ class ScoreEditorApp {
       saveDocument: (targetPath = "") => this.saveDocument(targetPath),
       stopPlayback: () => this.stopPlayback(),
       setMaximizedVisual: (active) => this._syncMaximizeButton(Boolean(active)),
+      selectTrackNotes: () => this._selectTrackNotes(),
       getDirtyState: () => this.isDirty,
       getAudioEngine: () => this.audioEngine,
     };
@@ -800,6 +801,15 @@ class ScoreEditorApp {
     });
   }
 
+  _selectTrackNotes() {
+    const tr = this._activeTrack();
+    if (!tr) return;
+    this.roll.selectedIds = new Set(tr.notes.map(n => n.id));
+    this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
+    this.roll.requestRender();
+    this._scheduleUiContextSync(false, true);
+  }
+
   _bindKeyboard() {
     window.addEventListener("keydown", (e) => {
       const tag = (e.target?.tagName || "").toLowerCase();
@@ -852,13 +862,7 @@ class ScoreEditorApp {
       }
       if (ctrl && e.key.toLowerCase() === "a") {
         e.preventDefault();
-        const tr = this._activeTrack();
-        if (tr) {
-          this.roll.selectedIds = new Set(tr.notes.map((n) => n.id));
-          this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
-          this.roll.requestRender();
-          this._scheduleUiContextSync(false);
-        }
+        this._selectTrackNotes();
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {

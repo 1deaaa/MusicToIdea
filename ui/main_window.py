@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QPushButton,
     QMessageBox,
     QSizePolicy,
     QVBoxLayout,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from core.model_catalog import MIDI_MODEL_ORDER, MODEL_ORDER, get_all_model_statuses
 from core.pipeline import HardwareInfo
+from ui.ai_guide import GuideDialog, practice_score
 from ui.midi_editor_page import MidiEditorPage
 from ui.model_manager_page import ModelManagerPage
 from ui.theme import PALETTE, resolve_serif_font
@@ -184,6 +186,8 @@ class MainWindow(QMainWindow):
         if not app_icon.isNull():
             self.setWindowIcon(app_icon)
 
+        self.guide = None
+        self.guide_seen = self.base_dir / ".music2idea" / "guide-v1.seen"
         self._build_ui()
         self._fit_window_to_screen()
         self._refresh_header_model_badge()
@@ -225,6 +229,7 @@ class MainWindow(QMainWindow):
             logo_emblem = TrebleClefWidget()
         self.brand_logo = logo_emblem
         brand_plate = _BrandPlateWidget(logo_emblem)
+        self._brand_plate = brand_plate
         brand_plate.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         bp_layout = QHBoxLayout(brand_plate)
         bp_layout.setContentsMargins(2, 2, 10, 2)
@@ -240,6 +245,11 @@ class MainWindow(QMainWindow):
         self.activity_meter = AudioLevelMeter(bars=9, bpm=120.0, auto_beat=True)
         bp_layout.addSpacing(4)
         bp_layout.addWidget(self.activity_meter)
+        self.guide_button = QPushButton("AI 入门")
+        self.guide_button.setObjectName("SecondaryButton")
+        self.guide_button.setToolTip("连接自己的 AI 助手，试一段四小节练习")
+        self.guide_button.clicked.connect(self.show_ai_guide)
+        bp_layout.addWidget(self.guide_button)
 
         # 滑动墨线导航尺：平级工作台视图切换（在顶栏内严格水平居中）
         self.nav_selector = SlidingSegmentedControl(
@@ -257,6 +267,7 @@ class MainWindow(QMainWindow):
         self.nav_selector.selection_changed.connect(lambda idx: self.switch_page(int(idx)))
 
         stamp_tray = _StampTrayWidget()
+        self._stamp_tray = stamp_tray
         stamp_tray.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         st_layout = QHBoxLayout(stamp_tray)
         st_layout.setContentsMargins(6, 2, 2, 2)
@@ -299,6 +310,7 @@ class MainWindow(QMainWindow):
         )
         self.model_page = ModelManagerPage(models_dir=self.models_dir)
 
+        self.midi_editor_page.practice.reopen.connect(self.show_ai_guide)
         self.stack.addWidget(self.workspace_page)
         self.stack.addWidget(self.midi_editor_page)
         self.stack.addWidget(self.model_page)
@@ -322,6 +334,45 @@ class MainWindow(QMainWindow):
         self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
         self.midi_editor_page.bpm_changed.connect(self.activity_meter.set_bpm)
         self.midi_editor_page.log_message.connect(self.workspace_page.append_log)
+
+    def offer_ai_guide(self):
+        """文件直达和已跳过的用户不自动弹窗。"""
+        if (self.isVisible() and self.stack.currentIndex() == self.TAB_WORKSPACE
+                and not self.guide_seen.exists() and not self._sep_busy):
+            self.show_ai_guide()
+
+    def show_ai_guide(self):
+        if self.guide is None:
+            self.guide = GuideDialog(self.base_dir, self)
+            self.guide.finished.connect(self._remember_guide)
+            self.guide.start.connect(self._start_practice)
+        if not self.guide.isVisible():
+            self.guide.page(0)
+            self.guide.show()
+        self.guide.raise_()
+        self.guide.activateWindow()
+
+    def _remember_guide(self, _result):
+        try:
+            self.guide_seen.parent.mkdir(parents=True, exist_ok=True)
+            self.guide_seen.touch()
+        except OSError:
+            self.workspace_page.append_log("无法保存入门引导偏好，请检查项目目录的写入权限。")
+
+    def _start_practice(self, demo):
+        editor = self.midi_editor_page
+        if demo:
+            try:
+                path = practice_score(self.base_dir)
+            except OSError as exc:
+                QMessageBox.warning(self.guide, "无法创建练习谱", str(exc))
+                return
+            if not editor.open_midi_file(path):
+                return
+        self.guide.accept()
+        self.switch_page(self.TAB_EDITOR)
+        editor.practice.show()
+        editor.practice.choice.setCurrentIndex(0)
 
     def _on_sep_activity(self, active: bool) -> None:
         self._sep_busy = active
@@ -449,10 +500,29 @@ class MainWindow(QMainWindow):
             self.header_model_pill.setObjectName("BadgeMissing")
         self.header_model_pill.setToolTip(
             f"分轨组件已就绪 {ready_count}/{total} · 扒谱组件已就绪 {midi_ready}/{midi_total}\n"
-            "点击前往「组件下载」查看或补充组件"
+            "点击前往「组件下载」查看或补充组件\n" + self._format_hw_tooltip()
         )
         repolish(self.header_model_pill)
         self.header_model_pill.adjustSize()
+        self._adapt_header()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "hw_pill"):
+            self._adapt_header()
+
+    def _adapt_header(self):
+        # 窄屏优先保留导航和入门入口，硬件信息折入组件提示。
+        width = self.width() - 10
+        left = self._brand_plate.sizeHint().width()
+        right = self._stamp_tray.sizeHint().width()
+        if self.hw_pill.isHidden():
+            right += self.hw_pill.sizeHint().width() + self._stamp_tray.layout().spacing()
+        if self.activity_meter.isHidden():
+            left += self.activity_meter.width() + self._brand_plate.layout().spacing()
+        spare = width - 52 - self.nav_selector.sizeHint().width() - left - right
+        self.hw_pill.setVisible(spare >= 0)
+        self.activity_meter.setVisible(spare + self.hw_pill.sizeHint().width() >= 0)
         self._header.relayout_slots()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802

@@ -24,6 +24,7 @@ from core.midi_editor_service import (
     MidiEditorSessionState,
 )
 from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
+from ui.ai_guide import PracticeBar
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import _accept_url_drag_event, _extract_dropped_local_paths
 
@@ -143,7 +144,10 @@ class MidiEditorPage(QWidget):
         self._placeholder.setStyleSheet(
             f"background-color: {PALETTE['paper_sheet']}; color: {PALETTE['ink_sub']};"
         )
-        self._layout.addWidget(self._placeholder)
+        self.practice = PracticeBar(self.session)
+        self.practice.select_track.connect(self._select_practice_track)
+        self._layout.addWidget(self.practice)
+        self._layout.addWidget(self._placeholder, 1)
 
     def has_unsaved_changes(self) -> bool:
         """返回当前校谱台是否存在尚未保存的 MIDI 修改。"""
@@ -220,7 +224,7 @@ class MidiEditorPage(QWidget):
         view.setUrl(QUrl(entry_url))
 
         self._placeholder.hide()
-        self._layout.addWidget(view)
+        self._layout.addWidget(view, 1)
         self._web_view = view
         self._web_channel = channel
         return True
@@ -234,6 +238,11 @@ class MidiEditorPage(QWidget):
     def _eval_js(self, script: str) -> None:
         if self._web_view is not None and self._web_ready:
             self._web_view.page().runJavaScript(script)
+
+    def _select_practice_track(self):
+        self._eval_js("window.__music2IdeaEditor?.selectTrackNotes()")
+        if self._web_view is not None:
+            self._web_view.setFocus()
 
     def sync_maximized_visual(self, active: bool) -> None:
         """通知前端同步最大化/还原按钮文字状态。"""

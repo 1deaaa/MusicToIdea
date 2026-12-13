@@ -128,6 +128,8 @@ def main() -> int:
     QTimer.singleShot(0, signal_launcher_ready)
     if midi is not None:
         QTimer.singleShot(0, lambda: window.open_midi_in_editor(str(midi), ""))
+    else:
+        QTimer.singleShot(450, window.offer_ai_guide)
     return app.exec()
 
 

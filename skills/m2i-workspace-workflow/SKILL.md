@@ -24,6 +24,8 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 
 - 想挑出和弦顶音、底音、内声或外声时用 `layers --selection --part top|bottom|inner|outer --json`。加倍或分谱见 m2i-idea-variation，改原声部力度用 chord_part，扫弦或收齐用 strum，见 m2i-dynamics-restoration。
 
+- “把柱式和弦拆开”“伴奏丰富一点”用 m2i-idea-variation 的 `arrange`。先读选区，再对比少量方案。问“第二遍为什么更满”用 m2i-arrangement-groove 的 `texture` 与 `diff --texture`，用小节和声部解释。
+
 ## 一、不可违背的四条防幻觉铁律
 
 大模型直接阅读裸 MIDI 或凭记忆讲乐理极易出错。你必须严格遵守以下红线：

@@ -26,6 +26,7 @@
   - `m2i diff --a 5-12 --b 21-28` — 对比同曲两个段落的乐器进退场、织体密度与和声差异
   - `m2i focus --bars 17-20 [--track Piano] [--label "..."]` — 反向控制钢琴窗自动滚动并高亮讲解区域
   - `m2i schema` 查看操作词表。用 `inspect --view compact` 读取带版本短编号，按需用 `anomalies`、`dynamics`、`motifs`、`evidence` 复核错音、力度与重复乐句。
+  - 柱式和弦改分解、低音保持、开放排列或平稳连接用 `arrange --selection --preview`，自定节奏见 `schema arrange`。编曲结构用 `texture --bars 1-16` 或 `diff --a 1-8 --b 17-24 --texture`。
   - 和弦分层用 `m2i layers --selection --part top`，可换音色加倍预览或导出分谱。调整和弦内部强弱用 `schema scale_velocity` 的 chord_part，扫弦与收齐用 `schema strum`。
   - 预览窗里的乐句用 `m2i draft [编号] --json` 读回用户改过的音和选中音。修订与拼接见 `schema draft`，原候选保留。
   - 想先听选区的精修效果用 `patch --preview`，跟随底鼓或其他声部的松紧用 `schema match_groove`。

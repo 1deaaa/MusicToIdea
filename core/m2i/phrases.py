@@ -25,6 +25,16 @@ def wire_phrase(draft):
     }
 
 
+def send_variants(score, tracks, **options):
+    """多份候选共用一次预览事件与工程版本。"""
+    variants = [dict(wire_phrase(t), preview_id=secrets.token_hex(6)) for t in tracks]
+    score.live_client.send_ui_command(
+        "add_draft_track",
+        dict(document_version=score.document_version, preview=True, variants=variants, **options),
+    )
+    return [v["preview_id"] for v in variants]
+
+
 def send_phrase(score, track, **options):
     preview_id = secrets.token_hex(6)
     score.live_client.send_ui_command(

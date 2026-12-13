@@ -10,6 +10,7 @@ from core.m2i.registry import CommandContext, CommandResult, register_command
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--texture", action="store_true", help="附加两个段落的逐小节织体证据，忽略静音轨")
     parser.add_argument("--notes", action="store_true", help="逐音比较相同相对拍位的力度、音高、起止差异")
     parser.add_argument("--a", required=True, help="段落 A 小节区间，例如 `5-12`")
     parser.add_argument("--b", required=True, help="段落 B 小节区间，例如 `21-28`")
@@ -28,8 +29,11 @@ def handle_diff(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     if a_start is None or a_end is None or b_start is None or b_end is None:
         return CommandResult(ok=False, error="请提供完整的小节区间，例如 `--a 5-12 --b 21-28`。", exit_code=1)
 
+    if args.texture and (min(a_start,b_start)<1 or max(a_end-a_start,b_end-b_start)>=512):
+        raise ValueError("织体对比每段需限定在 1 至 512 小节")
+    active = [tr for tr in score.tracks if not tr.default_muted] if args.texture else score.tracks
     report = diff_bar_ranges(
-        score.tracks,
+        active,
         score.tempo_grid,
         a_start=a_start,
         a_end=a_end,
@@ -37,12 +41,24 @@ def handle_diff(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
         b_end=b_end,
     )
     report["file_name"] = score.file_name
+    if args.texture:
+        from core.m2i.texture import texture
+        report["texture"] = {
+            "a": texture(score.tracks,score.tempo_grid,a_start,a_end),
+            "b": texture(score.tracks,score.tempo_grid,b_start,b_end),
+        }
+        # 段落进退按发声区间判断，跨过段落边界的长音不能记成退场。
+        a,b = [set(i for row in report["texture"][k]["bars"] for i in row["tracks"]) for k in ("a","b")]
+        report["entered_tracks"] = [score.tracks[i].name for i in sorted(b-a)]
+        report["exited_tracks"] = [score.tracks[i].name for i in sorted(a-b)]
     if args.notes:
         from core.m2i.theory import compile_semantic_notes
         from itertools import zip_longest
         from collections import defaultdict
         groups = defaultdict(lambda: [[], []])
         for n in compile_semantic_notes(score.tracks, score.tempo_grid):
+            if args.texture and score.tracks[n.track_index].default_muted:
+                continue
             for i,(first,last) in enumerate(((a_start,a_end),(b_start,b_end))):
                 if first <= n.bar <= last:
                     groups[n.track_index,n.bar-first,round(n.beat*4)][i].append(
@@ -68,6 +84,9 @@ def handle_diff(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
             f"| {d['vel_a']} → {d['vel_b']} | `{d['range_a']}` | `{d['range_b']}` |"
         )
 
+    if args.texture:
+        import json
+        lines.append(json.dumps(report["texture"],ensure_ascii=False))
     if args.notes:
         lines.extend(str(change) for change in report["changes"])
     return CommandResult(ok=True, data=report, text="\n".join(lines))

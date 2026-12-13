@@ -6,7 +6,7 @@ import argparse
 import secrets
 from pathlib import Path
 
-from core.m2i.phrases import wire_phrase
+from core.m2i.phrases import send_variants, wire_phrase
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
@@ -215,15 +215,15 @@ def handle_propose_track(
             "source_ids": score.ui_context.get("selected_note_ids", []),
             "preview": preview,
         }
-        variants = [wire_phrase(t) for t in drafts]
-        if preview:
-            for variant, result in zip(variants, results):
-                variant["preview_id"] = result["preview_id"] = secrets.token_hex(6)
         if batch:
-            payload["variants"] = variants
+            ids = send_variants(score, drafts, source_track=payload["source_track"], source_ids=payload["source_ids"])
+            for result, pid in zip(results, ids):
+                result["preview_id"] = pid
         else:
-            payload.update(variants[0])
-        score.live_client.send_ui_command("add_draft_track", payload)
+            payload.update(wire_phrase(drafts[0]))
+            if preview:
+                payload["preview_id"] = results[0]["preview_id"] = secrets.token_hex(6)
+            score.live_client.send_ui_command("add_draft_track", payload)
     data = {
         "pushed_live": bool(score.live_client),
         "preview": preview,

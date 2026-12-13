@@ -93,6 +93,16 @@ def handle(ctx, args):
             "aliases": list(spec.aliases),
             "help": parser.format_help(),
         }
+        if spec.name == "arrange":
+            info["examples"] = ["arrange --selection --style ideas --preview",
+                                "arrange --selection --pattern low,rest,upper,high --preview",
+                                "arrange --selection --style up,wave,pulse --step 0.5 --gate 0.85 --preview",
+                                "arrange --track 0 --bars 1-8 --style smooth --keep-top --out 连接.mid"]
+            info["usage"] = ("默认只分析。分解沿用原音高，step 为四分音符倍数，短和弦会缩小步长。"
+                             "open、smooth 保留低音，允许上声部八度移位。选区预览支持替换，小节模式仅加轨。")
+        if spec.name == "texture":
+            info["usage"] = ("mean_voices 按非鼓音符实际键长加权，不展开踏板。entered/exited 相对前一小节。"
+                             "doubling_candidates 是近同时同音或八度起音线索。对照两段用 diff --texture。")
         if spec.name == "layers":
             info["examples"] = ["layers --selection --part inner --json",
                                 "layers --track 0 --bars 1-8 --part bottom --program 33 --semitones -12 --preview"]

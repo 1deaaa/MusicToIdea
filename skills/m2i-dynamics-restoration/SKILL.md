@@ -1,6 +1,6 @@
 ---
 name: m2i-dynamics-restoration
-description: 分离后的力度恢复。适用于某个鼓件突然冒出、旋律力度塌陷、重复段强弱不一致。
+description: 分离后的力度恢复。适用于某个鼓件突然冒出、旋律力度塌陷、重复段强弱不一致、突出和弦顶音、减轻内声、扫弦和收齐拍点。
 ---
 
 # 分离后的力度恢复
@@ -10,6 +10,14 @@ description: 分离后的力度恢复。适用于某个鼓件突然冒出、旋�
 3. 同构段落可用 match_velocity 指定 reference_bar。主动塑造渐强才用 velocity_ramp，整体调节用 scale_velocity。检查起止、填花、鬼音、重音移位和段落对比，避免全曲拉平。
 
 命令由根目录 `.\m2i.bat` 执行。遵循工作流总纲，分析请求只读。修改先 `patch --patch 文件 --dry-run --json` 核对范围，再用同一补丁执行并读回。
+
+### 突出和弦顶音、减轻内声或改变触键次序
+
+先用 `layers --selection --part inner --json` 查内声，top、bottom、outer 分别对应顶音、底音、两端。按整轨 35 毫秒内共同发声的起音分组，再与选区相交。单音不会参与，二音组没有内声。若组数过少，查实际起音后再调整 `--chord-ms`，补丁使用同值 chord_ms。勿把琶音和装饰音强行并成柱式和弦。
+
+- “中间几颗音轻一点，别动旋律和低音”可试 `[{"op":"scale_velocity","track":0,"selection":true,"chord_part":"inner","factor":0.85}]`。先核实主旋律所在位置，必要时改用逐音编号。
+- “像从低到高轻扫一下”可试 `[{"op":"strum","track":0,"selection":true,"spread_ms":32}]`。数值为整组首尾时差，负数从高到低，0 收齐。strength 控制向目标靠拢的比例。音尾不动，留意短音、弯音和踏板。
+- 用实际轨号替换示例。先看预演中 partial 和 unsafe 跳过的数量。选区里可用 `patch --preview` 与原谱交替听。若同一补丁既调力度又扫弦，先调力度，避免扫开后分组改变。
 
 ### 跟随同一段里的其他声部
 

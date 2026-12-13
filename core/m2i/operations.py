@@ -12,7 +12,7 @@ DRUMS = {
     "tom": [41, 43, 45, 47, 48, 50],
     "ride": [51, 53, 59],
 }
-FILTER = "track bars pitches min_pitch max_pitch min_velocity max_velocity beats drum selection"
+FILTER = "track bars pitches min_pitch max_pitch min_velocity max_velocity beats drum selection chord_part chord_ms"
 FIELDS = {
     "mute_track": "track reason",
     "unmute_track": "track",
@@ -21,6 +21,7 @@ FIELDS = {
     "velocity_ramp": FILTER + " first last",
     "repair_velocity": FILTER + " strength",
     "copy_phrase": FILTER + " to_track destination semitones",
+    "strum": "track bars selection chord_ms spread_ms strength",
     "match_groove": FILTER + " reference_track reference_drum strength velocity_strength window_ms",
     "match_velocity": FILTER + " reference_bar strength",
     "prune_notes": FILTER + " pitch_classes max_duration_sec only_artifacts",
@@ -149,6 +150,20 @@ def validate(op):
         required = ["start", "end", "semitones" if kind == "glide" else "number"]
         if any(type(op.get(k)) not in (float, int) or not math.isfinite(op[k]) for k in required):
             raise ValueError(f"{kind} 需要有限数值 {required}，起止时间用秒")
+    if "chord_part" in op or kind == "strum":
+        from .chord_layers import POSITIONS
+
+        if not (op.get("selection") or op.get("bars")):
+            raise ValueError("和弦操作须限定 bars 或 selection")
+        if kind == "strum":
+            if type(op.get("spread_ms")) is not int or not -150 <= op["spread_ms"] <= 150:
+                raise ValueError("spread_ms 须为 -150 到 150 毫秒整数，0 表示收齐")
+        elif op["chord_part"] not in POSITIONS:
+            raise ValueError("chord_part 请选择 top、bottom、inner 或 outer")
+        if type(op.get("chord_ms", 35)) is not int or not 0 <= op.get("chord_ms", 35) <= 150:
+            raise ValueError("chord_ms 须为 0–150 毫秒整数")
+    elif "chord_ms" in op:
+        raise ValueError("请搭配 chord_part 使用 chord_ms")
     if kind == "match_groove":
         if not (op.get("selection") or op.get("bars")):
             raise ValueError("律动跟随需要指定 bars 或 selection")

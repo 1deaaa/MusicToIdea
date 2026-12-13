@@ -22,6 +22,8 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 - 用户说“我在小窗改过了”“这个音”或“用第二版的结尾”时，先看 `context --json` 的候选编号，再用 `draft [编号] --json` 读当前内容。预览的 picked、view 和短编号独立于主谱。用户只问原因时只读。修订、拼接、单独导出见 m2i-idea-variation。
 - 用户说“先听听这个改动”时，主谱选区的音符补丁用 `patch --patch - --preview --name 方案名`。保留未改变的和弦音，听完由用户采纳。跨声部跟拍见 m2i-dynamics-restoration。
 
+- 想挑出和弦顶音、底音、内声或外声时用 `layers --selection --part top|bottom|inner|outer --json`。加倍或分谱见 m2i-idea-variation，改原声部力度用 chord_part，扫弦或收齐用 strum，见 m2i-dynamics-restoration。
+
 ## 一、不可违背的四条防幻觉铁律
 
 大模型直接阅读裸 MIDI 或凭记忆讲乐理极易出错。你必须严格遵守以下红线：

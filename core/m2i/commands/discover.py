@@ -38,6 +38,8 @@ EXAMPLES = [
     dict(op="scale_velocity", track=0, drum="closed_hat", bars="1-4", factor=0.85),
     dict(op="velocity_ramp", track=1, bars="1-2", first=48, last=93),
     dict(op="repair_velocity", track=0, pitches=[42], strength=0.8),
+    dict(op="strum", track=1, selection=True, spread_ms=32, strength=0.8),
+    dict(op="scale_velocity", track=1, selection=True, chord_part="inner", factor=0.85),
     dict(op="match_groove", track=1, reference_track=2, reference_drum="kick",
          selection=True, strength=0.6, velocity_strength=0, window_ms=65),
     dict(op="match_velocity", track=1, bars="5-8", reference_bar=1),
@@ -91,6 +93,10 @@ def handle(ctx, args):
             "aliases": list(spec.aliases),
             "help": parser.format_help(),
         }
+        if spec.name == "layers":
+            info["examples"] = ["layers --selection --part inner --json",
+                                "layers --track 0 --bars 1-8 --part bottom --program 33 --semitones -12 --preview"]
+            info["usage"] = "按整轨起音分组后与选区相交。跳过单音。顶音不必然是旋律，底音不必然是根音。"
         if spec.name == "draft":
             info["usage"] = (
                 "draft --json 读取当前候选。按返回的 id 和 view 执行 "
@@ -148,12 +154,18 @@ def handle(ctx, args):
             parser = argparse.ArgumentParser(prog="m2i patch", description=spec.summary)
             spec.configure_parser(parser)
             data["help"] = parser.format_help()
+    if args.topic == "strum":
+        data["usage"] = ("spread_ms 为整组首尾起音差，正值低到高，负值高到低，0 收齐。"
+                         "strength 为 0–1，默认 1。保留音尾，跳过不完整或有碰撞的组。")
     if args.topic == "match_groove":
         data["usage"] = (
             "同一时段按双向最近起音匹配。reference_track 为参考轨，reference_drum 可限定鼓件。"
             "strength 默认 0.6，velocity_strength 默认 0，均为 0–1。window_ms 默认 65，上限 120。"
             "仅调整选区或 bars 内音符。可用 patch --preview 先试听选区。"
         )
+    if args.topic == "patch" or "chord_part" in FIELDS.get(args.topic, ""):
+        data["chord_part"] = ("top 顶音、bottom 底音、inner 内声、outer 外声。默认 chord_ms=35。"
+                              "按整轨分组后再与选区或小节相交，跳过单音。可先用 layers 核对。")
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}
         data["examples"] = [e for e in EXAMPLES if e["op"] == args.topic]

@@ -13,6 +13,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
+from core.m2i.chord_layers import chord_groups, layer
 from core.m2i.groove import match_groove
 from core.m2i.operations import DRUMS, validate, reference_levels, curve, pitch_number, parse_note
 from core.m2i.note_edits import edit_notes
@@ -27,7 +28,7 @@ from core.m2i.theory import (
 from core.midi.postprocess import sanitize_track_notes
 from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 
-DELTA_OPS = {"match_groove", "scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
+DELTA_OPS = {"strum", "match_groove", "scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
              "transpose_notes", "prune_notes", "delete_bars", "keep_bars", "adjust_durations",
              "dedup_against_tracks"}
 
@@ -237,7 +238,17 @@ def apply_score_patch(
         if "pitch_classes" in raw_op and any(not _parse_pc_set([pc]) for pc in raw_op["pitch_classes"]):
             raise ValueError("无法识别音级")
 
+        layer_ids = None
+        if "chord_part" in raw_op or op == "strum":
+            if working[ti].is_drum:
+                raise ValueError("和弦分层和扫弦不适用于鼓组")
+            groups = list(chord_groups(working[ti].notes, raw_op.get("chord_ms", 35)))
+            if "chord_part" in raw_op:
+                layer_ids = {id(n) for group in groups for n in layer(group, raw_op["chord_part"])}
+
         def eligible(n):
+            if layer_ids is not None and id(n) not in layer_ids:
+                return False
             if raw_op.get("selection") and id(n) not in targets:
                 return False
             if "beats" in raw_op and not any(abs(time_to_bar_beat(n.start,grid)[1]-b)<0.035 for b in raw_op["beats"]):
@@ -290,6 +301,16 @@ def apply_score_patch(
         elif op in ("glide", "cc_curve"):
             curve(working[ti], raw_op)
             op_results.append(PatchOpResult(idx, op, "写入局部演奏曲线", 0, [working[ti].name]))
+
+        elif op == "strum":
+            from .chord_layers import spread_chords
+            tr = working[ti]
+            bars = parse_bar_set(raw_op.get("bars"))
+            allowed = {id(n) for n in tr.notes if eligible(n) and (not bars or _note_bar(n, grid) in bars)}
+            count, stats = spread_chords(tr, groups, allowed, raw_op["spread_ms"], raw_op.get("strength", 1))
+            summary = (f"{tr.name} 调整 {stats['changed_groups']}/{stats['groups']} 组和弦，"
+                       f"跳过局部选中 {stats['partial']} 组、时值或间距冲突 {stats['unsafe']} 组")
+            op_results.append(PatchOpResult(idx, op, summary, count, [tr.name], stats))
 
         elif op == "match_groove":
             ri = _resolve_single_track(working, raw_op["reference_track"])

@@ -163,6 +163,8 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             "patch",
             "init",
             "projects",
+            "models",
+            "download-model",
         ):
             self.assertIn(expected, names)
 
@@ -526,6 +528,141 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             re2 = {t.name: t for t in read_midi_to_canonical_tracks(out2)}
             self.assertEqual(len(re2["orchestral harp"].notes), 4)  # 仅保留独立 4 音，20 个串音重复全部清除
             self.assertGreaterEqual(min(n.end - n.start for n in re2["violin"].notes), 0.15)
+
+    def test_models_catalog_and_download_probe_and_execute(self) -> None:
+        """验证 `m2i models` 目录百科/配置/缺失检查与 `m2i download-model` 双线探测下载链路。"""
+        import zipfile
+        from unittest import mock
+        from core.model_catalog import ALL_ASSET_ORDER, MODEL_ORDER, MODEL_SPECS, load_preferred_variants
+        from core.pipeline import HardwareInfo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            for mid in MODEL_ORDER:
+                (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
+
+            # 1) 全量目录查询（无需打开钢琴窗即可离线运行）
+            r_all = run_cli(["models", "--models-dir", str(mdir), "--no-hw"], repo_root=root)
+            self.assertTrue(r_all.ok, r_all.error)
+            self.assertEqual(len(r_all.data["models"]), len(ALL_ASSET_ORDER))
+            for item in r_all.data["models"]:
+                self.assertTrue(item["what_it_does"], f"{item['model_id']} 缺少用途说明")
+                self.assertTrue(item["effect_summary"], f"{item['model_id']} 缺少效果说明")
+                self.assertTrue(item["config_requirements"]["recommended_precision"], f"{item['model_id']} 缺少精度要求")
+
+            # 2) 按场景 --for 查询缺失清单与硬件适配告警
+            r_sep = run_cli(
+                ["models", "--models-dir", str(mdir), "--for", "six_stem_hybrid", "--refine-other", "--missing", "--no-hw"],
+                repo_root=root,
+            )
+            self.assertTrue(r_sep.ok, r_sep.error)
+            self.assertEqual(
+                {m["model_id"] for m in r_sep.data["models"]},
+                {"leap_xe", "sw_fixed", "bowed_strings", "wind_mega53"},
+            )
+
+            low_hw = HardwareInfo(
+                cuda_available=True,
+                gpu_name="NVIDIA GeForce RTX 2060",
+                vram_gb=6.0,
+                cpu_count=8,
+                recommend_autocast=True,
+                recommend_low_vram=True,
+                summary_text="GPU: RTX 2060 (6.0 GB · Turing · FP16)",
+                recommended_precision="FP16",
+                recommended_muscriptor_variant="small",
+            )
+            with mock.patch("core.pipeline.detect_hardware_info", return_value=low_hw):
+                r_detail = run_cli(
+                    ["models", "--models-dir", str(mdir), "muscriptor_large", "--for", "midi:auto"],
+                    repo_root=root,
+                )
+                self.assertTrue(r_detail.ok, r_detail.error)
+                self.assertIn("muscriptor_small", r_detail.data["target_resolution"]["required_model_ids"])
+                self.assertEqual(r_detail.data["models"][0]["config_requirements"]["fits_current_hardware"], "tight_or_exceed")
+
+            # 3) --probe-only 走智能双线并发测速探测链路（不写入文件）
+            with mock.patch("core.downloader._head_latency", side_effect=[1.8, 0.2]):
+                r_probe = run_cli(
+                    ["download-model", "leap_xe", "--models-dir", str(mdir), "--probe-only", "--no-hw"],
+                    repo_root=root,
+                )
+                self.assertTrue(r_probe.ok, r_probe.error)
+                self.assertTrue(r_probe.data["probe_only"])
+                self.assertEqual(len(r_probe.data["pending"]), 1)
+                self.assertEqual(r_probe.data["pending"][0]["selected_primary_route"], "官方源")
+                self.assertFalse((mdir / MODEL_SPECS["leap_xe"].filename).exists())
+
+            # 4) 走真实 download_model 链路完成按场景下载、校验与 --set-default
+            fake_ckpt = root / "payload.ckpt"
+            with zipfile.ZipFile(fake_ckpt, "w") as zf:
+                zf.writestr("archive/data.pkl", b"x" * 1024)
+            ckpt_bytes = fake_ckpt.read_bytes()
+
+            class FakeStreamResp:
+                def __init__(self, payload: bytes) -> None:
+                    self._payload = payload
+                    self.status_code = 200
+                    self.headers = {"Content-Length": str(len(payload))}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def raise_for_status(self) -> None:
+                    return None
+
+                def iter_content(self, chunk_size: int = 1024):
+                    yield self._payload
+
+            patched_specs = {
+                "leap_xe": MODEL_SPECS["leap_xe"].__class__(
+                    **{**MODEL_SPECS["leap_xe"].__dict__, "size_bytes": len(ckpt_bytes), "min_size_bytes": 100}
+                ),
+                "sw_fixed": MODEL_SPECS["sw_fixed"].__class__(
+                    **{**MODEL_SPECS["sw_fixed"].__dict__, "size_bytes": len(ckpt_bytes), "min_size_bytes": 100}
+                ),
+            }
+            with (
+                mock.patch.dict("core.model_catalog.MODEL_SPECS", patched_specs),
+                mock.patch.dict("core.downloader.MODEL_SPECS", patched_specs),
+                mock.patch.dict("core.m2i.commands.models_cmd.MODEL_SPECS", patched_specs),
+                mock.patch("core.downloader._head_latency", return_value=0.1),
+                mock.patch("core.downloader.requests.get", side_effect=lambda *a, **kw: FakeStreamResp(ckpt_bytes)),
+                mock.patch("core.downloader.auto_register_models"),
+            ):
+                r_dl = run_cli(
+                    ["download-model", "--for", "six_stem_hybrid", "--models-dir", str(mdir), "--no-hw"],
+                    repo_root=root,
+                )
+                self.assertTrue(r_dl.ok, r_dl.error)
+                self.assertEqual({x["model_id"] for x in r_dl.data["downloaded"]}, {"leap_xe", "sw_fixed"})
+                self.assertTrue(r_dl.data["target_resolution"]["ready"])
+                self.assertTrue((mdir / patched_specs["leap_xe"].filename).is_file())
+                self.assertTrue((mdir / patched_specs["sw_fixed"].filename).is_file())
+
+            # 5) 多规格模型下载后 --set-default 自动更新工作默认偏好
+            sf_bytes = b"RIFF\x24\x00\x00\x00sfbkLIST\x00\x00\x00\x00" + b"\x00" * 64
+            patched_sf = MODEL_SPECS["sgm_yamaha_grand_sf2"].__class__(
+                **{**MODEL_SPECS["sgm_yamaha_grand_sf2"].__dict__, "size_bytes": len(sf_bytes), "min_size_bytes": 32}
+            )
+            with (
+                mock.patch.dict("core.model_catalog.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
+                mock.patch.dict("core.downloader.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
+                mock.patch.dict("core.m2i.commands.models_cmd.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
+                mock.patch("core.downloader._head_latency", return_value=0.05),
+                mock.patch("core.downloader.requests.get", side_effect=lambda *a, **kw: FakeStreamResp(sf_bytes)),
+            ):
+                r_sf = run_cli(
+                    ["download-model", "sgm_yamaha_grand_sf2", "--set-default", "--models-dir", str(mdir), "--no-hw"],
+                    repo_root=root,
+                )
+                self.assertTrue(r_sf.ok, r_sf.error)
+                self.assertEqual(load_preferred_variants(mdir).get("soundfont_group"), "sgm_yamaha_grand_sf2")
 
 
 if __name__ == "__main__":

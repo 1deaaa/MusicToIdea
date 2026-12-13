@@ -11,7 +11,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
@@ -35,6 +35,8 @@ from core.model_catalog import (
     validate_zip_onnx_dir,
 )
 
+
+_USER_AGENT = "Music2Idea/2.1"
 
 ROUTE_AUTO = "auto"
 ROUTE_CN_MIRROR = "cn_mirror"
@@ -106,7 +108,7 @@ def get_part_file_path(model_id: str, models_dir: str | Path) -> Path:
 
 def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
     """探测单个地址的连通性与响应耗时（秒），不可用时返回 None。"""
-    headers = {"User-Agent": "RoFormer-GUI/2.1"}
+    headers = {"User-Agent": _USER_AGENT}
     start = time.monotonic()
     try:
         resp = requests.head(url, headers=headers, allow_redirects=True, timeout=timeout)
@@ -124,17 +126,29 @@ def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
     return None
 
 
-def build_candidate_urls(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> List[Tuple[str, str]]:
-    """根据用户选择的网络路线生成有序候选下载列表 [(线路标签, URL), ...]。"""
+def probe_model_routes(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> Dict[str, Any]:
+    """探测并生成指定模型的候选下载线路及双端延迟信息。"""
     cn_label = "国内镜像"
     global_label = "官方源"
     cn_entries = [(cn_label, url) for url in spec.cn_urls]
     global_entries = [(global_label, url) for url in spec.global_urls]
 
     if route_mode == ROUTE_CN_MIRROR:
-        return cn_entries
+        return {
+            "route_mode": route_mode,
+            "cn_rtt_ms": None,
+            "global_rtt_ms": None,
+            "selected_primary": cn_label if cn_entries else None,
+            "candidates": cn_entries,
+        }
     if route_mode == ROUTE_GLOBAL:
-        return global_entries
+        return {
+            "route_mode": route_mode,
+            "cn_rtt_ms": None,
+            "global_rtt_ms": None,
+            "selected_primary": global_label if global_entries else None,
+            "candidates": global_entries,
+        }
 
     # 智能双线模式：并发快速探测双端延迟，响应更快的一方排在最前，另一方作为自动回退
     cn_probe = spec.cn_urls[0] if spec.cn_urls else ""
@@ -142,15 +156,30 @@ def build_candidate_urls(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> List[
 
     cn_rtt: Optional[float] = None
     global_rtt: Optional[float] = None
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        cn_future = pool.submit(_head_latency, cn_probe) if cn_probe else None
-        global_future = pool.submit(_head_latency, global_probe) if global_probe else None
-        cn_rtt = cn_future.result() if cn_future else None
-        global_rtt = global_future.result() if global_future else None
+    if cn_probe or global_probe:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cn_future = pool.submit(_head_latency, cn_probe) if cn_probe else None
+            global_future = pool.submit(_head_latency, global_probe) if global_probe else None
+            cn_rtt = cn_future.result() if cn_future else None
+            global_rtt = global_future.result() if global_future else None
 
     if global_rtt is not None and (cn_rtt is None or global_rtt + 0.15 < cn_rtt):
-        return global_entries + cn_entries
-    return cn_entries + global_entries
+        candidates = global_entries + cn_entries
+    else:
+        candidates = cn_entries + global_entries
+
+    return {
+        "route_mode": route_mode,
+        "cn_rtt_ms": round(cn_rtt * 1000.0, 1) if cn_rtt is not None else None,
+        "global_rtt_ms": round(global_rtt * 1000.0, 1) if global_rtt is not None else None,
+        "selected_primary": candidates[0][0] if candidates else None,
+        "candidates": candidates,
+    }
+
+
+def build_candidate_urls(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> List[Tuple[str, str]]:
+    """根据用户选择的网络路线生成有序候选下载列表 [(线路标签, URL), ...]。"""
+    return list(probe_model_routes(spec, route_mode=route_mode)["candidates"])
 
 
 def _parse_total_bytes(resp: requests.Response, resume_offset: int, expected_size: int) -> int:
@@ -269,7 +298,7 @@ def _ensure_companion_files(spec: ModelSpec, target_dir: Path, route_mode: str, 
         fetched = False
         for url in urls:
             try:
-                resp = requests.get(url, headers={"User-Agent": "RoFormer-GUI/2.1"}, timeout=(8, 20))
+                resp = requests.get(url, headers={"User-Agent": _USER_AGENT}, timeout=(8, 20))
                 if resp.status_code == 200 and resp.content.strip():
                     dest.write_bytes(resp.content)
                     fetched = True
@@ -289,6 +318,7 @@ def download_model(
     progress_cb: Optional[ProgressCallback] = None,
     log_cb: Optional[LogCallback] = None,
     cancel_event: Optional[threading.Event] = None,
+    candidate_urls: Optional[List[Tuple[str, str]]] = None,
 ) -> Path:
     """下载并校验指定模型权重，支持 HTTP Range 断点续传、多线路回退与 ZIP 自动解压。"""
     if model_id not in MODEL_SPECS:
@@ -347,12 +377,12 @@ def download_model(
             )
         )
 
-    candidates = build_candidate_urls(spec, route_mode=route_mode)
+    candidates = list(candidate_urls) if candidate_urls is not None else build_candidate_urls(spec, route_mode=route_mode)
     if not candidates:
         raise RuntimeError(f"当前线路模式下没有可用的下载地址: {route_mode}")
 
     errors: List[str] = []
-    headers_base = {"User-Agent": "RoFormer-GUI/2.1 (Audio-Separator-Client)"}
+    headers_base = {"User-Agent": f"{_USER_AGENT} (Audio-Separator-Client)"}
 
     for idx, (route_label, url) in enumerate(candidates, start=1):
         if cancel_event and cancel_event.is_set():

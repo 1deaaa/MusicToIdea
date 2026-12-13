@@ -1,4 +1,4 @@
-"""RoFormer Studio 核心模块与 PySide6 界面自动化测试套件。"""
+"""Music2Idea 核心模块与 PySide6 界面自动化测试套件。"""
 
 from __future__ import annotations
 
@@ -98,12 +98,13 @@ def _create_fake_game_zip(path: Path) -> Path:
 class ModelCatalogTests(unittest.TestCase):
     """验证 SOTA 模型配置、完整性校验与工作流解锁门控。"""
 
-    def test_bundled_yamls_exist_and_roformer_named(self) -> None:
+    def test_bundled_yamls_exist_and_separator_named(self) -> None:
         models_dir = ROOT_DIR / "models"
         for mid in MODEL_ORDER:
             spec = MODEL_SPECS[mid]
             yaml_path = models_dir / spec.yaml_filename
             self.assertTrue(yaml_path.is_file(), f"缺少配置文件: {yaml_path}")
+            # 外部 audio-separator 库依赖 YAML 文件名中的 "roformer" 关键字触发 RoformerLoader
             self.assertIn("roformer", spec.yaml_filename.lower())
 
     def test_validate_ckpt_rejects_corrupt_and_small_files(self) -> None:

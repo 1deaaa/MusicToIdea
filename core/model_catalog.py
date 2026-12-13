@@ -8,7 +8,7 @@ import struct
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # 123 网盘分流地址（兼容国内小白一键手动导入）
@@ -98,7 +98,7 @@ class ModelSpec:
 
     @property
     def requires_yaml(self) -> bool:
-        """是否依赖同目录下的 RoFormer YAML 配置文件。"""
+        """是否依赖同目录下的分离模型 YAML 配置文件。"""
         return bool(self.yaml_filename)
 
 
@@ -161,7 +161,306 @@ class ModelStatus:
         return self.ckpt_valid
 
 
-# 三款专业开源音频分离模型 + 九项转 MIDI 乐谱模型目录
+# 默认推荐轻量转 MIDI 套装（兼顾速度、低显存与功能完整性）
+RECOMMENDED_MIDI_PACK: Tuple[str, ...] = (
+    "adtof_drums",
+    "dettato_drums",
+    "dettato_notes",
+    "game_small",
+    "muscriptor_small",
+    "beat_this",
+)
+
+# 各分离模型的 (权重GB, 原生dim_t, 原生半精度激活GB) 估算参数（供显存预估与模型目录共用）
+SEPARATION_VRAM_PARAMS: Dict[str, Tuple[float, int, float]] = {
+    "leap_xe": (0.45, 1876, 1.55),
+    "sw_fixed": (0.78, 1101, 1.45),
+    "karaoke_anvuew": (0.38, 1251, 1.15),
+    "bowed_strings": (0.38, 1251, 1.35),
+    "wind_mega53": (0.22, 1101, 1.05),
+}
+
+# MuScriptor 各档位半精度显存与纯 CPU 内存估算（GB）
+MUSCRIPTOR_VRAM_HALF_GB: Dict[str, float] = {
+    "small": 1.15,
+    "medium": 2.25,
+    "large": 4.95,
+}
+MUSCRIPTOR_CPU_RAM_GB: Dict[str, float] = {
+    "small": 2.2,
+    "medium": 4.2,
+    "large": 8.8,
+}
+
+# 各模型实证效果、硬件资源与配置需求清单（严格依据项目 benchmark 与推理管线）
+MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "leap_xe": {
+        "effect_summary": "MVSEP 公开基准：Vocals SDR 11.79 dB (SI-SDR 11.43 dB)、Instrumental SDR 18.10 dB (SI-SDR 18.01 dB)；高频人声保留完整、伴奏泄漏极低。",
+        "vram_half_gb": 2.5,
+        "vram_fp32_gb": 3.8,
+        "cpu_ram_gb": 2.4,
+        "min_vram_gb": 4.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（20 系以上优先 BF16，10 系/旧卡用 FP16 或 FP32）",
+        "segment_tip": "默认原生大窗（dim_t=1876）；≤6 GB 显存可设 segment_size=512（半精度可降至约 1.5 GB）；默认 overlap=2。",
+        "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式（由 FFmpeg/soundfile 自动解码）。",
+        "dependencies": "audio-separator==0.48.0 + bs_roformer_leap_xe_voc_config.yaml",
+        "config_tips": "适合翻唱消音、提取清唱，以及在「六轨分离」中先做高纯人声与纯伴奏前置拆分。",
+    },
+    "sw_fixed": {
+        "effect_summary": "MVSEP 公开基准：Instrumental 17.57 dB、Bass 14.56 dB、Drums 14.04 dB、Vocals 11.27 dB、Other 8.66 dB；单次推理拆出人声/贝斯/鼓/吉他/钢琴/其他共 6 轨。",
+        "vram_half_gb": 2.7,
+        "vram_fp32_gb": 4.1,
+        "cpu_ram_gb": 2.4,
+        "min_vram_gb": 4.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（无 CUDA 时自动回退 CPU FP32）",
+        "segment_tip": "默认原生窗（dim_t=1101）；≤6 GB 显存可设 segment_size=512（半精度约 2.0 GB）；默认 overlap=4。",
+        "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式；若需高精度人声建议与 Leap Xe 混合协同。",
+        "dependencies": "audio-separator==0.48.0 + BS-Rofo-SW-Fixed-roformer.yaml",
+        "config_tips": "全曲六轨分离与「全曲一键转 MIDI」的核心前置分轨模型；分轨后各乐器再路由至对应专精转谱引擎。",
+    },
+    "karaoke_anvuew": {
+        "effect_summary": "MVSEP 公开基准：Lead Vocals SDR 10.23 dB、Backing/Instrumental SDR 15.61 dB；可将混合人声自然拆分为主唱干声与和声/伴唱。",
+        "vram_half_gb": 2.0,
+        "vram_fp32_gb": 3.0,
+        "cpu_ram_gb": 2.0,
+        "min_vram_gb": 4.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "segment_tip": "默认原生窗（dim_t=1251）；默认 overlap=4；显存紧张可设 segment_size=512。",
+        "audio_requirements": "输入既可为完整歌曲（需配合 Leap Xe 提取人声），也可为已分离的纯人声（可勾选跳过伴奏提取）。",
+        "dependencies": "audio-separator==0.48.0 + karaoke_bs_roformer_anvuew_config.yaml",
+        "config_tips": "主唱干声直接交给 OpenVPI GAME 转主旋律 MIDI，可大幅减少和声叠音导致的重音干扰。",
+    },
+    "bowed_strings": {
+        "effect_summary": "MVSEP BowedStrings 开源 #1（4.70 dB），Fullness 丰满度领先；专精提取小提琴、中提琴、大提琴、低音提琴与弦乐齐奏。",
+        "vram_half_gb": 2.2,
+        "vram_fp32_gb": 3.4,
+        "cpu_ram_gb": 2.2,
+        "min_vram_gb": 4.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "segment_tip": "默认原生窗（dim_t=1251），默认 overlap=4；可按需开启 TTA 测试时增强。",
+        "audio_requirements": "配合「细拆 Other 轨」功能在无损中间音轨上执行，配合复数谱 Wiener 投影避免与吉他/钢琴串音。",
+        "dependencies": "audio-separator==0.48.0 + gilliaan_bsroformer_bowedstrings_v2.yaml",
+        "config_tips": "交响乐、影视配乐与含弦乐编曲的流行歌推荐下载；若曲目纯电子无弦乐，投影门控会自动无损归还 Synth/Misc。",
+    },
+    "wind_mega53": {
+        "effect_summary": "MVSEP Wind 盲测开源 #1（8.63 dB，总榜第 2），体积仅 74 MB；专精提取铜管与木管总轨。",
+        "vram_half_gb": 1.8,
+        "vram_fp32_gb": 2.6,
+        "cpu_ram_gb": 1.8,
+        "min_vram_gb": 3.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "segment_tip": "默认原生窗（dim_t=1101），默认 overlap=4；可按需开启 TTA 测试时增强。",
+        "audio_requirements": "配合 Bowed Strings V2 与复数谱防撕裂投影门控使用，避免在无管乐流行曲中误窃弦乐中低频。",
+        "dependencies": "audio-separator==0.48.0 + bs_roformer_mega_53stem_wind_mvsep_config.yaml",
+        "config_tips": "适合管弦乐、放克铜管、爵士萨克斯/长笛/单簧管等管乐丰富的曲目；需与「细拆 Other 轨」搭配启用。",
+    },
+    "transkun_v2": {
+        "effect_summary": "MAESTRO v3 Note Onset F1 98.32%、Note+Offset F1 93.49%、Note+Offset+Vel F1 92.96%；叠加本工程声学协同管线后，8 曲实测 CQT 0.8679 / Chroma 0.9822 / Env 0.8936 / 力度相关 0.819，单曲耗时 10–16s。",
+        "vram_half_gb": 1.6,
+        "vram_fp32_gb": 1.6,
+        "cpu_ram_gb": 1.6,
+        "min_vram_gb": 2.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "PyTorch CUDA / CPU（自动）",
+        "segment_tip": "内置滑窗推理，无需手动调 segment_size。",
+        "audio_requirements": "适合纯钢琴独奏或分轨钢琴音频；支持 bake（全平台饱满时值）与 preserve_cc64（原生踏板）双模式。",
+        "dependencies": "transkun==2.0.1（权重 2.0.pt 已随程序包内置，开箱即用无需下载）",
+        "config_tips": "钢琴轨默认且唯一最佳首选；无需额外下载。",
+    },
+    "adtof_drums": {
+        "effect_summary": "基于 359 小时真实非合成音乐训练，跨库零样本 F1：MDB 0.81、ENST 0.78、RBMA 0.65；精确输出底鼓/军鼓/通鼓/踩镲/吊镲 5 类鼓谱。",
+        "vram_half_gb": 0.35,
+        "vram_fp32_gb": 0.35,
+        "cpu_ram_gb": 0.15,
+        "min_vram_gb": 0.5,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "ONNX Runtime（有 CUDA 运行库优先 GPU，否则 CPU 极速推理）",
+        "segment_tip": "整曲低内存极速推理，仅 2.1 MB。",
+        "audio_requirements": "适用于独立鼓轨或全曲打击乐提取，输出映射至标准 GM Channel 10。",
+        "dependencies": "onnxruntime（或 onnxruntime-gpu）",
+        "config_tips": "与 Dettato Drums 配合使用可兼顾常规架子鼓与管弦定音鼓。",
+    },
+    "dettato_drums": {
+        "effect_summary": "自动区分常规架子鼓与管弦打击乐，单独输出有音高的定音鼓（Timpani），并与 ADTOF 联合补全底鼓漏检。",
+        "vram_half_gb": 0.5,
+        "vram_fp32_gb": 0.6,
+        "cpu_ram_gb": 0.6,
+        "min_vram_gb": 1.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "支持 BF16 CUDA 自动加速，否则安全回退 CPU",
+        "segment_tip": "自动以 300s 分段（4s 重叠）流式推理，极低内存占用。",
+        "audio_requirements": "建议使用 44.1 kHz 及以上音源（低采样率丢失的高频镲片瞬态无法恢复）。",
+        "dependencies": "dettato==2.0.1 + safetensors + config.json",
+        "config_tips": "推荐与 adtof_drums 一并下载，用于鼓组转谱及交响定音鼓识别。",
+    },
+    "dettato_notes": {
+        "effect_summary": "在原曲混音中独立检测有调起音，负责合谱时复核与补回被合并策略丢弃的音符，同时支撑 CLI 的 m2i support 与 m2i stereo-review 声学取证。",
+        "vram_half_gb": 0.6,
+        "vram_fp32_gb": 0.8,
+        "cpu_ram_gb": 0.8,
+        "min_vram_gb": 1.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "支持 BF16 CUDA 自动加速，否则安全回退 CPU",
+        "segment_tip": "内部按 60s 分段（8s 重叠）在 16 kHz 单声道上推理。",
+        "audio_requirements": "输入音频与分轨需保持时间轴一致（内部自动重采样至 16 kHz）。",
+        "dependencies": "dettato==2.0.1 + safetensors + config.json",
+        "config_tips": "全曲多轨合谱与 AI 代理声学复核（support / stereo-review）必备。",
+    },
+    "game_small": {
+        "effect_summary": "OpenVPI GAME v1.0.3（D3PM 离散扩散边界切分，Small 轻量版），支持中/粤/日/英人声旋律与音符边界识别，工程推理 F1 约 0.977–0.979。",
+        "vram_half_gb": 0.65,
+        "vram_fp32_gb": 0.65,
+        "cpu_ram_gb": 0.25,
+        "min_vram_gb": 1.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "ONNX Runtime（有 CUDA 运行库优先 GPU，否则 CPU）",
+        "segment_tip": "自动按静音切段推理，体积仅 43.6 MB，适合快速提取或低配设备。",
+        "audio_requirements": "推荐输入干声或主唱轨；支持指定语种（auto/zh/yue/ja/en）。",
+        "dependencies": "onnxruntime + zip 自动解压校验（encoder/segmenter/estimator/dur2bd/bd2dur.onnx）",
+        "config_tips": "轻量首选；追求真假音与装饰音更高精度时可升级 game_medium 或 game_large。",
+    },
+    "game_medium": {
+        "effect_summary": "OpenVPI GAME v1.0.3 均衡推荐版（171.4 MB），D3PM 扩散边界切分与真假音音高稳定度明显高于 Small，工程 F1 约 0.977–0.979。",
+        "vram_half_gb": 0.65,
+        "vram_fp32_gb": 0.65,
+        "cpu_ram_gb": 0.4,
+        "min_vram_gb": 1.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "ONNX Runtime（GPU/CPU 均可）",
+        "segment_tip": "自动静音切段推理，内存与显存占用均不到 1 GB。",
+        "audio_requirements": "推荐输入纯净人声或主唱干声，支持中/粤/日/英四语种。",
+        "dependencies": "onnxruntime + zip 自动解压校验",
+        "config_tips": "日常流行/ACG/民谣人声主旋律扒谱均衡推荐。",
+    },
+    "game_large": {
+        "effect_summary": "OpenVPI GAME v1.0.3 旗舰版（344.9 MB），对滑音、倚音、装饰音与颤音边界刻画最细，人声扒谱精度最高。",
+        "vram_half_gb": 0.85,
+        "vram_fp32_gb": 0.85,
+        "cpu_ram_gb": 0.6,
+        "min_vram_gb": 1.5,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "ONNX Runtime（GPU/CPU 均可）",
+        "segment_tip": "自动静音切段推理，推理速度略慢于 Medium。",
+        "audio_requirements": "搭配 Karaoke Anvuew 提取的纯净主唱干声可发挥最高精度。",
+        "dependencies": "onnxruntime + zip 自动解压校验",
+        "config_tips": "人声细节要求极高且硬盘空间充裕时推荐，下载后可设为 game_group 工作默认。",
+    },
+    "muscriptor_small": {
+        "effect_summary": "MuScriptor 100M 轻量版，支持 35+ 乐器条件锁定；在全曲一键模式下负责吉他/贝斯/弦乐/管乐/合成器等轨转写与全曲兜底。",
+        "vram_half_gb": 1.6,
+        "vram_fp32_gb": 2.5,
+        "cpu_ram_gb": 2.2,
+        "min_vram_gb": 3.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（约 1.6 GB 显存；无独显时 CPU 约 2.2 GB 内存）",
+        "segment_tip": "内部按 5 秒切片推理（与乐器条件锁定协同）。",
+        "audio_requirements": "内部重采样至 16 kHz 单声道，支持吉他/贝斯/弦乐/管乐/合成器或全混音。",
+        "dependencies": "muscriptor==0.4.0 + safetensors + config.json",
+        "config_tips": "适合 ≤6 GB 显存显卡或纯 CPU 设备。",
+    },
+    "muscriptor_medium": {
+        "effect_summary": "MuScriptor 307M 均衡主力版，精度显著高于 Small 且耗时适中；支持吉他/贝斯/弦乐/管乐/合成器条件锁定。",
+        "vram_half_gb": 2.7,
+        "vram_fp32_gb": 4.5,
+        "cpu_ram_gb": 4.2,
+        "min_vram_gb": 6.0,
+        "min_ram_gb": 8.0,
+        "supports_cpu": True,
+        "recommended_precision": "BF16 / FP16（半精度约 2.7 GB 显存；FP32 约 4.5 GB）",
+        "segment_tip": "内部按 5 秒切片推理。",
+        "audio_requirements": "内部重采样至 16 kHz 单声道，推荐配合 6 轨/Other 细拆后的纯净分轨。",
+        "dependencies": "muscriptor==0.4.0 + safetensors + config.json",
+        "config_tips": "8 GB 显存显卡黄金推荐（与 6 轨分轨同开也不易爆显存）。",
+    },
+    "muscriptor_large": {
+        "effect_summary": "MuScriptor 1.4B 旗舰版：372 曲 D_Test 上 Multi F1 47.8–48.2（约 2.2× 于 YourMT3+ 21.9）、Onset F1 60.4、Frame F1 72.4；对复音扫弦与复杂管弦编曲捕捉最强。",
+        "vram_half_gb": 5.4,
+        "vram_fp32_gb": 9.3,
+        "cpu_ram_gb": 8.8,
+        "min_vram_gb": 10.0,
+        "min_ram_gb": 16.0,
+        "supports_cpu": True,
+        "recommended_precision": "强制建议开启 BF16 / FP16（约 5.4 GB 显存；FP32 需 >9 GB 显存）",
+        "segment_tip": "内部按 5 秒切片推理，单曲耗时约为 Transkun 的 6.5–8.5 倍（100s+）。",
+        "audio_requirements": "内部重采样至 16 kHz 单声道；吉他/贝斯/弦乐/管乐/其他轨最高精度首选。",
+        "dependencies": "muscriptor==0.4.0 + safetensors + config.json",
+        "config_tips": "建议 ≥10–12 GB 显存显卡开启 BF16/FP16 使用；下载后可设为 muscriptor_group 工作默认。",
+    },
+    "beat_this": {
+        "effect_summary": "ISMIR 2024 基准：Ballroom Beat F1 97.5% / Downbeat 95.3%、GTZAN Beat F1 92.6% / Downbeat 85.4%；叠加本工程 RANSAC 稳态锁拍后 8/8 实测 100% 锁拍。",
+        "vram_half_gb": 0.7,
+        "vram_fp32_gb": 0.9,
+        "cpu_ram_gb": 0.8,
+        "min_vram_gb": 1.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "PyTorch CUDA / CPU（自动，未安装时自动回退恒定拍速永不阻塞）",
+        "segment_tip": "全曲仅执行一次主节拍探测（16 kHz），开销极低。",
+        "audio_requirements": "用于生成真实动态 Tempo Map 与小节线对齐；离线缺失时安全回退。",
+        "dependencies": "beat-this（随 audio-separator/项目环境提供）+ beat_this-final0.ckpt",
+        "config_tips": "避免直连境外 JKU 网盘超时，建议下载缓存到本地 models/midi/。",
+    },
+    "musescore_general_sf3": {
+        "effect_summary": "38.1 MB 轻量极速全乐器 SF3 音源，覆盖完整 128 种 GM 乐器与鼓组，打开编曲台秒开即听。",
+        "vram_half_gb": 0.0,
+        "vram_fp32_gb": 0.0,
+        "cpu_ram_gb": 0.15,
+        "min_vram_gb": 0.0,
+        "min_ram_gb": 2.0,
+        "supports_cpu": True,
+        "recommended_precision": "WebAudio SpessaSynth AudioWorklet（CPU/内存运行，不占显存）",
+        "segment_tip": "不适用",
+        "audio_requirements": "浏览器内置合成器实时加载；音色较基础但零等待。",
+        "dependencies": "内置 SpessaSynth 引擎",
+        "config_tips": "适合低内存轻薄本或只想快速核对音高/节奏的场景。",
+    },
+    "sgm_yamaha_grand_sf2": {
+        "effect_summary": "528.3 MB 全曲风均衡主力 SF2 音源，内置高品质雅马哈音乐会大钢琴与升级吉他/贝斯，流行、摇滚、ACG 与交响表现均衡自然。",
+        "vram_half_gb": 0.0,
+        "vram_fp32_gb": 0.0,
+        "cpu_ram_gb": 0.8,
+        "min_vram_gb": 0.0,
+        "min_ram_gb": 4.0,
+        "supports_cpu": True,
+        "recommended_precision": "WebAudio SpessaSynth AudioWorklet（约占 600–800 MB 系统内存，不占显存）",
+        "segment_tip": "不适用",
+        "audio_requirements": "通用 128 种 GM 音色与鼓组，加载流畅。",
+        "dependencies": "内置 SpessaSynth 引擎",
+        "config_tips": "绝大多数创作者的一步到位日常主力推荐。",
+    },
+    "orpheus_hd_sf2": {
+        "effect_summary": "1.20 GB 超高清写实旗舰 SF2 音源，采样规格最高，交响弦乐群、管乐、钢琴与原声乐器厚度与层次感最接近真实乐团。",
+        "vram_half_gb": 0.0,
+        "vram_fp32_gb": 0.0,
+        "cpu_ram_gb": 1.6,
+        "min_vram_gb": 0.0,
+        "min_ram_gb": 16.0,
+        "supports_cpu": True,
+        "recommended_precision": "WebAudio SpessaSynth AudioWorklet（约占 1.3–1.6 GB 系统内存，建议 ≥16 GB 整机内存）",
+        "segment_tip": "不适用",
+        "audio_requirements": "首次进入编曲台载入需数秒。",
+        "dependencies": "内置 SpessaSynth 引擎",
+        "config_tips": "交响/影视配乐与高写实听感首选，建议 16 GB 以上内存设备使用。",
+    },
+}
 MODEL_SPECS: Dict[str, ModelSpec] = {
     # ==================== I. 音频分离模型 ====================
     "leap_xe": ModelSpec(
@@ -1509,7 +1808,7 @@ def get_model_status(model_id: str, models_dir: str | Path) -> ModelStatus:
             yaml_path=yaml_path,
         )
 
-    # 默认 ckpt（含 3 款分离 RoFormer 与 beat_this）
+    # 默认 ckpt（含分离模型与 beat_this）
     ckpt_exists = ckpt_path.is_file()
     yaml_exists = yaml_path.is_file() if spec.requires_yaml else True
     ckpt_size = ckpt_path.stat().st_size if ckpt_exists else 0
@@ -1769,7 +2068,7 @@ def get_stem_sota_routing_table(
 
 
 def auto_register_models(models_dir: str | Path) -> None:
-    """将项目所需的 3 个 SOTA RoFormer 模型与 YAML 映射写入 audio_separator 的 models.json。"""
+    """将项目所需的分离模型与 YAML 映射写入 audio_separator 的 models.json。"""
     try:
         from importlib.resources import files
     except ImportError:
@@ -1788,13 +2087,14 @@ def auto_register_models(models_dir: str | Path) -> None:
     except Exception:
         return
 
-    roformer_list = data.setdefault("roformer_download_list", {})
+    # `roformer_download_list` 为外部 audio-separator 库约定键名，需保持原样
+    download_list = data.setdefault("roformer_download_list", {})
     changed = False
 
     # 清理早期版本中错误的 BS-Roformer-SW-Fixed 映射，避免名称冲突
     stale_key = "Roformer Model: BS-Roformer-SW-Fixed"
-    if stale_key in roformer_list:
-        roformer_list.pop(stale_key, None)
+    if stale_key in download_list:
+        download_list.pop(stale_key, None)
         changed = True
 
     root = Path(models_dir)
@@ -1804,9 +2104,186 @@ def auto_register_models(models_dir: str | Path) -> None:
         if not yaml_exists:
             continue
         expected_mapping = {spec.filename: spec.yaml_filename}
-        if roformer_list.get(spec.registration_name) != expected_mapping:
-            roformer_list[spec.registration_name] = expected_mapping
+        if download_list.get(spec.registration_name) != expected_mapping:
+            download_list[spec.registration_name] = expected_mapping
             changed = True
 
     if changed:
         models_json_path.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+
+
+def get_model_capability_profile(model_id: str) -> Dict[str, Any]:
+    """返回指定模型的效果指标与硬件/配置需求描述。"""
+    return dict(MODEL_CAPABILITY_PROFILES.get(model_id, {}))
+
+
+def evaluate_model_hardware_fit(model_id: str, hw_info: Optional[Any]) -> Dict[str, Any]:
+    """结合本机 HardwareInfo 评估模型运行适配度与推荐设置。"""
+    profile = get_model_capability_profile(model_id)
+    if hw_info is None:
+        return {"fit": "unknown", "advice": "未探测本机硬件（可移除 --no-hw 获取自动适配建议）"}
+
+    spec = MODEL_SPECS[model_id]
+    vram_half = float(profile.get("vram_half_gb") or 0.0)
+    vram_fp32 = float(profile.get("vram_fp32_gb") or vram_half)
+    cpu_ram = float(profile.get("cpu_ram_gb") or 1.0)
+
+    if spec.category == CATEGORY_SOUNDFONT:
+        return {
+            "fit": "recommended" if model_id == "sgm_yamaha_grand_sf2" else "ok",
+            "advice": f"浏览器音频合成运行（预计占用约 {cpu_ram:.1f} GB 内存，建议整机内存 ≥{profile.get('min_ram_gb', 4):.0f} GB）",
+        }
+
+    cuda_avail = bool(getattr(hw_info, "cuda_available", False))
+    avail_vram = getattr(hw_info, "vram_gb", None)
+    rec_prec = str(getattr(hw_info, "recommended_precision", "FP32"))
+
+    if not cuda_avail or avail_vram is None:
+        if model_id == "muscriptor_large":
+            return {
+                "fit": "heavy_cpu",
+                "advice": f"当前为 CPU 模式，预计占用约 {cpu_ram:.1f} GB 内存且耗时较长，建议改用 muscriptor_small",
+            }
+        return {
+            "fit": "cpu_ok",
+            "advice": f"当前为 CPU 模式可运行（预计系统内存 ≈ {cpu_ram:.1f} GB）",
+        }
+
+    need_vram = vram_half if rec_prec in ("BF16", "FP16") else vram_fp32
+    if model_id == "muscriptor_large" and avail_vram < 10.0:
+        return {
+            "fit": "tight_or_exceed",
+            "advice": f"当前显存 {avail_vram:.1f} GB，Large 预计占用 ≈ {need_vram:.1f} GB 显存，推荐改用 muscriptor_medium 或 muscriptor_small",
+        }
+    if need_vram <= avail_vram * 0.78:
+        extra = ""
+        if model_id.startswith("muscriptor_"):
+            rec_var = f"muscriptor_{getattr(hw_info, 'recommended_muscriptor_variant', 'medium')}"
+            if model_id == rec_var:
+                extra = "（本机硬件黄金推荐）"
+        return {
+            "fit": "recommended" if extra else "ok",
+            "advice": f"当前 {avail_vram:.1f} GB 显存下以 {rec_prec} 运行预计 ≈ {need_vram:.1f} GB{extra}",
+        }
+    if need_vram <= avail_vram * 0.96:
+        return {
+            "fit": "tight",
+            "advice": f"当前 {avail_vram:.1f} GB 显存接近上限（预计 ≈ {need_vram:.1f} GB），建议开启省显存分段 512",
+        }
+    return {
+        "fit": "tight_use_low_vram",
+        "advice": f"当前 {avail_vram:.1f} GB 显存偏紧（默认窗口需 ≈ {need_vram:.1f} GB），需配合分段 512 或回退 CPU",
+    }
+
+
+def resolve_model_target_spec(
+    target: str,
+    models_dir: str | Path,
+    *,
+    skip_vocal_extract: bool = False,
+    refine_other_stems: bool = False,
+    muscriptor_variant: str = "auto",
+    recommended_muscriptor: str = "muscriptor_medium",
+) -> Dict[str, Any]:
+    """统一将工作流名或转 MIDI 目标解析为所需与缺失模型 ID 列表。"""
+    raw = (target or "").strip().lower()
+    if not raw:
+        raise ValueError("目标场景不能为空。")
+
+    all_statuses = get_all_model_statuses(models_dir, include_midi=True, include_soundfonts=True)
+
+    def _pack(label: str, req_ids: List[str], miss_ids: List[str]) -> Dict[str, Any]:
+        return {
+            "target": target,
+            "label": label,
+            "required_model_ids": req_ids,
+            "missing_model_ids": miss_ids,
+            "ready": len(miss_ids) == 0,
+        }
+
+    # 1. 预定义套装 / 全量分类别名
+    if raw in ("recommended_midi", "midi_recommended", "midi_pack"):
+        req = list(RECOMMENDED_MIDI_PACK)
+        miss = [mid for mid in req if not all_statuses[mid].is_ready]
+        return _pack("推荐轻量转 MIDI 套装", req, miss)
+
+    if raw in ("all_separation", "separation", "sep"):
+        req = list(SEPARATION_MODEL_ORDER)
+        miss = [mid for mid in req if not all_statuses[mid].is_ready]
+        return _pack("全部分离模型", req, miss)
+
+    if raw in ("all_midi", "midi"):
+        req = list(MIDI_MODEL_ORDER)
+        miss = [mid for mid in req if not all_statuses[mid].is_ready]
+        return _pack("全部转 MIDI 模型", req, miss)
+
+    if raw in ("soundfont", "soundfonts", "recommended_soundfont"):
+        req = ["sgm_yamaha_grand_sf2"]
+        any_sf_ready = any(all_statuses[mid].is_ready for mid in SOUNDFONT_MODEL_ORDER)
+        miss = [] if (raw == "soundfont" and any_sf_ready) else [mid for mid in req if not all_statuses[mid].is_ready]
+        return _pack("主力推荐专业音源 (SGM Yamaha Grand)", req, miss)
+
+    if raw == "all":
+        req = list(ALL_ASSET_ORDER)
+        miss = [mid for mid in req if not all_statuses[mid].is_ready]
+        return _pack("全量分离/扒谱/音源资源", req, miss)
+
+    # 2. 音频分离工作流（支持 `sep:<mode>` 或直接 `<mode>`）
+    sep_key = raw[4:] if raw.startswith("sep:") else raw
+    if sep_key in WORKFLOW_MODES:
+        req_ids = list(
+            get_required_model_ids(
+                sep_key,
+                skip_vocal_extract=skip_vocal_extract,
+                refine_other_stems=refine_other_stems,
+            )
+        )
+        miss_specs = get_missing_models_for_mode(
+            sep_key,
+            models_dir,
+            skip_vocal_extract=skip_vocal_extract,
+            refine_other_stems=refine_other_stems,
+        )
+        wf = WORKFLOW_MODES[sep_key]
+        label = wf.title + ("（含 Other 弦/管细拆）" if refine_other_stems and sep_key in OTHER_REFINE_SUPPORTED_MODES else "")
+        return _pack(label, req_ids, [s.model_id for s in miss_specs])
+
+    # 3. 转 MIDI 乐器目标（支持 `midi:<profile>` 或直接 `<profile>`）
+    midi_key = raw[5:] if raw.startswith("midi:") else raw
+    if midi_key in MIDI_TARGET_PROFILES:
+        prof = MIDI_TARGET_PROFILES[midi_key]
+        miss_specs = get_missing_models_for_direct_midi(
+            midi_key,
+            models_dir,
+            skip_separation=False,
+            refine_other_stems=refine_other_stems,
+            muscriptor_variant=muscriptor_variant,
+            recommended_muscriptor=recommended_muscriptor,
+        )
+        eff_mus = (
+            f"muscriptor_{muscriptor_variant}"
+            if muscriptor_variant in ("small", "medium", "large")
+            else recommended_muscriptor
+        )
+        if midi_key == "auto":
+            req_ids = list(
+                get_required_model_ids("six_stem_hybrid", refine_other_stems=refine_other_stems)
+            ) + ["transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", eff_mus]
+        elif midi_key == "piano":
+            req_ids = ["transkun_v2"]
+        elif midi_key == "drums":
+            req_ids = ["adtof_drums", "dettato_drums"]
+        elif midi_key == "vocals":
+            req_ids = ["game_medium", "dettato_notes"]
+        else:
+            req_ids = [eff_mus]
+        # 去重保持顺序
+        dedup_req = list(dict.fromkeys(req_ids))
+        return _pack(prof.title, dedup_req, [s.model_id for s in miss_specs])
+
+    valid_hints = (
+        list(WORKFLOW_MODES.keys())
+        + [f"midi:{k}" for k in MIDI_TARGET_PROFILES.keys()]
+        + ["recommended_midi", "recommended_soundfont", "all_separation", "all_midi", "soundfont"]
+    )
+    raise ValueError(f"无法识别的目标场景 `{target}`。可选：{', '.join(valid_hints)}")

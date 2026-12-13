@@ -31,6 +31,8 @@
   - PowerShell 下用单引号包裹 JSON 数组，通过管道传给 `patch --patch -` 或 `propose-track --notes-json -`，避免批处理参数丢失双引号。
   - `m2i patch --patch <patch.json> [--dry-run] [--out <精修.mid>] [--apply-live]` — 面向大模型乐理精修的可审计外科修谱命令（支持前后 `audit`/`lint` 对比与单步 `Ctrl+Z` 撤销）
   - `m2i init "<歌名>"` / `m2i projects` — 自动创建与查看 `projects/` 下的规范音乐学习/创作文件夹
+  - `m2i models [--missing] [--for six_stem_hybrid|midi:auto] [--detail]` — 查看全部模型/音源的用途、实测效果、配置与显存要求、本机适配评估及缺失状态
+  - `m2i download-model [<id...>] [--for <场景>] [--probe-only] [--route auto]` — 走项目智能双线测速探测与断点续传链路下载并校验模型/音源（支持 `--set-default` 自动设为默认）
 - **技能库索引**：共 35 项技能（13 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 22 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
 
 ---

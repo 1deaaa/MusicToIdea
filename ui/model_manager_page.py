@@ -40,6 +40,7 @@ from core.model_catalog import (
     MIDI_CARD_GROUPS,
     MODEL_SPECS,
     NETDISK_URL,
+    RECOMMENDED_MIDI_PACK,
     SEPARATION_CARD_GROUPS,
     SEPARATION_MODEL_ORDER,
     SOUNDFONT_CARD_GROUPS,
@@ -63,7 +64,7 @@ from ui.widgets import (
 )
 
 
-RECOMMENDED_MIDI_PACK: tuple[str, ...] = ("adtof_drums", "dettato_drums", "dettato_notes", "game_small", "muscriptor_small", "beat_this")
+# 推荐轻量套装由 core.model_catalog.RECOMMENDED_MIDI_PACK 统一维护
 
 
 def _format_eta(seconds: Optional[float]) -> str:

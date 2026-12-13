@@ -26,7 +26,10 @@ from core.midi_pipeline import (
 )
 from core.model_catalog import (
     MODEL_SPECS,
+    MUSCRIPTOR_CPU_RAM_GB,
+    MUSCRIPTOR_VRAM_HALF_GB,
     OTHER_REFINE_SUPPORTED_MODES,
+    SEPARATION_VRAM_PARAMS,
     WORKFLOW_MODES,
     auto_register_models,
     get_best_available_game_model,
@@ -421,7 +424,7 @@ def estimate_peak_vram(
         cpu_ram = 2.4 if (workflow_kind == "separate" or is_auto_sota_pipe) else 1.6
         if enable_midi or workflow_kind == "midi_only":
             var = muscriptor_variant if muscriptor_variant in ("small", "medium", "large") else "small"
-            cpu_ram = max(cpu_ram, {"small": 2.2, "medium": 4.2, "large": 8.8}[var])
+            cpu_ram = max(cpu_ram, MUSCRIPTOR_CPU_RAM_GB[var])
         return VramEstimate(
             sep_peak_gb=0.0,
             midi_peak_gb=0.0,
@@ -446,16 +449,9 @@ def estimate_peak_vram(
             skip_vocal_extract=(skip_vocal_extract if workflow_kind == "separate" else False),
             refine_other_stems=refine_other_stems,
         )
-        model_bases = {
-            "leap_xe": (0.45, 1876, 1.55),  # (权重GB, 原生dim_t, 原生半精度激活GB)
-            "sw_fixed": (0.78, 1101, 1.45),
-            "karaoke_anvuew": (0.38, 1251, 1.15),
-            "bowed_strings": (0.38, 1251, 1.35),
-            "wind_mega53": (0.22, 1101, 1.05),
-        }
         ov_extra = 0.18 if overlap >= 8 else (0.06 if overlap >= 4 else 0.0)
         for mid in req_models:
-            w_gb, native_dim_t, act_half_gb = model_bases.get(mid, (0.5, 1101, 1.3))
+            w_gb, native_dim_t, act_half_gb = SEPARATION_VRAM_PARAMS.get(mid, (0.5, 1101, 1.3))
             eff_dim_t = segment_size_override if segment_size_override > 0 else native_dim_t
             seg_ratio = min(1.35, max(0.32, eff_dim_t / float(native_dim_t)))
             prec_scale = 1.0 if is_half else 1.72
@@ -491,7 +487,7 @@ def estimate_peak_vram(
                         eff_var = best_st.spec.model_id.replace("muscriptor_", "")
                 if eff_var == "auto":
                     eff_var = hw_info.recommended_muscriptor_variant
-            mus_vram_half = {"small": 1.15, "medium": 2.25, "large": 4.95}.get(eff_var, 2.25)
+            mus_vram_half = MUSCRIPTOR_VRAM_HALF_GB.get(eff_var, 2.25)
             mus_vram = cuda_ctx_gb + (mus_vram_half if is_half else mus_vram_half * 1.78)
             midi_peak = max(midi_peak, mus_vram)
 

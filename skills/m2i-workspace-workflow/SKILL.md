@@ -59,6 +59,7 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 | **这首扒出来的 MIDI 准不准？哪里漏音/错音/拖拍？** | `m2i audit` → `m2i lint` → `m2i focus --bars <异常小节>` | **`m2i-acoustic-ears-audit`** + `m2i-midi-reading-artifacts` |
 | **帮我按乐理精修这份扒谱 MIDI（去杂音/修乱跳/调声场/抢救局部管乐）** | `m2i inspect --include-artifacts --json` → `audit / lint / harmony` → 逐音 `edit_notes` 或分段补丁 → `m2i patch --dry-run` → `m2i patch --out/--apply-live` | **`m2i-score-restoration`** + `m2i-acoustic-ears-audit` + 对应 `mc-*` |
 | **这首扒出来的 MIDI 哪里有杂音/串音/糊音？** | `m2i lint` → `m2i inspect --bars <区间> --include-artifacts` | `m2i-midi-reading-artifacts` + `m2i-acoustic-ears-audit` |
+| **用户问缺什么模型、各模型怎么选、或让帮忙下载模型** | `m2i models --missing --detail --json`（或 `--for <场景>`） → `m2i download-model <id...>` / `--for <场景>` | 无需先打开钢琴窗，直接走项目智能探测下载链路 |
 
 ---
 

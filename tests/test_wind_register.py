@@ -43,3 +43,57 @@ class WindRegisterTest(unittest.TestCase):
         repeat = [CanonicalNote(n.pitch, n.start + 12, n.end + 12) for n in line]
         self.assertTrue(_recurring_lines(line + repeat))
         self.assertFalse(_recurring_lines(line + repeat[:5]))
+
+    def test_shifted_majority_requires_distinct_notes_and_positions(self):
+        from core.midi.wind_register import shifted_assignments, apply_shifted
+
+        self.tracks[56, False] = CanonicalTrack("小号", 56, notes=[CanonicalNote(67, 12, 13)])
+        def mixed(starts, phase):
+            return [(t, p, 56 if phase == 2.5 else 73) for t, p, _ in self.hits]
+        self.assertFalse(shifted_assignments(self.tracks, lambda starts, phase: self.hits[:1]*8))
+        self.assertFalse(shifted_assignments(self.tracks, lambda starts, phase: self.hits if phase == 2.5 else []))
+        plan = shifted_assignments(self.tracks, mixed)
+        trumpet = self.tracks[56, False]
+        trumpet.notes.extend(self.notes)
+        apply_shifted([trumpet, self.flute], plan)
+        self.assertEqual([n.pitch for n in trumpet.notes], [67])
+        self.assertEqual(len(self.flute.notes), 6)
+
+    def test_low_flute_requires_unanimous_horn_and_free_destination(self):
+        from core.midi.wind_register import shifted_assignments, apply_shifted
+
+        low = [CanonicalNote(55 + i, i, i + .7) for i in range(12)]
+        self.horn.notes = [CanonicalNote(60, 17, 18)]
+        self.flute.notes = low.copy()
+        def listen(starts, phase):
+            return [(n.start, n.pitch, 60) for n in low]
+        plans = shifted_assignments(self.tracks, listen)
+        tracks = [self.horn, self.flute]
+        self.assertEqual(apply_shifted(tracks, plans), 12)
+        self.assertEqual(tracks, [self.horn])
+        self.flute.notes = low.copy()
+        self.assertFalse(shifted_assignments(self.tracks, Mock(side_effect=AssertionError)))
+
+    def test_ambiguous_destination_and_unrelated_empty_track(self):
+        from core.midi.wind_register import apply_shifted
+
+        empty = CanonicalTrack("保留", 71)
+        extra = CanonicalTrack("第二长笛", 73, notes=[CanonicalNote(77, 10, 11)])
+        tracks = [self.horn, self.flute, extra, empty]
+        plans = [(60, self.notes, [73])]
+        self.assertEqual(apply_shifted(tracks, plans), 0)
+        tracks.remove(extra)
+        self.assertEqual(apply_shifted(tracks, plans), 5)
+        self.assertEqual(tracks, [self.flute, empty])
+
+    def test_sparse_votes_need_independent_melodic_context(self):
+        from core.midi.wind_register import shifted_assignments
+
+        self.tracks[56, False] = CanonicalTrack("小号", 56, notes=[CanonicalNote(67, 12, 13)])
+        def listen(starts, phase):
+            k = 0 if phase < 2 else 3
+            return [self.hits[k]] + [(i * .4, 77 + i % 2, 73) for i in range(8)]
+        self.assertTrue(shifted_assignments(self.tracks, listen))
+        self.assertFalse(shifted_assignments(self.tracks, lambda starts, phase: listen(starts, 1)))
+        self.assertFalse(shifted_assignments(self.tracks, lambda starts, phase:
+                                           listen(starts, phase) + [(1.5, 80, 56)]))

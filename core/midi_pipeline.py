@@ -1520,6 +1520,7 @@ def transcribe_muscriptor(
         return export_canonical_tracks_to_midi([empty_track], out_midi_path, tempo_grid=tempo_grid)
 
     total_dur_s = len(wave_16k) / 16000.0
+    register_plans = []
     model = None
     try:
         if is_cuda:
@@ -1638,21 +1639,24 @@ def transcribe_muscriptor(
 
         _discard_padded_onsets(grouped, total_dur_s)
         if prof_key == "wind":
-            from core.midi.wind_register import review_register
+            from core.midi.wind_register import apply_shifted, review_register, shifted_assignments
 
-            def listen(starts):
-                # 只重解越界乐句所在的窗，不增加并行批量和权重副本。
-                for k in sorted({int(t // 5) for t in starts}):
-                    region = slice(k * 80000, (k + 1) * 80000)
+            def listen(starts, offset=0.0):
+                # 只重解疑似错轨乐句所在的窗，不增加并行批量和权重副本。
+                for k in sorted({int((t - offset) // 5) for t in starts if t >= offset}):
+                    begin = k * 5 + offset
+                    first = int(begin * 16000)
+                    region = slice(first, first + 80000)
                     for event in _iter_muscriptor_events_guarded(
                         model, wave_for_model[region], wave_16k[region],
                         instruments=instruments, use_prelude_forcing=False,
                     ):
                         if isinstance(event, NoteStartEvent) and event.instrument != "drums":
-                            yield (5 * k + float(event.start_time), int(event.pitch),
+                            yield (begin + float(event.start_time), int(event.pitch),
                                    int(model._program_for_instrument(event.instrument)))
 
             reassigned = review_register(grouped, listen)
+            register_plans = shifted_assignments(grouped, listen)
             if reassigned and log_cb:
                 log_cb(f"    [MuScriptor] 独立分窗复核越界管乐，调整 {reassigned} 个音的归属")
     finally:
@@ -1717,6 +1721,11 @@ def transcribe_muscriptor(
     if len(cleaned_tracks) > 1 or prof_low in ("strings", "wind", "bass", "synth_misc"):
         cleaned_tracks = consolidate_voice_leading_hops(cleaned_tracks, stem_role=prof_low)
 
+    if register_plans:
+        moved = apply_shifted(cleaned_tracks, register_plans)
+        if moved and log_cb:
+            log_cb(f"    [MuScriptor] 错位复听调整了 {moved} 个管乐音符的归属")
+
     if recover_velocity and cleaned_tracks:
         drum_part = [
             estimate_harmonic_velocities(tr, wave_16k, 16000) if tr.is_drum else tr
@@ -1765,6 +1774,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     from core.midi.review import ReviewedScore
     from core.midi.stereo import stereo_candidates
     from core.midi.sustain import reconcile_sustains
+    from core.midi.woodwind import separate_inner_voice
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1850,6 +1860,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
         records = {"notes": notes, "changes": changes}
         if held:
             tracks, parked = held.apply(tracks)
+            tracks = separate_inner_voice(tracks)
             if parked:
                 records["held"] = parked
                 if log_cb:

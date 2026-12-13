@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 
-for %%I in ("%~dp0.") do set "ROOT=%%~fI"
+for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set "TARGET=%ROOT%\.cloud"
 
 if not exist "%TARGET%" (

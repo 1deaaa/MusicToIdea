@@ -5,7 +5,7 @@
     "subtitle": "",
     "logoAnimXaml": "config/logo_anim.xaml",
     "entryScript": "app.pyw",
-    "guideFile": "必看说明.txt",
+    "guideFile": "README.md",
     "runtimeDir": ".runtime/python",
     "readyEventPrefix": "Music2Idea_GuiReady_",
     "readyTimeoutSeconds": 25

@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+.ruff_cache/
 .cloud/
 .python_env/
 _python_extract_temp/
@@ -16,7 +17,7 @@ requirements_processed.txt
 *.flac
 models/midi/
 models/soundfonts/
-promo_page/0
+models/.preferred_variants.json
 .bench-params/
 .music2idea/
 projects/

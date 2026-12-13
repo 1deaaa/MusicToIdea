@@ -43,9 +43,10 @@ export class MidiAudioEngine {
     this.playheadTime = 0.0;
     this._anchorCtxTime = 0.0;
     this._anchorSongTime = 0.0;
+    this._lastOutputTime = 0;
     this._lastScheduledSongTime = 0.0;
     this._schedulerTimer = null;
-    this._activeNotes = new Map();
+    this._pendingClicks = new Set();
     this._channelPrograms = new Map();
     this._channelMuted = new Map();
     this._channelVolumes = new Map();
@@ -197,7 +198,9 @@ export class MidiAudioEngine {
       this.refWaveformDuration = decoded.duration;
       this.refWaveformPeaks = this._extractWaveformPeaks(decoded, 4000);
       if (this.isPlaying) {
-        this._startReferenceAudioAt(this.getPlayheadTime());
+        // 异步解码完成后，在同一条渲染时间线上接入，不能从已送达设备的位置重播。
+        const when = Math.max(this._anchorCtxTime, ctx.currentTime + .012);
+        this._startReferenceAudioAt(this._songAt(when), when);
       }
       return true;
     } catch (err) {
@@ -270,9 +273,31 @@ export class MidiAudioEngine {
     this._loopEnd = Math.max(this._loopStart, endSec || 0);
   }
 
+  _songAt(contextTime) {
+    return this._anchorSongTime + Math.max(0, contextTime - this._anchorCtxTime) * this.playbackRate;
+  }
+
+  // 仅供显示、暂停定位使用。声卡输出与提前生成音频的 currentTime 属于两个位置。
+  outputTime() {
+    const ctx = this.ctx;
+    const render = ctx.currentTime;
+    const stamp = ctx.getOutputTimestamp?.();
+    const age = stamp ? (performance.now() - stamp.performanceTime) / 1000 : NaN;
+    let time;
+    if (ctx.state === "running" && stamp?.contextTime > 0 && stamp.performanceTime > 0 &&
+        age >= 0 && age < .25 && stamp.contextTime <= render) {
+      time = stamp.contextTime + age;
+    } else {
+      time = render - (ctx.baseLatency || 0) - (ctx.outputLatency || 0);
+    }
+    // 驱动更新时间戳时偶有小幅回跳，设备切换或上下文重建则服从新时钟上限。
+    this._lastOutputTime = Math.min(render, Math.max(this._lastOutputTime, time));
+    return this._lastOutputTime;
+  }
+
   getPlayheadTime() {
     if (!this.isPlaying || !this.ctx) return this.playheadTime;
-    return Math.max(0, this._anchorSongTime + (this.ctx.currentTime - this._anchorCtxTime) * this.playbackRate);
+    return this._songAt(this.outputTime());
   }
 
   seek(timeSec) {
@@ -576,7 +601,8 @@ export class MidiAudioEngine {
 
     this.playheadTime = Math.max(0, songTime);
     this._anchorSongTime = this.playheadTime;
-    this._anchorCtxTime = ctx.currentTime + 0.03; // 30ms 极微前瞻缓冲确保双轨对齐
+    // 预留一个设备缓冲周期，限制快速定位时的额外等待。
+    this._anchorCtxTime = ctx.currentTime + Math.min(.03, Math.max(.012, ctx.baseLatency || 0));
     this._lastScheduledSongTime = this.playheadTime - 0.0001;
     this._nextMetroBeatIdx = -1;
 
@@ -601,10 +627,10 @@ export class MidiAudioEngine {
     }
 
     this._startReferenceAudioAt(songTime);
-    this._schedulerTick();
+    this._schedulerTick(true);
   }
 
-  _startReferenceAudioAt(songTime) {
+  _startReferenceAudioAt(songTime, when = this._anchorCtxTime) {
     this._stopReferenceAudioNode();
     if (!this.refAudioBuffer || !this.ctx || !this.audioGain) return;
     if (songTime >= this.refAudioBuffer.duration) return;
@@ -614,7 +640,7 @@ export class MidiAudioEngine {
     src.playbackRate.value = this.playbackRate;
     src.connect(this.audioGain);
     try {
-      src.start(this._anchorCtxTime, Math.max(0, songTime));
+      src.start(when, Math.max(0, songTime));
       this.refSourceNode = src;
     } catch (_err) {
       // 忽略越界 start
@@ -642,20 +668,12 @@ export class MidiAudioEngine {
         // 忽略
       }
     }
-    for (const item of this._activeNotes.values()) {
-      if (item.fallbackVoice) {
-        try {
-          item.fallbackVoice.stop();
-        } catch (_err) {
-          // 忽略
-        }
-      }
-    }
+    for (const click of this._pendingClicks) click.stop();
     for (const trackIdx of this._fallbackVoicesByTrack.keys()) {
       this._stopFallbackVoicesForTrack(trackIdx);
     }
     this._fallbackVoicesByTrack.clear();
-    this._activeNotes.clear();
+    this._pendingClicks.clear();
   }
 
   /**
@@ -717,12 +735,12 @@ export class MidiAudioEngine {
     return this._anchorCtxTime + (songSec - this._anchorSongTime) / this.playbackRate;
   }
 
-  _schedulerTick() {
+  _schedulerTick(firstWindow = false) {
     if (!this.isPlaying || !this.ctx) return;
     const doc = this._getDocument();
     if (!doc) return;
 
-    const curSong = this.getPlayheadTime();
+    const curSong = this._songAt(this.ctx.currentTime);
     const totalDur = Math.max(8.0, doc.duration || 8.0, this.refWaveformDuration || 0);
 
     // 处理 A-B 循环
@@ -773,10 +791,16 @@ export class MidiAudioEngine {
       const notes = tr.notes || [];
       const velBoost = volPct > 100 ? 1 + ((volPct - 100) / 100) * 0.55 : 1.0;
       for (const n of notes) {
-        if (n.start > winStart && n.start <= winEnd) {
-          const onCtx = Math.max(this.ctx.currentTime + 0.002, this._songToCtxTime(n.start));
+        // 定位到长音中间时补回余音，鼓点和即将结束的短尾不重击。
+        const resume = firstWindow && !tr.is_drum && n.start < this._anchorSongTime &&
+          n.end > this._anchorSongTime + .06 * this.playbackRate;
+        if (resume || (n.start > winStart && n.start <= winEnd)) {
+          const at = Math.max(n.start, this._anchorSongTime);
+          const onCtx = Math.max(this.ctx.currentTime + 0.002, this._songToCtxTime(at));
           const offSong = this._loopEnabled ? Math.min(n.end, this._loopEnd) : n.end;
-          const durReal = Math.max(0.03, (offSong - n.start) / this.playbackRate);
+          const remaining = this._songToCtxTime(offSong) - onCtx;
+          if (remaining <= 0) continue;
+          const durReal = Math.max(0.03, remaining);
           const offCtx = onCtx + durReal;
 
           if (this.sfLoaded && this.synth) {
@@ -785,7 +809,7 @@ export class MidiAudioEngine {
             this.synth.noteOff(ch, n.pitch, { time: offCtx });
           } else {
             const fbVel = Math.max(1, Math.min(127, Math.round(n.velocity * (volPct / 100))));
-            this._triggerFallbackVoice(n.pitch, fbVel, tr.is_drum, onCtx, durReal, tr.program, i, tr, n.start, this.playbackRate);
+            this._triggerFallbackVoice(n.pitch, fbVel, tr.is_drum, onCtx, durReal, tr.program, i, tr, at, this.playbackRate);
           }
         }
       }
@@ -823,6 +847,8 @@ export class MidiAudioEngine {
 
     osc.connect(env);
     env.connect(this.metroGain);
+    this._pendingClicks.add(osc);
+    osc.onended = () => this._pendingClicks.delete(osc);
     osc.start(whenCtx);
     osc.stop(whenCtx + 0.045);
   }

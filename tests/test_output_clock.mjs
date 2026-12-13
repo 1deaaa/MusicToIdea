@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { MidiAudioEngine } from "../ui/midi_editor_web/audio_engine.js";
+
+const audio = new MidiAudioEngine();
+let stamp = 9.95;
+const ctx = audio.ctx = {
+  currentTime: 10, state:"running", baseLatency:.01, outputLatency:.04,
+  getOutputTimestamp: () => ({contextTime:stamp, performanceTime:performance.now() - 4})
+};
+audio.isPlaying = true;
+audio._anchorCtxTime = 9;
+audio._anchorSongTime = 12;
+audio.playbackRate = 1.25;
+const near = (observed, expected) => assert.ok(Math.abs(observed-expected)<.002, observed+" / "+expected);
+near(audio.getPlayheadTime(),13.1925);
+stamp = 9.94;
+near(audio.getPlayheadTime(),13.1925);
+
+// 调度必须使用原渲染时钟，否则大延迟设备会漏音。
+audio.bindCallbacks({getDocument:()=>({duration:30,tracks:[]})});
+audio._lastScheduledSongTime = 13;
+audio._schedulerTick();
+near(audio._lastScheduledSongTime,13.425);
+ctx.currentTime = 11;
+ctx.getOutputTimestamp = () => ({contextTime:0, performanceTime:0});
+near(audio.getPlayheadTime(),14.4375);
+ctx.currentTime = 12;
+ctx.getOutputTimestamp = undefined;
+near(audio.getPlayheadTime(),15.6875);
+audio.seek(4);
+assert.equal(audio.getPlayheadTime(),4);
+ctx.currentTime += .2;
+near(audio.getPlayheadTime(),4.1725);
+audio.pause();
+ctx.currentTime += 1;
+near(audio.getPlayheadTime(),4.1725);
+
+// 在 Node 中加载与 Qt 相同的处理器，模拟暂停前已经入队的未来音符。
+globalThis.currentTime = 1;
+globalThis.sampleRate = 48000;
+globalThis.AudioWorkletProcessor = class { port = {postMessage(){}}; };
+let processor;
+globalThis.registerProcessor = (_, C) => { processor = new C({processorOptions:{processorConfig:{}}}); };
+await import("../ui/midi_editor_web/vendor/spessasynth_processor.min.js");
+const core = processor.core;
+const synth = core.synthesizer;
+synth.processMessage([144,60,100],0,{time:1.11});
+synth.processMessage([128,60,0],0,{time:2.4});
+assert.equal(synth.eventQueue.length,2);
+core.handleMessage({type:"stopAll",channelNumber:-1,data:1});
+assert.equal(synth.eventQueue.length,0);
+
+const held = new MidiAudioEngine();
+held.ctx = {currentTime:2};
+held.isPlaying = true;
+const events = [];
+held._triggerFallbackVoice = (pitch, v, drum, when, length) => events.push({pitch,when,length});
+held.bindCallbacks({getDocument:()=>({tracks:[
+  {notes:[{start:3,end:5,pitch:52,velocity:88},{start:4,end:4.2,pitch:65,velocity:76}]},
+  {is_drum:true,notes:[{start:3.9,end:4.3,pitch:40,velocity:83}]}
+]})});
+held.seek(4);
+held._schedulerTick();
+assert.deepEqual(events.map(e=>e.pitch),[52,65]);
+near(events[0].length,1);
+near(events[0].when,2.012);

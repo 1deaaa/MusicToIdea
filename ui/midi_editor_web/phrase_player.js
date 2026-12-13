@@ -55,7 +55,7 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     const draft = current();
     const length = duration(draft);
     if (draft.cursor >= length - 0.001) draft.cursor = 0;
-    const start = ctx.currentTime - draft.cursor;
+    const initial = draft.cursor;
     const mix = mode() !== "solo" && !draft.params.reference
       ? mixTracks(app, draft, mode() === "original")
       : {start:draft.origin, tracks:[{...draft.params, notes:draft.notes}]};
@@ -63,15 +63,16 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     const queue = mix.tracks.flatMap((t,i) => t.notes.map(n => ({...n,i})));
     queue.sort((a,b) => a.start - b.start);
     let pos = 0;
-    clock = () => ctx.currentTime - start;
+    const start = ctx.currentTime - initial;
+    clock = () => Math.max(initial, (audio.outputTime?.() ?? ctx.currentTime) - start);
     function schedule() {
-      const now = clock() + mix.start;
-      trigger.schedule?.(Math.min(now+0.024,mix.start+length), t => ctx.currentTime + t - now);
+      const now = ctx.currentTime - start + mix.start;
+      trigger.schedule?.(Math.min(now+0.024,mix.start+length), t => start + t - mix.start);
       while (pos < queue.length && queue[pos].start <= now + 0.024) {
         const n = queue[pos++];
         const at = Math.max(now, n.start);
         const len = Math.min(n.end, mix.start + length) - at;
-        if (len > 0) trigger(n.i, n, ctx.currentTime + at - now, len, at);
+        if (len > 0) trigger(n.i, n, start + at - mix.start, len, at);
       }
     }
     function tick() {

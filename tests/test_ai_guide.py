@@ -62,9 +62,17 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(len(tracks[0].notes), 16)
         self.assertAlmostEqual(grid.bpm, 96, places=2)
         bar = editor.practice
+        self.assertTrue(bar.example.isHidden())
+        self.assertFalse(bar.select.isHidden())
         editor.session.update_ui_context({"selected_note_ids":["1","2","3","4"]})
         bar.refresh()
         self.assertIn("4 个音", bar.status.text())
+        self.assertFalse(bar.example.isHidden())
+        self.assertTrue(bar.select.isHidden())
+        for i in range(bar.choice.count()):
+            bar.choice.setCurrentIndex(i)
+            self.assertNotIn("AGENTS.md", bar.question.text())
+            self.assertNotIn("m2i", bar.question.text())
         bar.choice.setCurrentText("换种伴奏")
         self.assertIn("别改原谱", bar.question.text())
         editor.session.update_ui_context({"previews":[{"active":True,"reference":False}]})

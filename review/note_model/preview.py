@@ -1,4 +1,4 @@
-"""只对管弦轨上多项证据均弱的短音降低力度，另存听辨副本。"""
+"""在独立试听副本中降低管弦弱证据短音的力度，可选从副本移除。"""
 
 import argparse
 from io import BytesIO
@@ -23,16 +23,25 @@ def weak(notes, timing):
     )
 
 
-def preview(source, cache, dest):
+def preview(source, cache, dest, *, paired=False, gain=0.45):
+    if not 0 <= gain <= 1:
+        raise ValueError("力度比例必须在 0 到 1 之间")
     if dest.suffix.lower() not in (".mid", ".midi") or dest.exists():
         raise ValueError("请指定新的 MIDI 文件名")
     original = source.read_bytes()
     tracks = read_midi_score(source)[0]
     with np.load(cache) as data:
         notes = data["notes"]
-        if data["version"] != VERSION or not np.array_equal(notes, rows(tracks)):
+        if not np.array_equal(notes, rows(tracks)):
             raise ValueError("证据缓存与当前工程不完全对应，请重新提取")
-        chosen = weak(notes, data["x"][:, 0, :6])
+        if paired:
+            from .dual_review import select
+
+            chosen = select(notes, data["timing"])
+        else:
+            if data["version"] != VERSION:
+                raise ValueError("缓存版本不符")
+            chosen = weak(notes, data["x"][:, 0, :6])
     edits = []
     for t, end, p, _, i, _, v in notes[chosen]:
         before = {"start": t, "end": end, "pitch": int(p), "velocity": int(v)}
@@ -40,7 +49,9 @@ def preview(source, cache, dest):
             {
                 "track": int(i),
                 "before": before,
-                "after": {**before, "velocity": max(1, round(v * 0.45))},
+                "after": {**before, "velocity": max(1, round(v * gain))}
+                if gain
+                else None,
             }
         )
     if not edits:
@@ -59,5 +70,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source", "cache", "dest"):
         parser.add_argument(name, type=Path)
+    parser.add_argument(
+        "--paired", action="store_true", help="使用 paired 生成的双来源证据"
+    )
+    parser.add_argument(
+        "--gain", type=float, default=0.45, help="副本中的力度比例，0 表示从副本移除"
+    )
     args = parser.parse_args()
-    print("降力度音符数", preview(args.source, args.cache, args.dest))
+    print(
+        "试听处理音符数",
+        preview(args.source, args.cache, args.dest, paired=args.paired, gain=args.gain),
+    )

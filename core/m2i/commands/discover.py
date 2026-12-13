@@ -9,7 +9,7 @@ from core.m2i.registry import REGISTRY, CommandResult, register_command
 EXAMPLES = [
     {"op": "mute_track", "track": 1, "reason": "暂时单听其他声部"},
     {"op": "unmute_track", "track": 1},
-    {"op": "set_program", "track": 1, "program": 73, "name": "长笛"},
+    {"op": "set_program", "track": 1, "program": 73},
     {
         "op": "prune_notes",
         "track": 1,
@@ -176,6 +176,10 @@ def handle(ctx, args):
     if args.topic == "patch" or "chord_part" in FIELDS.get(args.topic, ""):
         data["chord_part"] = ("top 顶音、bottom 底音、inner 内声、outer 外声。默认 chord_ms=35。"
                               "按整轨分组后再与选区或小节相交，跳过单音。可先用 layers 核对。")
+    if args.topic == "set_program":
+        data["usage"] = ("整条非鼓轨换音色。track 与 GM program 都从 0 开始，program 为 0–127 整数。"
+                         "省略 name 保留轨名。先 patch --dry-run，再单独 --apply-live 或 --out。"
+                         "选乐器见 skills/m2i-instrument-choice/SKILL.md。")
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}
         data["examples"] = [e for e in EXAMPLES if e["op"] == args.topic]

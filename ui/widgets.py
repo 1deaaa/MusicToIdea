@@ -1341,9 +1341,21 @@ class SlidingSegmentedControl(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.setFont(resolve_serif_font(9.5 if compact else 10.5, title=(not compact), bold=True))
 
+    def _settle_selection(self) -> None:
+        """切窗或布局变化中断动画时，立即对齐当前项。"""
+        if self._animating:
+            _get_clock().unregister(self)
+        self._hover_idx = -1
+        self._animate_to_index(self._current_idx, animate=False)
+
     def hideEvent(self, event) -> None:  # noqa: N802
-        _get_clock().unregister(self)
+        self._settle_selection()
         super().hideEvent(event)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802
+        super().changeEvent(event)
+        if event.type() in (QEvent.Type.ActivationChange, QEvent.Type.FontChange):
+            self._settle_selection()
 
     def _step(self, dt_ms: float, _now_ms: float) -> bool:
         if not self._animating:
@@ -1439,13 +1451,7 @@ class SlidingSegmentedControl(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
-        rects = self._segment_rects()
-        if rects and self._current_idx < len(rects):
-            target = rects[self._current_idx]
-            if not self._animating:
-                self._pill_x = target.x()
-                self._pill_w = target.width()
-                self._initialized_geom = True
+        self._settle_selection()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         pos = event.position()
@@ -1503,6 +1509,7 @@ class SlidingSegmentedControl(QWidget):
                 painter.drawRoundedRect(rects[self._hover_idx].adjusted(1, 1, -1, -1), 1.5, 1.5)
 
         margin_v = 2.5 if self._compact else 3.0
+        pill_rect = QRectF()
         if self._pill_w > 2.0:
             pill_rect = QRectF(self._pill_x, margin_v, self._pill_w, self.height() - margin_v * 2.0)
             painter.setPen(Qt.PenStyle.NoPen)
@@ -1519,8 +1526,6 @@ class SlidingSegmentedControl(QWidget):
                 painter.setPen(QColor("#B0A590"))
             elif not self.isEnabled():
                 painter.setPen(QColor("#A09582"))
-            elif is_sel:
-                painter.setPen(QColor(PALETTE["seal_ink_fg"]))
             elif idx == self._hover_idx:
                 painter.setPen(QColor(PALETTE["ink_deep"]))
             else:
@@ -1528,7 +1533,15 @@ class SlidingSegmentedControl(QWidget):
             display_txt = painter.fontMetrics().elidedText(
                 label, Qt.TextElideMode.ElideRight, max(int(rect.width()) - 6, 12)
             )
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_txt)
+            # 滑块经过文字时，仅将深色底块覆盖的部分反白。
+            if not self.isEnabled() or not pill_rect.contains(rect):
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_txt)
+            if self.isEnabled() and pill_rect.intersects(rect):
+                painter.save()
+                painter.setClipRect(pill_rect, Qt.ClipOperation.IntersectClip)
+                painter.setPen(QColor(PALETTE["seal_ink_fg"]))
+                painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, display_txt)
+                painter.restore()
 
 
 class AnimatedStackedWidget(QStackedWidget):

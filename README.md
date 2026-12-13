@@ -144,7 +144,7 @@ AI 生成的模仿或改编草稿，**不会粗暴覆盖你的原谱，而是直
 为了确保 AI 既懂真乐理又不瞎编，项目内置了：
 
 - **确定性命令行工具（`m2i.bat` / `core/m2i/`）**：提供 `context`（读取实时钢琴窗选区）、`inspect`（精确读谱）、`harmony`（踏板感知调性与罗马级数）、`audit`（原声 vs MIDI 声学对照）、`lint`（工程排雷）、`diff`（段落对比）、`focus`（反向高亮钢琴窗区域）、`patch`（可撤销外科修谱）、`propose-track --preview`（选区旁弹出可试听灵感草稿）等插件化子命令。
-- **35 项音乐技能库（[`skills/README.md`](skills/README.md)）**：包含 13 项 Music2Idea 原生工作流/听觉质检/修谱/改编技能，以及 22 项涵盖和声、旋律、配器、曲式、织体与 9 大曲风的乐理百科（基于 MIT 协议引入自社区项目 `jtydhr88/music-composition-skills`）。
+- **36 项音乐技能库（[`skills/README.md`](skills/README.md)）**：包含 14 项 Music2Idea 原生工作流/听觉质检/修谱/改编技能，以及 22 项涵盖和声、旋律、配器、曲式、织体与 9 大曲风的乐理百科（基于 MIT 协议引入自社区项目 `jtydhr88/music-composition-skills`）。
 
 ---
 

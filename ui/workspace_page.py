@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import traceback
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices
@@ -92,6 +93,15 @@ class WorkspaceOutputEntry:
     is_fresh: bool = False
 
 
+def _log_worker_error(log_cb: Callable[[str], None], exc: Exception) -> str:
+    """在运行日志中保留异常链，为弹窗生成单行摘要。"""
+    detail = "".join(traceback.format_exception(exc)).rstrip()
+    log_cb(f"[异常详情]\n{detail}")
+    message = str(exc).partition("\n")[0].strip()
+    name = type(exc).__name__
+    return f"{name}: {message}" if message else name
+
+
 class _SeparationWorker(QObject):
     """后台运行音频批量分离（及可选联动转 MIDI）任务的 Qt Worker。"""
 
@@ -123,7 +133,8 @@ class _SeparationWorker(QObject):
         except SeparationCancelledError as exc:
             self.finished.emit(False, str(exc), [])
         except Exception as exc:
-            self.finished.emit(False, str(exc), [])
+            summary = _log_worker_error(self.log_line.emit, exc)
+            self.finished.emit(False, summary, [])
 
 
 class _DirectMidiWorker(QObject):
@@ -155,7 +166,8 @@ class _DirectMidiWorker(QObject):
         except SeparationCancelledError as exc:
             self.finished.emit(False, str(exc), [])
         except Exception as exc:
-            self.finished.emit(False, str(exc), [])
+            summary = _log_worker_error(self.log_line.emit, exc)
+            self.finished.emit(False, summary, [])
 
 
 class _OutputResultCard(QFrame):

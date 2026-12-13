@@ -299,6 +299,58 @@ class PipelineTests(unittest.TestCase):
         idx = cmd.index("--custom_output_names")
         self.assertEqual(json.loads(cmd[idx + 1]), {"vocals": "song_(Vocals)"})
 
+    def test_separator_launches_with_portable_python_from_gui(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = Path(tmp) / "便携 Python"
+            scripts = runtime / "Scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "audio-separator.exe").touch()
+            with mock.patch.object(sys, "executable", str(runtime / "pythonw.exe")):
+                cmd = build_separator_command(
+                    model_filename="bs_leap_xe_voc.ckpt",
+                    input_file=Path("歌曲.mp3"),
+                    output_dir=Path("out"),
+                    models_dir=Path("models"),
+                    output_format="WAV",
+                    overlap=4,
+                    use_autocast=True,
+                    low_vram_mode=False,
+                )
+
+        self.assertEqual(cmd[0], str(runtime / "python.exe"))
+        self.assertEqual(cmd[1:3], ["-m", "core.separator_cli"])
+        self.assertEqual(cmd[3], "歌曲.mp3")
+
+    def test_leap_preserves_song_name_when_separator_sanitizes_output(self) -> None:
+        separator_script = """
+import json, re, sys
+from pathlib import Path
+args = sys.argv[1:]
+out = Path(args[args.index('--output_dir') + 1])
+names = json.loads(args[args.index('--custom_output_names') + 1])
+for stem, name in names.items():
+    name = re.sub(r'_+', '_', name).strip('_. ')
+    (out / f'{name}.wav').write_text(stem, encoding='utf-8')
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song = root / "_歌名__现场.ogg"
+            config = SeparationConfig("vocal_inst", (song,), root / "out")
+            runner = SeparationRunner(root, root / "models")
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_mode", return_value=[]),
+                mock.patch("core.pipeline.configure_ffmpeg_env"),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline._resolve_cli_entrypoint", return_value=[sys.executable, "-c", separator_script]),
+            ):
+                results = runner.run_batch(config, lambda _: None)
+
+            self.assertEqual(
+                {p.name: p.read_text(encoding="utf-8") for p in results[0].generated_files},
+                {"_歌名__现场_(Vocals).wav": "vocals", "_歌名__现场_(Instrumental).wav": "other"},
+            )
+            self.assertCountEqual(list(results[0].track_output_dir.iterdir()), results[0].generated_files)
+
     def test_hybrid_parallel_vs_cascade_orchestration(self) -> None:
         for strategy in ("parallel", "cascade"):
             with tempfile.TemporaryDirectory() as tmp:
@@ -407,6 +459,36 @@ class PySide6UITests(unittest.TestCase):
         from PySide6.QtWidgets import QApplication
 
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_workers_log_original_exception_chain(self) -> None:
+        from ui.workspace_page import _DirectMidiWorker, _SeparationWorker
+
+        def fail(*args, **kwargs):
+            try:
+                raise OSError("底层工具原始错误\n第二行详情")
+            except OSError as exc:
+                raise RuntimeError("导出失败") from exc
+
+        for worker_cls, method in (
+            (_SeparationWorker, "run_batch"),
+            (_DirectMidiWorker, "run_direct_midi_batch"),
+        ):
+            with self.subTest(worker=worker_cls.__name__):
+                runner = mock.Mock(spec=SeparationRunner)
+                getattr(runner, method).side_effect = fail
+                worker = worker_cls(runner, mock.Mock())
+                logs = []
+                results = []
+                worker.log_line.connect(logs.append)
+                worker.finished.connect(lambda *args: results.append(args))
+
+                worker.run()
+
+                log = "\n".join(logs)
+                self.assertIn("Traceback", log)
+                self.assertIn("OSError: 底层工具原始错误\n第二行详情", log)
+                self.assertIn("RuntimeError: 导出失败", log)
+                self.assertEqual(results, [(False, "RuntimeError: 导出失败", [])])
 
     def test_empty_models_locks_modes_and_shows_banner(self) -> None:
         from ui.main_window import MainWindow

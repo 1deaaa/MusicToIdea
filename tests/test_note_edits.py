@@ -6,16 +6,33 @@ import unittest
 
 import mido
 from pathlib import Path
+from unittest.mock import Mock
+
+from core.m2i.commands.patch import _send_live_patch
 
 from core.m2i.cli import run_cli
 from core.m2i.document import _doc_json_to_canonical
 from core.m2i.note_edits import edit_key
 from core.m2i.patcher import apply_score_patch
 from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_to_canonical_tracks
-from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 
 
 class NoteEditTests(unittest.TestCase):
+    def test_instrument_change_only_sends_target_track(self):
+        tracks = [CanonicalTrack("鼓", is_drum=True), CanonicalTrack("主旋律", program=52)]
+        op = dict(op="set_program", track=1, program=71)
+        result = apply_score_patch(tracks, MasterTempoGrid(), [op])
+        client = Mock()
+        self.assertTrue(_send_live_patch(client, result, "v1", tracks))
+        client.send_ui_command.assert_called_once_with(
+            "set_program", {"changes": [{"track": 1, "program": 71}], "document_version": "v1"}
+        )
+        self.assertEqual(tracks[1].program, 52)
+        for invalid in [dict(track=0), dict(program=128), dict(program=-1), dict(program=True)]:
+            with self.assertRaises(ValueError):
+                apply_score_patch(tracks, MasterTempoGrid(), [op | invalid])
+
     def test_inspect_to_patch(self):
         with tempfile.TemporaryDirectory() as tmp:
             src, dest = Path(tmp) / "a.mid", Path(tmp) / "b.mid"

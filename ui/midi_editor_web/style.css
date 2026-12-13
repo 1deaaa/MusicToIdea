@@ -143,6 +143,37 @@ html, body {
   gap: 6px;
 }
 
+#ai-repair-tip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 230px;
+  container-type: inline-size;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: var(--brass-note);
+  font: 12px var(--font-serif);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+#ai-repair-tip > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 305px) {
+  #ai-repair-tip .tip-detail {
+    display: none;
+  }
+}
+
+#ai-repair-tip:hover {
+  color: var(--ink-deep);
+}
+
 .file-meta {
   display: flex;
   align-items: center;

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import glob
 import json
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -953,12 +953,12 @@ def _write_lossless_wav(path: Path, audio, sr: int) -> Path:
 
 
 def _resolve_cli_entrypoint() -> List[str]:
-    """解析 audio-separator CLI 启动命令，优先同目录下的 Scripts/audio-separator.exe。"""
+    """通过当前环境的控制台 Python 调用 audio-separator 的命令行入口。"""
     py_exe = Path(sys.executable)
-    exe_candidate = py_exe.parent / "Scripts" / "audio-separator.exe"
-    if exe_candidate.is_file():
-        return [str(exe_candidate)]
-    return [str(py_exe), "-m", "audio_separator.utils.cli"]
+    if py_exe.name.lower() == "pythonw.exe":
+        py_exe = py_exe.with_name("python.exe")
+    # pip 生成的 Windows 启动器写入了安装时的 Python 绝对路径，便携目录移动后会失效。
+    return [str(py_exe), "-m", "core.separator_cli"]
 
 
 def build_separator_command(
@@ -1055,25 +1055,55 @@ class SeparationRunner:
         target_dir.mkdir(parents=True, exist_ok=True)
         spec = MODEL_SPECS[model_id]
 
-        cmd = build_separator_command(
-            model_filename=spec.filename,
-            input_file=input_file,
-            output_dir=target_dir,
-            models_dir=self.models_dir,
-            output_format=output_format,
-            overlap=overlap,
-            use_autocast=use_autocast,
-            low_vram_mode=low_vram_mode,
-            segment_size_override=segment_size_override,
-            custom_output_names=custom_output_names,
-            single_stem=single_stem,
-        )
+        # 上游会清理自定义文件名。使用稳定的临时文件名识别音轨，再按原歌名交付。
+        engine_names = {stem: f"stem-{index}" for index, stem in enumerate(custom_output_names, start=1)}
+        with tempfile.TemporaryDirectory(prefix="_sep_", dir=target_dir) as temp_dir:
+            engine_dir = Path(temp_dir)
+            cmd = build_separator_command(
+                model_filename=spec.filename,
+                input_file=input_file,
+                output_dir=engine_dir,
+                models_dir=self.models_dir,
+                output_format=output_format,
+                overlap=overlap,
+                use_autocast=use_autocast,
+                low_vram_mode=low_vram_mode,
+                segment_size_override=segment_size_override,
+                custom_output_names=engine_names,
+                single_stem=single_stem,
+            )
+            log_cb(f"    启动模型：{spec.short_name} ({spec.filename})")
+            return_code = self._run_separator_process(cmd, log_cb)
+            self._check_cancelled()
+            if return_code != 0:
+                raise RuntimeError(
+                    f"模型 {spec.short_name} 执行失败（退出码 {return_code}），请查看模型日志。"
+                )
 
-        log_cb(f"    启动模型：{spec.short_name} ({spec.filename})")
+            ext = output_format.lower()
+            available = {p.stem: p for p in engine_dir.glob(f"*.{ext}") if p.is_file()}
+            missing = [name for stem, name in custom_output_names.items() if engine_names[stem] not in available]
+            if missing:
+                expected = "、".join(missing)
+                actual = "、".join(sorted(p.name for p in available.values())) or "无"
+                detail = f"模型 {spec.short_name} 缺少预期音轨：{expected}。实际写出的文件：{actual}。"
+                if len(missing) == len(engine_names):
+                    raise FileNotFoundError(detail)
+                log_cb(f"    [分离警告] {detail}")
 
+            outputs: Dict[str, Path] = {}
+            for stem, name in custom_output_names.items():
+                source = available.get(engine_names[stem])
+                if source is not None:
+                    outputs[name] = source.replace(target_dir / f"{name}.{ext}")
+            return outputs
+
+    def _run_separator_process(self, cmd: List[str], log_cb: LogFn) -> int:
+        """转发分离进程的原始输出，并保留取消控制。"""
         env = os.environ.copy()
         env["PYTHONIOENCODING"] = "utf-8"
         env["PYTHONUTF8"] = "1"
+        env["PYTHONUNBUFFERED"] = "1"
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
 
@@ -1095,35 +1125,18 @@ class SeparationRunner:
 
         try:
             assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.rstrip()
-                if line:
-                    log_cb(f"      {line}")
-                if self._cancel_event.is_set():
-                    self.cancel()
-                    break
-            return_code = proc.wait()
+            with proc.stdout:
+                for raw_line in proc.stdout:
+                    line = raw_line.rstrip("\r\n")
+                    if line:
+                        log_cb(f"      {line}")
+                    if self._cancel_event.is_set():
+                        self.cancel()
+                        break
+            return proc.wait()
         finally:
             with self._lock:
                 self._active_proc = None
-
-        self._check_cancelled()
-        if return_code != 0:
-            raise RuntimeError(
-                f"模型 {spec.short_name} 执行失败（退出码 {return_code}），请查看上方日志详情。"
-            )
-
-        ext = output_format.lower()
-        outputs: Dict[str, Path] = {}
-        for expected_stem_base in custom_output_names.values():
-            exact_path = target_dir / f"{expected_stem_base}.{ext}"
-            if exact_path.is_file():
-                outputs[expected_stem_base] = exact_path
-            else:
-                matches = sorted(target_dir.glob(f"{glob.escape(expected_stem_base)}*.{ext}"))
-                if matches:
-                    outputs[expected_stem_base] = matches[0]
-        return outputs
 
     def _export_final_audio(self, source_file: Path, dest_path: Path, target_format: str) -> Path:
         """按目标格式导出最终音轨；同格式直接原子移动，否则调用 ffmpeg 无损/高质量转码。"""
@@ -1229,8 +1242,11 @@ class SeparationRunner:
             custom_output_names=names,
             log_cb=log_cb,
         )
-        voc_stage = out_map[f"{song_stem}_({vocal_tag})"]
-        inst_stage = out_map[f"{song_stem}_(Instrumental)"]
+        missing = [name for name in names.values() if name not in out_map]
+        if missing:
+            raise FileNotFoundError(f"Leap Xe 未生成导出所需的音轨：{'、'.join(missing)}。")
+        voc_stage = out_map[names["vocals"]]
+        inst_stage = out_map[names["other"]]
 
         final_voc = self._export_final_audio(
             voc_stage,

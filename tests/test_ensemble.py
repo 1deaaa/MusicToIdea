@@ -2,9 +2,12 @@
 
 import unittest
 
+import numpy as np
+
 from core.midi.choir import resolve_vocal_phrases
 from core.midi.percussion import combine_kit, kit_coverage
-from core.midi.postprocess import _drum_attack_count, assign_section_programs
+from core.midi.postprocess import _drum_attack_count, assign_section_programs, apply_multistem_mix_intelligence
+from core.midi.vocal_timbre import match_vocal_program
 from core.midi.schema import CanonicalNote, CanonicalTrack
 
 
@@ -26,6 +29,27 @@ class EnsembleTests(unittest.TestCase):
         self.assertEqual(resolve_vocal_phrases(mono, choir), choir + [solo])
         self.assertEqual(resolve_vocal_phrases(mono, choir[:6]), mono)
         self.assertEqual(resolve_vocal_phrases([], []), [])
+
+    def test_vocal_timbre_follows_harmonics_and_polyphony(self):
+        track = CanonicalTrack("主唱", notes=[note(69, 0)])
+        phase = np.arange(16000) * (440 * 2 * np.pi / 16000)
+        soft = np.sin(phase)
+        reed = soft + np.sin(3 * phase) + np.sin(5 * phase)
+        self.assertEqual(match_vocal_program(track, soft, 16000), 53)
+        self.assertEqual(match_vocal_program(track, reed, 16000), 71)
+        self.assertEqual(match_vocal_program(track, reed * 0.05, 16000), 71)
+        self.assertEqual(match_vocal_program(track, np.zeros(200), 16000), 53)
+        track.notes.append(note(64, 0))
+        self.assertIn(match_vocal_program(track, reed, 16000), {48, 52, 53, 54, 89})
+        self.assertEqual(match_vocal_program(track, np.zeros(16000), 16000), 52)
+
+    def test_vocal_strings_do_not_mute_sax(self):
+        tracks = [
+            CanonicalTrack(role, program=program, role=role, notes=[note(60, i) for i in range(count)])
+            for role, program, count in [("vocals", 48, 90), ("wind", 56, 150), ("wind", 65, 18)]
+        ]
+        mixed = apply_multistem_mix_intelligence(tracks, prepared_stems=True)
+        self.assertFalse(next(t for t in mixed if t.program == 65).default_muted)
 
     def test_kit_aliases_and_missing_kicks(self):
         primary = [note(35, i) for i in range(9)]

@@ -34,13 +34,22 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--no-audit", action="store_true", help="跳过精修前后声学音频对照，仅运行确定性 lint 对比")
 
 
-def _send_live_patch(client, res, version):
+def _send_live_patch(client, res, version, original) -> bool:
+    if res.op_results and all(r.op == "set_program" for r in res.op_results):
+        changes = [
+            {"track": i, "program": tr.program, **({"name": tr.name} if tr.name != old.name else {})}
+            for i, (old, tr) in enumerate(zip(original, res.tracks, strict=True))
+            if (old.program, old.name) != (tr.program, tr.name)
+        ]
+        if changes:
+            client.send_ui_command("set_program", {"changes": changes, "document_version": version})
+        return bool(changes)
     if res.moves:
         client.send_ui_command("move_notes", {"moves": res.moves, "document_version": version})
-        return
+        return True
     if res.note_delta and not any(r.op in ("glide", "cc_curve") for r in res.op_results):
         client.send_ui_command("edit_notes", {"edits": res.note_delta, "document_version": version})
-        return
+        return True
     wire_tracks = [
         {
             **wire_phrase(tr),
@@ -60,6 +69,7 @@ def _send_live_patch(client, res, version):
             "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
         },
     )
+    return True
 
 
 @register_command(
@@ -169,8 +179,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                     error="指定了 `--apply-live`，但未检测到活跃钢琴窗会话。",
                     exit_code=1,
                 )
-            _send_live_patch(score.live_client, res, score.document_version)
-            pushed_live = True
+            pushed_live = _send_live_patch(score.live_client, res, score.document_version, score.tracks)
 
     data = {
         "dry_run": bool(args.dry_run),

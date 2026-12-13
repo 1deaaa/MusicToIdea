@@ -193,6 +193,7 @@ class ScoreEditorApp {
     const q = (id) => document.getElementById(id);
     this.el = {
       selectWorkspaceMidi: q("select-workspace-midi"),
+      aiRepairTip: q("ai-repair-tip"),
       btnOpenMidi: q("btn-open-midi"),
       btnSave: q("btn-save"),
       btnSaveAs: q("btn-save-as"),
@@ -594,6 +595,7 @@ class ScoreEditorApp {
       }
     });
 
+    this.el.aiRepairTip.addEventListener("click", () => this.el.aiRepairTip.remove());
     this.el.btnOpenMidi.addEventListener("click", () => {
       if (this.bridge) this.bridge.requestOpenMidiDialog();
       else this.showToast("请在桌面程序窗口内点击“打开”");
@@ -806,7 +808,7 @@ class ScoreEditorApp {
     if (!tr) return;
     this.roll.selectedIds = new Set(tr.notes.map(n => n.id));
     this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
-    this.roll.requestRender();
+    this.roll.highlightSelection();
     this._scheduleUiContextSync(false, true);
   }
 
@@ -2205,6 +2207,7 @@ class ScoreEditorApp {
           .filter((n) => Number(n.start) >= sSec - 0.04 && Number(n.start) < eSec - 0.02)
           .map((n) => n.id);
         this.roll.selectedIds = new Set(hitIds);
+        this.roll.highlightSelection();
         this.el.statusSel.textContent = `已选 ${hitIds.length} 音符`;
       }
       this.roll.scrollX = Math.max(0, sSec - 0.6);
@@ -2293,6 +2296,27 @@ class ScoreEditorApp {
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast("逐音精修已应用，Ctrl+Z 可整批撤销。");
+      return;
+    }
+
+    if (action === "set_program") {
+      const changes = params.changes;
+      if (!Array.isArray(changes) || !changes.length || !changes.every(({track, program}) =>
+        Number.isInteger(track) && this.doc.tracks[track] && !this.doc.tracks[track].is_drum &&
+        Number.isInteger(program) && program >= 0 && program <= 127
+      )) return;
+      this._pushUndoSnapshot();
+      for (const {track, program, name} of changes) {
+        const target = this.doc.tracks[track];
+        target.program = program;
+        if (name) target.name = name;
+      }
+      this._markDirty(true);
+      this._renderTrackList();
+      this.audioEngine.applyTrackInstrumentChange();
+      this.roll.requestRender();
+      this._scheduleUiContextSync(true);
+      this.showToast("已切换乐器，按空格试听，Ctrl+Z 可撤销。");
       return;
     }
 

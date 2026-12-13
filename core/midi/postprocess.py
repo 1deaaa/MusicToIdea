@@ -18,6 +18,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from core.midi.choir import VOCAL_ROLES
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
@@ -2235,8 +2236,10 @@ def apply_multistem_mix_intelligence(
 
     # 4. 方案 A：残余辅助轨智能默认静音（保留全部音符，零信息损失；3轨及以上合奏启用，独奏/二重奏绝不干预）
     if auto_mute_aux and len(working) >= 3:
+        # 人声借用弦乐回放时，仍按人声判断编制，避免误静音伴奏。
         has_strings_section = any(
-            (tr.role == "strings" or tr.program in ORCHESTRAL_STRING_PROGRAMS) and len(tr.notes) >= 60
+            tr.role not in VOCAL_ROLES and len(tr.notes) >= 60
+            and (tr.role == "strings" or tr.program in ORCHESTRAL_STRING_PROGRAMS)
             for tr in working
         )
         wind_tracks = [tr for tr in working if tr.role == "wind" and not tr.is_drum]
@@ -2271,7 +2274,7 @@ def apply_multistem_mix_intelligence(
         low_orch_str_notes = [
             n
             for tr in working
-            if (not tr.is_drum) and (tr.program in (42, 43) or tr.program in (48, 49))
+            if not tr.is_drum and tr.role not in VOCAL_ROLES and tr.program in (42, 43, 48, 49)
             for n in tr.notes
             if (tr.program in (42, 43) or n.pitch <= 52)
         ]

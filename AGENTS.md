@@ -38,7 +38,8 @@
   - `m2i init "<歌名>"` / `m2i projects` — 自动创建与查看 `projects/` 下的规范音乐学习/创作文件夹
   - `m2i models [--missing] [--for six_stem_hybrid|midi:auto] [--detail]` — 查看全部模型/音源的用途、实测效果、配置与显存要求、本机适配评估及缺失状态
   - `m2i download-model [<id...>] [--for <场景>] [--probe-only] [--route auto]` — 走项目智能双线测速探测与断点续传链路下载并校验模型/音源（支持 `--set-default` 自动设为默认）
-- **技能库索引**：共 35 项技能（13 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 22 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
+- **整轨修谱与选乐器**：用户说“这轨有杂音，帮我修”时读取 `skills/m2i-score-restoration/SKILL.md` 的整轨流程，不要求框选。选乐器或换音色时读取 `skills/m2i-instrument-choice/SKILL.md` 与 `mc-orchestration`，用 `schema set_program` 查整轨换音色操作。
+- **技能库索引**：共 36 项技能（14 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 22 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
 
 ---
 

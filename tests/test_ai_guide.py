@@ -7,12 +7,38 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
+
+from ui.widgets import SlidingSegmentedControl
 
 from core.midi.exporter import read_midi_score
 from core.pipeline import HardwareInfo
 from ui.ai_guide import practice_score
 from ui.main_window import MainWindow
+
+
+class NavigationTests(unittest.TestCase):
+    def test_interrupted_slide_settles_on_selected_tab(self):
+        app = QApplication.instance() or QApplication([])
+        tabs = SlidingSegmentedControl([(0, "分轨扒谱"), (1, "编曲台"), (2, "组件下载")])
+        self.addCleanup(tabs.close)
+        tabs.show()
+        app.processEvents()
+        for i in (1, 2, 0):
+            tabs.set_current_value(i)
+            tabs._step(45, 0)
+            self.assertTrue(tabs._animating)
+            if i == 1:
+                tabs.hide()
+                tabs.show()
+            elif i == 2:
+                app.sendEvent(tabs, QEvent(QEvent.Type.ActivationChange))
+            else:
+                tabs.resize(tabs.width() + 40, tabs.height())
+            self.assertFalse(tabs._animating)
+            target = tabs._segment_rects()[i]
+            self.assertEqual((tabs._pill_x, tabs._pill_w), (target.x(), target.width()))
 
 
 class GuideTests(unittest.TestCase):

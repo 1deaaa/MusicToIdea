@@ -1,11 +1,27 @@
 ---
 name: m2i-score-restoration
-description: 用户要修正转谱错音、漏音、串音、声部归属或演奏细节时使用。根据局部音符、上下文和录音证据提出可预演、可撤销的最小修改。
+description: 用户要清理整轨杂音、修正转谱错音、漏音、串音、声部归属或演奏细节时使用。根据局部音符、上下文和录音证据提出可预演、可撤销的最小修改。
 ---
 
 # 校谱与还原
 
 用户希望学习原曲时，分开报告录音事实、转谱推断和创意建议。用户要改编或翻奏时，先保存还原版，再把创意改动放在独立副本或草稿轨。后台处理命令和归档，面对音乐人用时间、乐句和听感解释。
+
+## “这轨有杂音，帮我看看有哪些给修了”
+
+1. **锁定一轨**。用 `context --json` 核对曲名、轨名、静音状态和起音范围。点名优先，否则“这轨”取实时 active_track_index。离线多轨没有可靠的当前轨，重名或指代冲突才问。空轨先检查是否打开了目标曲。以下 N 换成从 0 起的实际轨号。整轨任务忽略残留框选，用户说“这几颗”时仍限选区。
+2. **扫完整轨**。用 `anomalies --track N --json` 和 `inspect --track N --view compact --include-artifacts --json`，分别按 next_offset 追加 `--offset` 读到末页，核对版本与总数。长谱按起音范围分段记录可疑小节，跨段带上前后一小节并按编号去重。再跑 `lint --json` 看全谱碰撞。没有候选也要检查重叠、踏板、弯音和同音叠轨，避免把音源失真或录音底噪当成多余音符。
+3. **按发现叠加技能**。主动打开下表对应的 `skills/<名称>/SKILL.md`，可同时命中多行。用实际疑点替换下例小节。
+
+| 线索 | 加载技能与复核方法 |
+|---|---|
+| 弱短音、泛音、重复起音 | m2i-midi-reading-artifacts + m2i-acoustic-ears-audit。有对齐录音时用 `support --bars 5-8 --track N --audio 原曲.wav --stem 对应分轨.wav`，缺分轨省略 --stem。按段核对，弱证据不等于错音 |
+| 突跳、疑似八度错误、重复句差异 | m2i-note-correction + m2i-motif-reconstruction + mc-melody。用 `motifs --track N --json` 找对照句，结合 `harmony --bars 5-8` 和 mc-harmony 保护经过音、倚音 |
+| 跨轨重影或声部串入 | m2i-voice-continuity + mc-orchestration + mc-texture-layering。用 `inspect --bars 5-8 --view vertical --include-artifacts` 对照邻轨，保护刻意加倍，整轨清理不改邻轨 |
+| 重音突兀、鼓花、拖尾或滑音 | 查 `dynamics --track N` 与 events 视图。力度用 m2i-dynamics-restoration，鼓组叠加 mc-rhythm-groove，踏板和滑音用 m2i-expression-restoration。保留弱拍鬼音和真实颤音 |
+
+4. **只动证据一致的音**。结构、重复句、原声等至少两条独立线索吻合再修。没有录音时降低把握，保留含糊处。用户已要求修就将同一版本中确认的目标合在一次操作，例如 `[{"op":"edit_notes","view":"实际版本","edits":[{"key":"n7","delete":true},{"key":"n21","set":{"velocity":68}}]}]`。编号和数值必须来自本轮，禁止按弱、短阈值整轨扫删。只问原因就只读。
+5. **预演与复查**。先 `patch --patch 修谱.json --dry-run --json`，逐条核对 note_delta 的轨号、原值和改动数。版本变化就重读。实时用同一补丁 `--apply-live`，离线加 `--file 原谱.mid --out 校订.mid`。整轨无选区时想先听就导出副本，`--preview` 留给框选音符。读回 context、改动段及其边界，重跑 anomalies 和 lint，有分轨时同范围 `audit --track N --audio 对应分轨.wav --scope matched_stem`。说明扫了哪一轨、修了几处、哪里值得试听、哪些保留，实时可 Ctrl+Z。没有可靠改动就保留原谱。
 
 ## 立体声漏音试听
 

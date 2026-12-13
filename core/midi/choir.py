@@ -6,7 +6,10 @@ from collections.abc import Iterable, Sequence
 from .schema import CanonicalNote
 
 
-def _clusters(notes: Iterable[CanonicalNote]) -> list[list[CanonicalNote]]:
+VOCAL_ROLES = frozenset({"vocals", "lead_vocals", "backing_vocals"})
+
+
+def vocal_onset_groups(notes: Iterable[CanonicalNote]) -> list[list[CanonicalNote]]:
     """合并同一发音的近邻起音，同键的两个预测槽只计一次。"""
     groups: list[list[CanonicalNote]] = []
     for note in sorted(notes, key=lambda n: n.start):
@@ -23,7 +26,7 @@ def resolve_vocal_phrases(
     mono: Sequence[CanonicalNote], candidates: Iterable[CanonicalNote],
 ) -> list[CanonicalNote]:
     """仅在成组复音反复出现且单旋律漏音或失配时采用多声部解码。"""
-    groups = _clusters(candidates)
+    groups = vocal_onset_groups(candidates)
     chord_count = sum(len(group) > 1 for group in groups)
     if chord_count < 3 or chord_count * 6 < len(groups):
         return list(mono)

@@ -290,7 +290,11 @@ def apply_score_patch(
         elif op == "set_program":
             ti = _resolve_single_track(working, raw_op.get("track"))
             old_p = working[ti].program
-            new_p = max(0, min(127, int(raw_op["program"])))
+            new_p = raw_op.get("program")
+            if working[ti].is_drum:
+                raise ValueError("鼓轨使用打击乐映射，不能用 set_program 切换旋律乐器")
+            if type(new_p) is not int or not 0 <= new_p <= 127:
+                raise ValueError("set_program 的 program 必须为 0–127 的整数")
             working[ti].program = new_p
             if raw_op.get("name"):
                 working[ti].name = str(raw_op["name"]).strip()

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import json
 import os
@@ -53,6 +52,10 @@ from core.model_catalog import (
     get_model_status,
 )
 
+from core.midi.choir import VOCAL_ROLES
+from core.midi.vocal_timbre import DEFAULT_VOICE, match_vocal_program
+from core.ort_runtime import ensure_ort_cuda_dlls, suppress_windows_dll_error_dialogs
+
 
 LogFn = Callable[[str], None]
 
@@ -102,9 +105,9 @@ MUSCRIPTOR_INSTRUMENT_GROUPS: Dict[str, Optional[List[str]]] = {
 
 # 各轨道转写友好名称与默认 GM 音色程序号
 STEM_MIDI_META: Dict[str, Tuple[str, int, bool]] = {
-    "vocals": ("Vocals", 52, False),
-    "lead_vocals": ("Lead Vocals", 52, False),
-    "backing_vocals": ("Backing Vocals", 52, False),
+    "vocals": ("Vocals", DEFAULT_VOICE, False),
+    "lead_vocals": ("Lead Vocals", DEFAULT_VOICE, False),
+    "backing_vocals": ("Backing Vocals", DEFAULT_VOICE, False),
     "piano": ("Piano", 0, False),
     "drums": ("Drums", 0, True),
     "guitar": ("Guitar", 25, False),
@@ -230,83 +233,14 @@ class MixReference:
         return _resample(mid, sr, 16000), _resample(side, sr, 16000)
 
 
-_ORT_DLLS_PRELOADED: bool = False
-
-
-@contextlib.contextmanager
-def _suppress_windows_dll_error_dialogs():
-    """在 Windows 探测/加载动态库期间静默系统错误弹窗（防止 pythonw.exe 弹出“无法找到入口”模态框）。"""
-    if sys.platform != "win32":
-        yield
-        return
-    import ctypes
-
-    k32 = ctypes.windll.kernel32
-    old_mode = ctypes.c_uint(0)
-    # SEM_FAILCRITICALERRORS (0x0001) | SEM_NOOPENFILEERRORBOX (0x8000)
-    ok = bool(k32.SetThreadErrorMode(0x8001, ctypes.byref(old_mode)))
-    try:
-        yield
-    finally:
-        if ok:
-            try:
-                k32.SetThreadErrorMode(old_mode.value, None)
-            except Exception:
-                pass
-
-
-def _is_cudnn9_already_loaded() -> bool:
-    """检查当前进程是否已由 PyTorch 载入 cuDNN 9（避免再加载不同小版本 nvidia-cudnn-cu12 引发符号冲突）。"""
-    if sys.platform == "win32":
-        try:
-            import ctypes
-
-            if ctypes.windll.kernel32.GetModuleHandleW("cudnn64_9.dll"):
-                return True
-        except Exception:
-            pass
-    try:
-        if "torch" in sys.modules:
-            ver = torch.backends.cudnn.version()
-            if ver and int(ver) >= 90000:
-                return True
-    except Exception:
-        pass
-    return False
-
-
-def _ensure_ort_cuda_dlls() -> None:
-    """在创建 ONNX Runtime GPU 会话前安全预加载 CUDA 12/cuDNN 9 动态库（幂等、防混载冲突与弹窗）。"""
-    global _ORT_DLLS_PRELOADED
-    if _ORT_DLLS_PRELOADED:
-        return
-    _ORT_DLLS_PRELOADED = True
-    try:
-        import io
-        import onnxruntime as ort
-
-        if hasattr(ort, "preload_dlls"):
-            # 若进程内 PyTorch 已载入 cuDNN 9（如 torch 2.4+cu118 自带 cuDNN 9.1），严禁再加载
-            # site-packages/nvidia/cudnn/bin 中不同小版本的 cudnn*_9.dll，仅预加载 CUDA 12 运行库！
-            need_cudnn = not _is_cudnn9_already_loaded()
-            with (
-                _suppress_windows_dll_error_dialogs(),
-                contextlib.redirect_stdout(io.StringIO()),
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                ort.preload_dlls(cuda=True, cudnn=need_cudnn)
-    except Exception:
-        pass
-
-
 def _has_ort_cuda_runtime() -> bool:
     """检测当前进程是否具备 onnxruntime-gpu CUDAExecutionProvider 所需的 CUDA/cuDNN 动态库。"""
-    _ensure_ort_cuda_dlls()
+    ensure_ort_cuda_dlls()
     if sys.platform != "win32":
         return True
     import ctypes
 
-    with _suppress_windows_dll_error_dialogs():
+    with suppress_windows_dll_error_dialogs():
         for pair in (
             ("cublasLt64_12.dll", "cublas64_12.dll"),
             ("cublasLt64_13.dll", "cublas64_13.dll"),
@@ -332,7 +266,7 @@ def _create_ort_session(onnx_path: str | Path, *, force_cpu: bool = False):
 
     use_cuda = False
     if not force_cpu:
-        _ensure_ort_cuda_dlls()
+        ensure_ort_cuda_dlls()
         avail = ort.get_available_providers()
         use_cuda = ("CUDAExecutionProvider" in avail) and _has_ort_cuda_runtime()
     providers: List[str] = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
@@ -951,7 +885,7 @@ def transcribe_vocals_game(
     if wave.size == 0 or float(np.max(np.abs(wave))) < 1e-5:
         empty_vocal = CanonicalTrack(
             name=track_name,
-            program=52,
+            program=DEFAULT_VOICE,
             is_drum=False,
             has_native_velocity=False,
             source_engine="game",
@@ -1057,7 +991,7 @@ def transcribe_vocals_game(
 
     vocal_track = CanonicalTrack(
         name=track_name,
-        program=52,
+        program=DEFAULT_VOICE,
         is_drum=False,
         notes=[
             CanonicalNote(pitch=pitch, start=on_s, end=off_s, velocity=vel)
@@ -1083,6 +1017,7 @@ def transcribe_vocals_game(
                 log_cb(f"    [合唱复核] {len(mono)} 个单旋律音符 → {len(vocal_track.notes)} 个声部音符")
     vocal_track = estimate_harmonic_velocities(vocal_track, wave, sr, min_vel=48, max_vel=115)
     vocal_track = sanitize_track_notes(vocal_track)
+    vocal_track.program = match_vocal_program(vocal_track, wave, sr, log_cb)
 
     grid = tempo_grid
     if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
@@ -1686,6 +1621,11 @@ def transcribe_muscriptor(
     else:
         processed_tracks = cleaned_tracks
 
+    if prof_low in VOCAL_ROLES:
+        for track in processed_tracks:
+            if track.notes and not track.is_drum:
+                track.program = match_vocal_program(track, wave_16k, 16000, log_cb)
+
     grid = tempo_grid
     if grid is None:
         grid = estimate_master_tempo(
@@ -1914,7 +1854,7 @@ def transcribe_stem_to_midi(
             log_cb=log_cb,
         )
 
-    if role in ("vocals", "lead_vocals", "backing_vocals"):
+    if role in VOCAL_ROLES:
         has_game = get_best_available_game_model(models_dir) is not None
         has_musc = get_best_available_muscriptor_model(models_dir, preferred_variant=muscriptor_variant) is not None
 
@@ -1938,7 +1878,7 @@ def transcribe_stem_to_midi(
             )
 
         if has_game:
-            track_title = STEM_MIDI_META.get(role, ("Vocals", 52, False))[0] + " (GAME)"
+            track_title = STEM_MIDI_META[role][0] + " (GAME)"
             detector = get_model_status("dettato_notes", models_dir)
             choir_weights = detector.ckpt_path if role == "vocals" and detector.is_ready else None
             game_out = transcribe_vocals_game(

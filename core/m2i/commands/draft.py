@@ -10,6 +10,7 @@ from core.m2i.phrases import send_phrase, take_bars
 from core.m2i.registry import CommandResult, register_command
 from core.m2i.theory import pitch_to_name, time_to_bar_beat
 from core.m2i.views import track_index
+from core.midi.automation import read_automation, wire_automation
 from core.midi.exporter import export_canonical_tracks_to_midi
 from core.midi.schema import CanonicalNote, CanonicalTrack
 
@@ -28,14 +29,16 @@ def configure(parser):
 
 
 def _track(row):
+    bends, ccs = read_automation(row)
     return CanonicalTrack(row["name"], row["program"], is_drum=row["is_drum"],
+                          pitch_bends=bends, control_changes=ccs,
                           notes=[CanonicalNote(**n) for n in row["notes"]])
 
 
 def _patch(track, grid, args):
     ops = load_patch_spec(args.patch)
     for op in ops:
-        if (not isinstance(op, dict) or op.get("op") not in DELTA_OPS | {"edit_notes", "add_notes"}
+        if (not isinstance(op, dict) or op.get("op") not in DELTA_OPS | {"edit_notes", "add_notes", "glide", "cc_curve"}
                 or op.get("selection") or op.get("op") in {"dedup_against_tracks", "match_groove"}):
             raise ValueError("草稿仅支持本轨音符操作，请用轨 0 或 edit_notes，不要使用主谱选区")
         if op["op"] == "edit_notes":
@@ -71,7 +74,7 @@ def _derive(score, row, track, args):
         extra = dict(take_id=args.take, take_version=args.take_view)
     else:
         updated = _patch(track, score.tempo_grid, args)
-    if not updated.notes or updated.notes == track.notes:
+    if not updated.notes or updated == track:
         raise ValueError("修订后没有音符或没有变化")
     updated.name = args.name or track.name + " · 修订"
     preview_id = send_phrase(
@@ -131,6 +134,6 @@ def handle(ctx, args):
         picked=f"n{picked+1}" if isinstance(picked, int) and 0 <= picked < len(track.notes) else None,
         next_offset=stop if stop < len(track.notes) else None,
         columns=["key", "bar", "beat", "name", "pitch", "start", "end", "velocity"],
-        rows=notes,
+        rows=notes, **wire_automation(track),
     )
     return CommandResult(data=result, text=json.dumps(result, ensure_ascii=False))

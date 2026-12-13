@@ -11,6 +11,7 @@ from core.m2i.json_input import load_patch_spec as _load_patch_spec
 from core.m2i.document import load_score, parse_bar_range
 from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import DELTA_OPS, apply_score_patch
+from core.m2i.phrases import wire_phrase, preview_selection
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.midi.event_patch import prepare_note_edits
 from core.midi.exporter import export_canonical_tracks_to_midi
@@ -37,32 +38,16 @@ def _send_live_patch(client, res, version):
     if res.moves:
         client.send_ui_command("move_notes", {"moves": res.moves, "document_version": version})
         return
-    if res.note_delta:
+    if res.note_delta and not any(r.op in ("glide", "cc_curve") for r in res.op_results):
         client.send_ui_command("edit_notes", {"edits": res.note_delta, "document_version": version})
         return
     wire_tracks = [
         {
-            "name": tr.name,
-            "program": tr.program,
-            "is_drum": tr.is_drum,
+            **wire_phrase(tr),
             "muted": tr.default_muted,
             "is_aux": tr.default_muted and bool(tr.aux_reason),
             "aux_reason": tr.aux_reason,
             "role": tr.role,
-            "notes": [
-                {
-                    "pitch": n.pitch,
-                    "start": round(float(n.start), 4),
-                    "end": round(float(n.end), 4),
-                    "velocity": n.velocity,
-                }
-                for n in tr.notes
-            ],
-            "pitch_bends": tr.pitch_bends,
-            "control_changes": [
-                {"number": c.number, "value": c.value, "time": round(float(c.time), 4)}
-                for c in tr.control_changes
-            ],
         }
         for tr in res.tracks
     ]
@@ -110,7 +95,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                             selection=set(score.ui_context.get("selected_note_ids", [])))
 
     events = None
-    if score.source_mode == "file" and (res.note_delta or all(r.op in DELTA_OPS for r in res.op_results)):
+    if score.source_mode == "file" and all(r.op in DELTA_OPS or r.op == "edit_notes" for r in res.op_results):
         events = prepare_note_edits(score.file_path, score.tracks, res.note_delta)
 
     # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
@@ -165,8 +150,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     pushed_live = False
     preview_id = None
     if args.preview:
-        from core.m2i.phrases import preview_selection
-        preview_id = preview_selection(score, res, args.name)
+        preview_id = preview_selection(score, res, args.name, operations)
     elif not args.dry_run:
         if args.out:
             out_p = Path(args.out).expanduser().resolve()

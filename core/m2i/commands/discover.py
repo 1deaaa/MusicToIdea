@@ -94,7 +94,7 @@ def handle(ctx, args):
         if spec.name == "draft":
             info["usage"] = (
                 "draft --json 读取当前候选。按返回的 id 和 view 执行 "
-                "draft 编号 --view 版本 --patch - --name 新方案。使用轨 0，"
+                "draft 编号 --view 版本 --patch - --name 新方案。使用轨 0，支持 glide 和 cc_curve，"
                 "修改仅派生新候选。拼接用 draft 编号A --view 版本A --take 编号B --take-view 版本B --bars 3-4。"
                 "用 draft 编号 --out 文件.mid 导出原时间轴草稿。"
             )
@@ -118,6 +118,8 @@ def handle(ctx, args):
                     "name": "上行",
                     "program": 73,
                     "notes": [{"pitch": "D5", "start": 0, "end": 1}],
+                    "automation": [dict(op="glide", start=0.15, end=0.45, semitones=1, curve="smooth"),
+                                   dict(op="cc_curve", number=11, start=0, end=0.7, first=75, last=110)],
                 },
                 {
                     "name": "下行",
@@ -126,7 +128,9 @@ def handle(ctx, args):
                 },
             ]
             info["usage"] = (
-                "多方案将 variants 数组放入同名字段，通过 --preview --notes-json - 一次提交。"
+                "单方案可直接传 variants 中的对象，多方案传含 variants 的对象，用 --preview --notes-json -。"
+                "automation 复用 glide、cc_curve，秒数与音符同轴。也支持原始 pitch_bends=[[秒,有符号值]] "
+                "和 control_changes=[{number,time,value}]。"
             )
         return CommandResult(
             data=info, text=json.dumps(info, ensure_ascii=False, indent=2)

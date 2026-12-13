@@ -79,6 +79,28 @@ export function bindPhraseRoll(canvas, current, player, changed, paintTime) {
         ctx.fillStyle = "white";
         ctx.fillText(pitchName(n.pitch),x+4,y+row/2);
       }
+      // 默认弯音灵敏度为正负两个半音。
+      const bends = draft.params.pitch_bends;
+      if (bends?.length) {
+        const first = bends.findLastIndex(([t]) => t <= n.start);
+        let value = first < 0 ? 0 : bends[first][1];
+        const center = y + row/2;
+        ctx.beginPath();
+        ctx.moveTo(x,center-value*row/4096);
+        let changedPitch = value !== 0;
+        for (let j=first+1; j<bends.length && bends[j][0]<n.end; j++) {
+          const [t,v] = bends[j];
+          changedPitch ||= v !== 0;
+          value = v;
+          ctx.lineTo(LEFT+(t-draft.origin)*px,center-v*row/4096);
+        }
+        if (changedPitch) {
+          ctx.lineTo(x+width,center-value*row/4096);
+          ctx.strokeStyle="#79451e";
+          ctx.lineWidth=1.8;
+          ctx.stroke();
+        }
+      }
       return {x,y,width};
     });
     paintTime();

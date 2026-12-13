@@ -1,3 +1,4 @@
+import { expression } from "./automation.js";
 import { clamp, duration, canReplace } from "./phrase_state.js";
 
 // 原谱与候选共享同一段绝对时间。替换时先排除原选区，保留同轨其他声部。
@@ -18,7 +19,7 @@ export function mixTracks(app, draft, original) {
     const {program,is_drum} = draft.params;
     const shift = start - draft.origin;
     const notes = draft.notes.map(n => ({...n,start:n.start+shift,end:n.end+shift}));
-    mix.push({program:replace ? draft.track.program : program, is_drum, notes,
+    mix.push({...expression(draft.params,shift),program:replace ? draft.track.program : program, is_drum, notes,
       volume:replace ? draft.track.volume : 100});
   }
   return {tracks:mix, start};
@@ -58,18 +59,19 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     const mix = mode() !== "solo" && !draft.params.reference
       ? mixTracks(app, draft, mode() === "original")
       : {start:draft.origin, tracks:[{...draft.params, notes:draft.notes}]};
-    const trigger = audio.preparePhraseMix(mix.tracks);
+    const trigger = audio.preparePhraseMix(mix.tracks, mix.start + draft.cursor);
     const queue = mix.tracks.flatMap((t,i) => t.notes.map(n => ({...n,i})));
     queue.sort((a,b) => a.start - b.start);
     let pos = 0;
     clock = () => ctx.currentTime - start;
     function schedule() {
       const now = clock() + mix.start;
+      trigger.schedule?.(Math.min(now+0.024,mix.start+length), t => ctx.currentTime + t - now);
       while (pos < queue.length && queue[pos].start <= now + 0.024) {
         const n = queue[pos++];
         const at = Math.max(now, n.start);
         const len = Math.min(n.end, mix.start + length) - at;
-        if (len > 0) trigger(n.i, n, ctx.currentTime + at - now, len);
+        if (len > 0) trigger(n.i, n, ctx.currentTime + at - now, len, at);
       }
     }
     function tick() {

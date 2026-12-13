@@ -7,6 +7,8 @@ import os
 import secrets
 from pathlib import Path
 
+from .automation import read_automation
+
 
 def _path(root: Path, midi: Path) -> Path:
     key = hashlib.sha256(os.path.normcase(str(midi.resolve())).encode()).hexdigest()
@@ -19,7 +21,7 @@ def check_drafts(rows):
         raise ValueError("草稿列表无效")
     seen = set()
     for d in rows:
-        if not isinstance(d, dict) or set(d) != {
+        if not isinstance(d, dict) or set(d) - {"pitch_bends", "control_changes"} != {
             "preview_id", "version", "name", "program", "is_drum", "notes",
             "origin", "edited", "absolute",
         }:
@@ -32,6 +34,7 @@ def check_drafts(rows):
                 or type(d["origin"]) not in (float, int)
                 or not math.isfinite(d["origin"]) or d["origin"] < 0):
             raise ValueError("草稿属性错误")
+        read_automation(d)
         seen.add(d["preview_id"])
         for n in d["notes"]:
             if (not isinstance(n, dict) or set(n) != {"pitch", "start", "end", "velocity"}

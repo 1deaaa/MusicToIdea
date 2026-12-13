@@ -44,7 +44,7 @@ description: 基于现有真实音乐抽取技法 DNA，做合法启发、仿写
 
 ### 第 4 步　在钢琴窗比较草稿
 
-只有一个想法时使用下方单轨示例。比较多个方案时将它们放在同一个 `variants` 数组，一次调用，共用当前选区。每份方案独立试听和编辑，适合比较同一乐句的不同写法。应同时演奏的不同乐器不宜当作互斥备选。示例中的时间是秒。
+只有一个想法时使用下方单轨示例。比较多个方案时将它们放在同一个 `variants` 数组，一次调用，共用当前选区。每份方案可以用 automation 携带 glide 和 cc_curve，见 `schema propose-track` 和 m2i-expression-restoration。每份方案独立试听和编辑，适合比较同一乐句的不同写法。应同时演奏的不同乐器不宜当作互斥备选。示例中的时间是秒。
 
 ```powershell
 '{"variants":[{"name":"向上回应","program":73,"notes":[{"pitch":"G4","start":0,"end":0.4},{"pitch":"B4","start":0.5,"end":1}]},{"name":"向下回应","program":71,"notes":[{"pitch":"G4","start":0,"end":0.4},{"pitch":"E4","start":0.5,"end":1}]}]}' | .\m2i.bat propose-track --preview --notes-json - --json

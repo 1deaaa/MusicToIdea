@@ -145,6 +145,10 @@ def validate(op):
         or not 1 <= op.get("min_vel", 1) <= op.get("max_vel", 127) <= 127
     ):
         raise ValueError("检查 strength 或力度范围")
+    if kind in ("glide", "cc_curve"):
+        required = ["start", "end", "semitones" if kind == "glide" else "number"]
+        if any(type(op.get(k)) not in (float, int) or not math.isfinite(op[k]) for k in required):
+            raise ValueError(f"{kind} 需要有限数值 {required}，起止时间用秒")
     if kind == "match_groove":
         if not (op.get("selection") or op.get("bars")):
             raise ValueError("律动跟随需要指定 bars 或 selection")
@@ -301,7 +305,7 @@ def curve(track, op):
     count = min(512, max(2, round((b - a) * 60)))
     for i in range(count + 1):
         x = i / count
-        t = a + (b - a) * x
+        t = b if i == count else a + (b - a) * x
         y = {
             "linear": x,
             "smooth": x * x * (3 - 2 * x),

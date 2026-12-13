@@ -1,5 +1,6 @@
 import { timeline } from "./meter.js";
 import { bindReview } from "./review.js";
+import { expression } from "./automation.js";
 import { showPhrase } from "./phrase_preview.js";
 /**
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
@@ -2234,7 +2235,7 @@ class ScoreEditorApp {
         solo: false,
         role: params.is_drum ? "drums" : "other",
         notes: newNotes,
-        control_changes: [],
+        ...expression(params),
       };
       this.doc.tracks.push(newTrack);
       this.roll.selectedIds.clear();

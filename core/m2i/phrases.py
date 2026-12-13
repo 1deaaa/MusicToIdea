@@ -3,11 +3,13 @@
 import secrets
 from dataclasses import asdict
 
-from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.automation import wire_automation
+from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 def wire_phrase(draft):
     return {
+        **wire_automation(draft),
         "name": draft.name,
         "program": draft.program,
         "is_drum": draft.is_drum,
@@ -33,15 +35,36 @@ def send_phrase(score, track, **options):
     return preview_id
 
 
-def preview_selection(score, result, name):
+def _window(points, start, end):
+    """截取一个控制器，带上左边界最近的状态，不让跳播丢掉持续的弯音。"""
+    previous = [v for t, v in points if t < start]
+    rows = [(t, v) for t, v in points if start <= t <= end]
+    if previous and (not rows or rows[0][0] != start):
+        rows.insert(0, (start, previous[-1]))
+    return rows
+
+
+def _controls(track, number):
+    return [(c.time, c.value) for c in track.control_changes if c.number == number]
+
+
+def preview_selection(score, result, name, operations):
     """只允许完整落在选区内的逐音变化，保留没有改动的和弦声部和绝对拍位。"""
     ui = score.ui_context
     ti = ui.get("active_track_index")
     selected = set(map(str, ui.get("selected_note_ids", [])))
     if not selected or type(ti) is not int or not 0 <= ti < len(score.tracks):
         raise ValueError("先在钢琴窗圈选一个声部，再试听补丁")
-    if not result.note_delta:
-        raise ValueError("没有可预览的音符变化")
+    from .document import resolve_track_indices
+
+    from .patcher import DELTA_OPS
+    if any(r.op not in DELTA_OPS | {"edit_notes", "glide", "cc_curve"} for r in result.op_results):
+        raise ValueError("选区试听支持逐音、力度、时值和表情，新增乐句用 propose-track --preview")
+    curves = [op for op in operations if op["op"].strip().lower() in ("glide", "cc_curve")]
+    if not result.note_delta and not curves:
+        raise ValueError("没有可预览的音符或曲线变化")
+    if any(resolve_track_indices(score.tracks, str(op["track"])) != [ti] for op in curves):
+        raise ValueError("表情曲线必须位于当前选区所在轨道")
     changes = {}
     for d in result.note_delta:
         if d["track"] != ti or d["id"] not in selected:
@@ -50,13 +73,13 @@ def preview_selection(score, result, name):
     source = score.tracks[ti]
     notes = []
     seen = set()
-    first = float("inf")
+    first, last = float("inf"), 0
     for j, n in enumerate(source.notes):
         nid = str(score.note_id_map.get((ti, j)))
         if nid not in selected:
             continue
         seen.add(nid)
-        first = min(first, n.start)
+        first, last = min(first, n.start), max(last, n.end)
         row = changes.get(nid, asdict(n))
         if row:
             notes.append(CanonicalNote(**row))
@@ -64,6 +87,17 @@ def preview_selection(score, result, name):
         raise ValueError("选区已过期或补丁将删除整个选区")
     draft = CanonicalTrack(name or source.name + " · 修订", source.program,
                            is_drum=source.is_drum, notes=notes)
+    if any(op["start"] < first or op["end"] > last for op in curves):
+        raise ValueError("请圈选覆盖完整表情曲线的音符")
+    if curves and any(str(score.note_id_map.get((ti, j))) not in selected and n.start < last and n.end > first
+                      for j, n in enumerate(source.notes)):
+        raise ValueError("同通道还有未选音符会受曲线影响，请单独预览独奏声部")
+    tr = result.tracks[ti]
+    draft.pitch_bends = _window(tr.pitch_bends, first, last)
+    for number in sorted({c.number for c in tr.control_changes}):
+        draft.control_changes.extend(CanonicalCC(number, value, t)
+                                     for t, value in _window(_controls(tr, number), first, last))
+    draft.control_changes.sort(key=lambda c: c.time)
     return send_phrase(score, draft, absolute=True, origin=max(0, first - 0.25), source_track=ti, source_ids=sorted(selected))
 
 
@@ -94,4 +128,24 @@ def take_bars(track, donor, spec, grid):
         raise ValueError("参考候选在指定小节内没有音符，请按 draft 的实际小节号拼接")
     notes = [n for n in track.notes if not inside(n)] + copied
     notes.sort(key=lambda n: (n.start, n.pitch))
-    return replace(track, notes=notes)
+    def splice(a, b, default):
+        left = [(t, v) for t, v in a if t < start]
+        mid = _window(b, start, end)
+        if left and (not mid or mid[0][0] > start):
+            mid.insert(0, (start, default))
+        prior = [v for t, v in a if t < end]
+        right = [(t, v) for t, v in a if t >= end]
+        if mid and (not right or right[0][0] > end):
+            mid.append((end, prior[-1] if prior else default))
+        return left + mid + right
+
+    bends = splice(track.pitch_bends, donor.pitch_bends, 0)
+    controls = []
+    for number in sorted({c.number for c in track.control_changes + donor.control_changes}):
+        if number not in (1, 7, 11, 64):
+            raise ValueError("含自定义控制器的候选请先单独编辑，避免拼接时破坏通道状态")
+        events = splice(_controls(track, number), _controls(donor, number),
+                        {7: 100, 11: 127}.get(number, 0))
+        controls.extend(CanonicalCC(number, v, t) for t, v in events)
+    return replace(track, notes=notes, pitch_bends=bends,
+                   control_changes=sorted(controls, key=lambda c: c.time))

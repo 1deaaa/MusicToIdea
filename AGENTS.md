@@ -28,6 +28,7 @@
   - `m2i schema` 查看操作词表。用 `inspect --view compact` 读取带版本短编号，按需用 `anomalies`、`dynamics`、`motifs`、`evidence` 复核错音、力度与重复乐句。
   - 预览窗里的乐句用 `m2i draft [编号] --json` 读回用户改过的音和选中音。修订与拼接见 `schema draft`，原候选保留。
   - 想先听选区的精修效果用 `patch --preview`，跟随底鼓或其他声部的松紧用 `schema match_groove`。
+  - 滑音或表情用 `schema propose-track` 的 automation 示例，支持 glide、cc_curve、pitch_bends、control_changes。已有候选用 `draft --patch` 派生，主谱选区用 `patch --preview`。
   - 仿写或大段替换优先 `m2i propose-track --preview` 弹出候选，用户可试听、加入新轨、替换选区或关闭。
   - `m2i propose-track --name "..." --notes-json ...` — 向钢琴窗推送非破坏性 AI 灵感草稿轨（自动跑 lint 并支持 `Ctrl+Z`）
   - PowerShell 下用单引号包裹 JSON 数组，通过管道传给 `patch --patch -` 或 `propose-track --notes-json -`，避免批处理参数丢失双引号。

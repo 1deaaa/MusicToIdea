@@ -10,7 +10,8 @@ from core.m2i.phrases import wire_phrase
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
-from core.m2i.operations import parse_note
+from core.m2i.operations import parse_note, validate, curve
+from core.midi.automation import read_automation
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.m2i.theory import bar_beat_to_time
 from core.midi.exporter import export_canonical_tracks_to_midi
@@ -97,7 +98,7 @@ def _configure_propose(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--preview",
         action="store_true",
-        help="先在选区旁预览，可一次比较多个方案，不改主谱",
+        help="先在选区旁预览，支持多方案和滑音表情，见 schema propose-track",
     )
     parser.add_argument(
         "--drum", action="store_true", help="标记为鼓组通道（GM Channel 10）"
@@ -117,8 +118,10 @@ def _parse_notes_input(raw_spec):
 
 
 def _draft(item, args, grid):
-    if not isinstance(item, dict) or set(item) - {"name", "notes", "program", "drum"}:
-        raise ValueError("每份方案可指定 name、notes、program 和 drum")
+    if not isinstance(item, dict) or set(item) - {
+        "name", "notes", "program", "drum", "automation", "pitch_bends", "control_changes"
+    }:
+        raise ValueError("每份方案可指定 name、notes、program、drum、automation、pitch_bends 和 control_changes")
     name = item.get("name", args.name)
     program = item.get("program", args.program)
     drum = item.get("drum", args.drum)
@@ -135,13 +138,25 @@ def _draft(item, args, grid):
             parsed.append(parse_note(n, grid, 82))
         except ValueError as exc:
             raise ValueError(f"第 {j} 音，{exc}") from exc
-    return CanonicalTrack(
+    draft = CanonicalTrack(
         name.strip(),
         program,
         is_drum=drum,
         notes=parsed,
         role="drums" if drum else "other",
     )
+    draft.pitch_bends, draft.control_changes = read_automation(item)
+    if drum and draft.pitch_bends:
+        raise ValueError("鼓组不能添加弯音")
+    ops = item.get("automation", [])
+    if not isinstance(ops, list):
+        raise ValueError("automation 需要 glide 或 cc_curve 操作数组")
+    for i, op in enumerate(ops, 1):
+        if (not isinstance(op, dict) or op.get("op") not in ("glide", "cc_curve")
+                or str(op.get("track", 0)) != "0"):
+            raise ValueError(f"第 {i} 条 automation 需要本轨 glide 或 cc_curve")
+        curve(draft, validate(dict(op, track=0)))
+    return draft
 
 
 @register_command(
@@ -179,6 +194,8 @@ def handle_propose_track(
             {
                 "track_name": draft.name,
                 "note_count": len(draft.notes),
+                "pitch_bends": len(draft.pitch_bends),
+                "control_changes": len(draft.control_changes),
                 "lint_warnings": report["warnings"],
                 "lint_issues": report["issues"],
             }

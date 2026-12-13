@@ -49,6 +49,29 @@ class DraftWorkflowTest(unittest.TestCase):
         self.assertEqual(ok, result.ok, result.error)
         return result.data
 
+    def test_expression_in_preview_and_export(self):
+        item = self.cli("schema", "propose-track")["variants"][0]
+        self.cli("propose-track", "--preview", "--notes-json", json.dumps(item))
+        msg = self.state.poll_ui_events()["events"][-1]["params"]
+        self.assertEqual(msg["pitch_bends"][-2:], [[0.45, 4096], [1, 0]])
+        self.assertEqual(msg["control_changes"][-1]["value"], 110)
+        self.state.update_ui_context(dict(drafts=[dict(
+            self.row, notes=msg["notes"], pitch_bends=msg["pitch_bends"],
+            control_changes=msg["control_changes"])]))
+        out = self.root / "弯音.mid"
+        self.cli("draft", "idea", "--out", str(out))
+        track = read_midi_score(out)[0][0]
+        self.assertEqual([v for t,v in track.pitch_bends][-2:], [4096, 0])
+        self.assertEqual(track.control_changes[-1].value, 110)
+        self.cli("draft", "idea", "--view", "v3", "--patch",
+                 json.dumps([dict(op="scale_velocity", factor=0.8)]))
+        self.assertEqual(self.state.poll_ui_events()["events"][-1]["params"]["pitch_bends"], msg["pitch_bends"])
+        op = [dict(op="glide", track=0, start=0.1, end=0.2, semitones=-1)]
+        self.cli("patch", "--patch", json.dumps(op), "--preview", "--no-audit")
+        self.assertEqual(self.state.poll_ui_events()["events"][-1]["params"]["pitch_bends"][-2][1], -4096)
+        bad = dict(item, pitch_bends=[[0, 8192]])
+        self.cli("propose-track", "--notes-json", json.dumps(bad), "--preview", ok=False)
+
     def test_resume_and_versioned_fork(self):
         page = self.cli("draft", "--limit", "1")
         self.assertEqual((page["id"], page["view"], page["picked"]), ("idea", "v3", "n2"))

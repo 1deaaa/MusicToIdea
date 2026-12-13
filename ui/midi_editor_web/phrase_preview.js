@@ -102,6 +102,9 @@ function createDesk(app) {
     const ref = !!d.params.reference;
     el("header b").textContent = d.restore ? "暂存原音" : ref ? "补音参考" : "✦ AI 乐句";
     el("header span").textContent = d.params.name+" · "+d.notes.length+" 音 · "+d.origin.toFixed(2)+" 秒起";
+    if (d.params.pitch_bends?.length) el("header span").textContent += " · 弯音";
+    if (d.params.control_changes?.length) el("header span").textContent += " · CC";
+    el("header span").title = el("header span").textContent;
     nav.hidden = drafts.length === 1;
     nav.replaceChildren();
     drafts.forEach((row,i) => {

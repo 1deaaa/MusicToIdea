@@ -732,7 +732,7 @@ def apply_score_patch(
             raise ValueError(f"未知的精修操作类型 `{op}`。")
 
     # 原位编辑按原始编号生成差量，保留未涉及的音符及其他 MIDI 事件。
-    if all(item.op in DELTA_OPS for item in op_results):
+    if all(item.op in DELTA_OPS or item.op in ("glide", "cc_curve") for item in op_results):
         dirty_indices.clear()
         from dataclasses import asdict
         for i, tr in enumerate(working):

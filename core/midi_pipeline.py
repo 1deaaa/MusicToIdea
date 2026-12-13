@@ -45,6 +45,7 @@ from core.midi import (
     repair_premature_offsets_from_audio,
     sanitize_track_notes,
 )
+from core.midi.guitar import boundary_attacks, stabilize_guitar_tracks
 from core.model_catalog import (
     GAME_GPU_HEADROOM_GB,
     GAME_VRAM_GB,
@@ -1130,6 +1131,7 @@ def _stitch_chunk_boundary_ties(
     chunk_sec: float = 5.0,
     boundary_tol_sec: float = 0.055,
     max_gap_sec: float = 0.075,
+    attacks: Optional[set[int]] = None,
 ) -> CanonicalTrack:
     """缝合 MuScriptor 5.0 秒切片边界处偶发被劈成两段的同音高延续长音（不碰乐段内部真实同音重复弹奏）。"""
     if track.is_drum or len(track.notes) <= 1:
@@ -1153,7 +1155,7 @@ def _stitch_chunk_boundary_ties(
                     and abs(prev.end - bnd_t) <= boundary_tol_sec
                     and abs(n.start - bnd_t) <= boundary_tol_sec
                 )
-                if on_boundary and -0.04 <= gap <= max_gap_sec:
+                if on_boundary and -0.04 <= gap <= max_gap_sec and not (attacks and nearest_k in attacks):
                     prev.end = max(prev.end, n.end)
                     prev.velocity = max(prev.velocity, n.velocity)
                     continue
@@ -1434,6 +1436,14 @@ def _muscriptor_batch_size(free_gb: Optional[float], dtype: torch.dtype) -> int:
     return 1
 
 
+def _discard_padded_onsets(grouped: Dict[Tuple[int, bool], CanonicalTrack], duration: float) -> None:
+    """原地移除末窗补零区内的起音，保留录音内开始、跨出终点的延音。"""
+    for key, track in list(grouped.items()):
+        track.notes = [note for note in track.notes if note.start < duration]
+        if not track.notes:
+            del grouped[key]
+
+
 def transcribe_muscriptor(
     audio_path: str | Path,
     out_midi_path: str | Path,
@@ -1625,6 +1635,7 @@ def transcribe_muscriptor(
                 CanonicalNote(pitch=pitch, start=start_s, end=max(start_s + 0.08, capped_end), velocity=80)
             )
 
+        _discard_padded_onsets(grouped, total_dur_s)
         if prof_key == "wind":
             from core.midi.wind_register import review_register
 
@@ -1672,8 +1683,20 @@ def transcribe_muscriptor(
     # 4. 同分轨统一等响 dB 标尺双尺度协同力度恢复。
     prof_low = (target_profile or "other").lower()
     cleaned_tracks: List[CanonicalTrack] = []
-    for tr in grouped.values():
-        cur = _stitch_chunk_boundary_ties(tr)
+    decoded_tracks = list(grouped.values())
+    attacks = None
+    shared_tracker = None
+    if prof_low == "guitar":
+        # 在缝合及按声部延音之前归轨，避免同一把吉他的重拨被前一轨尾音覆盖。
+        decoded_tracks = stabilize_guitar_tracks(decoded_tracks, wave_16k)
+        attacks = boundary_attacks(wave_16k)
+        if len(decoded_tracks) > 1:
+            from core.midi.postprocess import _PitchEnergyTracker
+
+            # 各把吉他在同一分轨中，延音证据只需计算一次。
+            shared_tracker = _PitchEnergyTracker(wave_16k, 16000)
+    for tr in decoded_tracks:
+        cur = _stitch_chunk_boundary_ties(tr, attacks=attacks)
         cur = sanitize_track_notes(cur)
         if refine_onsets:
             cur = refine_onsets_to_audio(cur, wave_16k, 16000)
@@ -1682,10 +1705,11 @@ def transcribe_muscriptor(
             or cur.program in (0, 1, 2, 4, 5, 6, 24, 25, 26, 27, 28, 29, 30, 32, 33, 34, 46, 47)
         )
         if not cur.is_drum and is_plucked_or_struck:
-            cur = repair_premature_offsets_from_audio(cur, wave_16k, 16000)
+            cur = repair_premature_offsets_from_audio(cur, wave_16k, 16000, _tracker=shared_tracker)
         cur = sanitize_track_notes(cur)
         if cur.notes:
             cleaned_tracks.append(cur)
+    del shared_tracker
 
     if len(cleaned_tracks) > 1:
         cleaned_tracks = deduplicate_cross_track_overlaps(cleaned_tracks, stem_role=prof_low)

@@ -88,6 +88,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         "playhead": {"sec": round(playhead_sec, 3), "bar_beat": format_bar_beat(ph_bar, ph_beat)},
         "loop": ui.get("loop") or {"enabled": False},
         "selection": selected_summary,
+        "previews": ui.get("previews", []),
         "snapshot_id": args.snapshot or ui.get("snapshot_id"),
         "available_snapshots": ui.get("available_snapshots") or [],
     }
@@ -102,6 +103,9 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         lines.append(
             f"- **钢琴窗状态**：激活轨 `[{active_track_idx}] {data['active_track_name']}` · 播放头 `{data['playhead']['bar_beat']}`"
         )
+        if data["previews"]:
+            names = [str(p.get("name", "")) for p in data["previews"] if isinstance(p, dict)]
+            lines.append("预览窗候选（未写入主谱） " + "、".join(names))
         if selected_summary["count"] > 0:
             lines.append(
                 f"- **当前选区**：{selected_summary['count']} 个音符 · 范围 `{selected_summary['bar_range']}` · 轨 {', '.join(selected_summary['tracks'])}"

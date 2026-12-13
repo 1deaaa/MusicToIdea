@@ -526,6 +526,7 @@ class MidiEditorSessionState:
 
         with self._lock:
             self._document = doc
+            self._clear_score_context()
             self._midi_path = mp
             self._audio_path = ref_path
             self._audio_version += 1
@@ -547,9 +548,18 @@ class MidiEditorSessionState:
             self._revision += 1
             return self.get_bootstrap_payload()
 
+    def _clear_score_context(self):
+        """换谱时清空旧选区与预览，避免相同的音符编号指向新工程。"""
+        self._selection_snapshots.clear()
+        self._ui_context.update(
+            selected_note_ids=[], active_track_index=0, previews=[], playhead_sec=0.0,
+            loop={"enabled": False, "start": 0.0, "end": 0.0},
+        )
+
     def reset_blank(self) -> Dict[str, Any]:
         with self._lock:
             self._document = create_blank_document()
+            self._clear_score_context()
             self._midi_path = None
             self._audio_path = None
             self._audio_version += 1
@@ -596,6 +606,8 @@ class MidiEditorSessionState:
     def update_ui_context(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """接收钢琴窗防抖上报的实时选区/激活轨/播放头状态，并原子同步 live_context.json。"""
         with self._lock:
+            if isinstance(payload.get("previews"), list):
+                self._ui_context["previews"] = payload["previews"]
             sel_raw = payload.get("selected_note_ids")
             if sel_raw is not None and isinstance(sel_raw, list):
                 self._ui_context["selected_note_ids"] = [str(x) for x in sel_raw]
@@ -682,6 +694,7 @@ class MidiEditorSessionState:
             "file_path": str(self._midi_path) if self._midi_path else "",
             "active_track_index": int(base.get("active_track_index") or 0),
             "selected_note_ids": list(base.get("selected_note_ids") or []),
+            "previews": list(base.get("previews") or []),
             "playhead_sec": float(base.get("playhead_sec") or 0.0),
             "loop": dict(base.get("loop") or {"enabled": False, "start": 0.0, "end": 0.0}),
             "snapshot_id": snapshot_id if (snapshot_id and snapshot_id in self._selection_snapshots) else None,

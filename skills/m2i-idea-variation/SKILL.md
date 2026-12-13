@@ -42,13 +42,23 @@ description: 基于现有真实音乐抽取技法 DNA，做合法启发、仿写
    - 低音区（`C3 = 48` 以下）**禁止使用小二度/大二度或密集三和弦**，否则必然浑浊发糊！低音区只用根音、五度或八度。
 4. **声部连接顺滑（Voice Leading）**：换和弦时，共同音尽量留在原八度不动，其余音就近移动 1–2 个半音/全音，切忌整块和弦来回大跳。
 
-### 第 4 步：非破坏性写入钢琴窗草稿轨 + 自动体检
+### 第 4 步　在钢琴窗比较草稿
+
+只有一个想法时使用下方单轨示例。比较多个方案时将它们放在同一个 `variants` 数组，一次调用，共用当前选区。每份方案独立试听和编辑，适合比较同一乐句的不同写法。应同时演奏的不同乐器不宜当作互斥备选。示例中的时间是秒。
+
+```powershell
+'{"variants":[{"name":"向上回应","program":73,"notes":[{"pitch":"G4","start":0,"end":0.4},{"pitch":"B4","start":0.5,"end":1}]},{"name":"向下回应","program":71,"notes":[{"pitch":"G4","start":0,"end":0.4},{"pitch":"E4","start":0.5,"end":1}]}]}' | .\m2i.bat propose-track --preview --notes-json - --json
+```
+
+按返回的 `preview_id` 对照 `context --json` 的 `previews[].id`。已入队时先等钢琴窗同步，勿因即时查询为空就重复发送。带 `edited` 的方案含用户修改。用户可切换标签、拖动播放线、时间尺或音符，拖音符右端改时值，双击空白加音。点击空白取消单音选择后，升降半音按钮作用于整句。当前草稿的撤销独立于主谱。关闭当前方案或换谱会丢弃相应的未采纳草稿。
+
+
 将生成的 JSON 写入临时文件或直接调用：
 ```bash
 .\m2i.bat propose-track --preview --name "AI灵感-CityPop电钢" --program 4 --notes-json drafts/idea_01.json --out "projects/<歌名>/drafts/idea_01.mid"
 ```
 - 该命令会**自动执行 `m2i lint` 体检**，候选在选区旁弹出。先试听，采纳后可按 `Ctrl+Z` 撤销。离线时只导出文件。
-- 若 `lint` 报告任何警告（如 `low_end_masking_clash` 低频打架、`register_out_of_range` 音域越界、`flat_velocity_ai_tell` 力度过于机械），**必须立刻修正后再交付**！
+- 若 `lint` 报告警告（如 `low_end_masking_clash` 低频打架、`register_out_of_range` 音域越界、`flat_velocity_ai_tell` 力度过于机械），结合用户目的复核。区分主谱已有提示与草稿新增问题，保留有意的音乐处理。
 
 ### 第 5 步：交付试听指南
 告诉用户：

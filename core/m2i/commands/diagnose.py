@@ -11,14 +11,16 @@ from core.m2i.views import note_index
 
 
 def configure(parser):
-    parser.add_argument("--track")
-    parser.add_argument("--bars")
-    parser.add_argument("--selection", action="store_true")
-    parser.add_argument("--limit", type=int, default=30)
-    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--track", help="轨道编号或名称，编号从 0 开始")
+    parser.add_argument("--bars", help="限制小节范围，如 1-8")
+    parser.add_argument("--selection", action="store_true", help="复核当前框选音符")
+    parser.add_argument("--limit", type=int, default=30, help="每页条数，默认 30")
+    parser.add_argument("--offset", type=int, default=0, help="上一页返回的 next_offset")
 
 
 def analyze(score, args, mode):
+    if args.limit < 1 or args.offset < 0:
+        raise ValueError("limit 须为正整数，offset 不能为负")
     lo, hi = parse_bar_range(args.bars)
     selected = set(score.ui_context.get("selected_note_ids", []))
     if args.selection and not selected:
@@ -144,8 +146,8 @@ def analyze(score, args, mode):
             -abs(r["candidate"] - r["velocity"]) if r["kind"] == "velocity" else 0,
         )
     )
-    start = max(0, args.offset)
-    page = findings[start : start + max(1, args.limit)]
+    start = args.offset
+    page = findings[start : start + args.limit]
     data = dict(
         view=view,
         total=len(findings),

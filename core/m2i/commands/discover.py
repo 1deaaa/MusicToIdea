@@ -1,11 +1,40 @@
 """向外部智能体提供当前运行时的命令索引与补丁示例。"""
 
+import argparse
 import json
 
 from core.m2i.operations import DRUMS, FIELDS
 from core.m2i.registry import REGISTRY, CommandResult, register_command
 
 EXAMPLES = [
+    {"op": "mute_track", "track": 1, "reason": "暂时单听其他声部"},
+    {"op": "unmute_track", "track": 1},
+    {"op": "set_program", "track": 1, "program": 73, "name": "长笛"},
+    {
+        "op": "prune_notes",
+        "track": 1,
+        "bars": "1-2",
+        "max_duration_sec": 0.04,
+        "only_artifacts": True,
+    },
+    {"op": "delete_bars", "track": 1, "bars": "5-6"},
+    {"op": "keep_bars", "track": 1, "bars": "1-4"},
+    {"op": "transpose_notes", "track": 1, "selection": True, "semitones": 2},
+    {"op": "merge_tracks", "from_track": 2, "to_track": 1, "remove_source": False},
+    {"op": "legato_stitch", "track": 1, "bars": "1-2", "max_gap_sec": 0.06},
+    {
+        "op": "add_notes",
+        "track": 1,
+        "notes": [{"pitch": "A4", "start": 0.5, "end": 1.0}],
+    },
+    {
+        "op": "dedup_against_tracks",
+        "track": 1,
+        "bars": "1-2",
+        "reference_tracks": [2],
+        "onset_tol_sec": 0.04,
+    },
+    {"op": "adjust_durations", "track": 1, "selection": True, "scale": 0.9},
     dict(op="scale_velocity", track=0, drum="closed_hat", bars="1-4", factor=0.85),
     dict(op="velocity_ramp", track=1, bars="1-2", first=48, last=93),
     dict(op="repair_velocity", track=0, pitches=[42], strength=0.8),
@@ -15,7 +44,13 @@ EXAMPLES = [
         view="从紧凑视图复制",
         edits=[dict(key="n1", set=dict(pitch="E5"))],
     ),
-    dict(op="move_notes", from_track=1, to_track=2, view="从紧凑视图复制", keys=["n7", "n9"]),
+    dict(
+        op="move_notes",
+        from_track=1,
+        to_track=2,
+        view="从紧凑视图复制",
+        keys=["n7", "n9"],
+    ),
     dict(op="copy_phrase", track=1, to_track=2, bars="1-2", destination=5, semitones=7),
     dict(op="glide", track=1, start=0.25, end=0.5, semitones=2, curve="smooth"),
     dict(op="cc_curve", track=1, number=11, start=0, end=2, first=80, last=110),
@@ -33,13 +68,69 @@ def configure(parser):
     configure_parser=configure,
 )
 def handle(ctx, args):
+    if args.topic != "patch" and args.topic not in FIELDS:
+        spec = next(
+            (
+                s
+                for s in REGISTRY.all_specs()
+                if args.topic == s.name or args.topic in s.aliases
+            ),
+            None,
+        )
+        if spec is None:
+            raise ValueError("未知命令或补丁操作，请先运行 m2i schema")
+        parser = argparse.ArgumentParser(
+            prog=f"m2i {spec.name}", description=spec.summary
+        )
+        if spec.configure_parser:
+            spec.configure_parser(parser)
+        info = {
+            "command": spec.name,
+            "aliases": list(spec.aliases),
+            "help": parser.format_help(),
+        }
+        if spec.name == "propose-track":
+            info["examples"] = [
+                {
+                    "pitch": "F#4",
+                    "bar": 2,
+                    "beat": 1,
+                    "duration_beats": 0.5,
+                    "velocity": 76,
+                },
+                {"pitch": 67, "start": 0.5, "end": 1.2},
+            ]
+            info["variants"] = [
+                {
+                    "name": "上行",
+                    "program": 73,
+                    "notes": [{"pitch": "D5", "start": 0, "end": 1}],
+                },
+                {
+                    "name": "下行",
+                    "program": 71,
+                    "notes": [{"pitch": "B4", "start": 0, "end": 1}],
+                },
+            ]
+            info["usage"] = (
+                "多方案将 variants 数组放入同名字段，通过 --preview --notes-json - 一次提交。"
+            )
+        return CommandResult(
+            data=info, text=json.dumps(info, ensure_ascii=False, indent=2)
+        )
     data = dict(
         commands={s.name: s.summary for s in REGISTRY.all_specs()},
         operations={k: v.split() for k, v in FIELDS.items()},
         drums=DRUMS,
         examples=EXAMPLES,
-        usage="示例分别使用，轨道从 0 开始，起止用秒。先 patch --dry-run --json。PowerShell 中优先使用管道传递 JSON 数组，如 '[...]' | .\\m2i.bat patch --patch - --dry-run --json。",
+        usage="用 schema 命令名查实时参数，如 schema propose-track。示例分别使用，轨道从 0 开始，起止用秒。先 patch --dry-run --json。PowerShell 中优先使用管道传递 JSON 数组，如 '[...]' | .\\m2i.bat patch --patch - --dry-run --json。",
     )
+    if args.topic == "patch":
+        spec = REGISTRY.get("patch")
+        if spec and spec.configure_parser:
+            parser = argparse.ArgumentParser(prog="m2i patch", description=spec.summary)
+            spec.configure_parser(parser)
+            data["help"] = parser.format_help()
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}
         data["examples"] = [e for e in EXAMPLES if e["op"] == args.topic]

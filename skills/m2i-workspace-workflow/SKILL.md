@@ -17,7 +17,7 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 - 漏音先按选区或小节查 `review --kind held --selection --json`，区分原轨暂存、`--kind notes` 补音参考和 `--kind changes` 处理记录。前两种默认不发声，不参与和声分析。暂存音沿用原音色，用户明确要求恢复时按 m2i-note-correction 的编号和版本操作，避免重复加音。
 - 按需加载同级技能。刺耳单音用 m2i-note-correction，力度用 m2i-dynamics-restoration，重复段用 m2i-motif-reconstruction，跨轨串音用 m2i-voice-continuity，滑音或长音表情用 m2i-expression-restoration。
 - 明确要求修改时，先 `patch --patch 文件 --dry-run --json`，核对每条差异和未授权区域。短编号必须带原始 view。批量操作逐轨指定轨号，限当前选区时加 `"selection":true`。再次确认选区仍相同，实时加 `--apply-live`，离线用 `--file 原稿.mid --out 精修.mid`。读回核对后再说已完成，版本过期要重新分析。
-- 仿写、替换一整句、需要比较多个方案时优先 `propose-track --preview`，一次一个候选，用户采纳前不改原谱。只在用户明确要新增轨时省略 --preview。用音乐语言说出听辨位置和保留的变化。
+- 仿写、替换一整句、需要比较多个方案时优先 `propose-track --preview`，多份备选用 `schema propose-track` 的 variants 格式一次推送。用 `context --json` 的 previews 按编号确认到达、当前试听和编辑状态。预览独立于主谱，用户采纳后再读谱。只在用户明确要新增轨时省略 --preview。用音乐语言说出听辨位置和保留的变化。
 
 ## 一、不可违背的四条防幻觉铁律
 

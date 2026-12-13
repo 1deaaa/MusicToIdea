@@ -49,7 +49,7 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
     const selected = new Set(notes);
     if (index < 0 || notes.some(n => !doc.review?.held?.includes(n))) {
       app.showToast("原轨已变化或同音重叠，暂存音已保留。请检查轨名、音色和重复音。");
-      return;
+      return false;
     }
     app._pushUndoSnapshot();
     if (enabled) listen(false);
@@ -79,8 +79,11 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
     const version = doc.edit_version;
     showPhrase(app, { reference: true, name: label(notes[0]), program: notes[0].program,
       notes, is_drum: false }, () => {
-        if (app.doc !== doc || doc.edit_version !== version) return app.showToast("乐谱已变，请重新核对暂存音");
-        restore(notes);
+        if (app.doc !== doc || doc.edit_version !== version) {
+          app.showToast("乐谱已变，请重新核对暂存音");
+          return false;
+        }
+        return restore(notes);
       });
   }
 

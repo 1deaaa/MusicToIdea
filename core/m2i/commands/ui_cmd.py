@@ -3,23 +3,29 @@
 from __future__ import annotations
 
 import argparse
+import secrets
 from pathlib import Path
-from typing import Any, Dict, List
 
-from core.m2i.json_input import read_json_input
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
+from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
+from core.m2i.operations import parse_note
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.m2i.theory import bar_beat_to_time
-from core.m2i.operations import parse_note
 from core.midi.exporter import export_canonical_tracks_to_midi
 from core.midi.schema import CanonicalTrack
 
 
 def _configure_focus(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--bars", required=True, help="高亮并滚动定位到的小节范围，例如 `17-20`")
-    parser.add_argument("--track", default=None, help="可选：同时切换激活轨道（名称或索引）")
-    parser.add_argument("--label", default="", help="可选：在钢琴窗状态栏展示的简短讲解提示")
+    parser.add_argument(
+        "--bars", required=True, help="高亮并滚动定位到的小节范围，例如 `17-20`"
+    )
+    parser.add_argument(
+        "--track", default=None, help="可选：同时切换激活轨道（名称或索引）"
+    )
+    parser.add_argument(
+        "--label", default="", help="可选：在钢琴窗状态栏展示的简短讲解提示"
+    )
 
 
 @register_command(
@@ -31,19 +37,26 @@ def _configure_focus(parser: argparse.ArgumentParser) -> None:
 def handle_focus(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     score = load_score(ctx)
     if score.live_client is None:
-        return CommandResult(ok=False, error="`m2i focus` 需要 Music2Idea 钢琴窗处于打开状态。", exit_code=1)
+        return CommandResult(
+            ok=False,
+            error="`m2i focus` 需要 Music2Idea 钢琴窗处于打开状态。",
+            exit_code=1,
+        )
 
     bar_start, bar_end = parse_bar_range(args.bars)
     if bar_start is None or bar_end is None:
-        return CommandResult(ok=False, error="请指定有效的小节范围，如 `--bars 17-20`。", exit_code=1)
+        return CommandResult(
+            ok=False, error="请指定有效的小节范围，如 `--bars 17-20`。", exit_code=1
+        )
 
     start_sec = bar_beat_to_time(bar_start, 1.0, score.tempo_grid)
     end_sec = bar_beat_to_time(bar_end + 1, 1.0, score.tempo_grid)
     track_idx = None
     if args.track:
         hits = resolve_track_indices(score.tracks, args.track)
-        if hits:
-            track_idx = hits[0]
+        if len(hits) != 1:
+            raise ValueError("请用 --track 指定唯一轨号，轨道名可能匹配多条轨道")
+        track_idx = hits[0]
 
     resp = score.live_client.send_ui_command(
         "focus_range",
@@ -59,100 +72,176 @@ def handle_focus(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     return CommandResult(
         ok=True,
         data=resp,
-        text=f"已在钢琴窗聚焦并高亮第 {bar_start}–{bar_end} 小节" + (f"（轨 #{track_idx}）" if track_idx is not None else "") + "。",
+        text=f"已在钢琴窗聚焦并高亮第 {bar_start}–{bar_end} 小节"
+        + (f"（轨 #{track_idx}）" if track_idx is not None else "")
+        + "。",
     )
 
 
 def _configure_propose(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--name", required=True, help="新增草稿轨名称，例如 `AI变奏-钢琴CityPop`")
-    parser.add_argument("--notes-json", required=True, help="音符 JSON 文件、数组或标准输入 -（每项支持 pitch, bar, beat, duration_beats, velocity）")
-    parser.add_argument("--program", type=int, default=0, help="GM 乐器号（0=钢琴, 4=电钢, 24=吉他, 33=贝斯, 48=弦乐）")
-    parser.add_argument("--preview", action="store_true", help="在选区旁预览，用户可采纳、替换或放弃")
-    parser.add_argument("--drum", action="store_true", help="标记为鼓组通道（GM Channel 10）")
-    parser.add_argument("--out", default=None, help="离线模式（或同时备份）保存草稿为独立 .mid 文件路径")
+    parser.add_argument(
+        "--name", default=None, help="新增草稿轨名称，例如 `AI变奏-钢琴CityPop`"
+    )
+    parser.add_argument(
+        "--notes-json",
+        required=True,
+        help="音符数组、文件或标准输入 -。多方案用含 variants 数组的对象，见 schema propose-track",
+    )
+    parser.add_argument(
+        "--program",
+        type=int,
+        default=0,
+        help="GM 乐器号（0=钢琴, 4=电钢, 24=吉他, 33=贝斯, 48=弦乐）",
+    )
+    parser.add_argument(
+        "--preview",
+        action="store_true",
+        help="先在选区旁预览，可一次比较多个方案，不改主谱",
+    )
+    parser.add_argument(
+        "--drum", action="store_true", help="标记为鼓组通道（GM Channel 10）"
+    )
+    parser.add_argument(
+        "--out", default=None, help="离线模式（或同时备份）保存草稿为独立 .mid 文件路径"
+    )
 
 
-def _parse_notes_input(raw_spec: str) -> List[Dict[str, Any]]:
+def _parse_notes_input(raw_spec):
     data = read_json_input(raw_spec, "--notes-json")
-    if isinstance(data, dict) and "notes" in data:
+    if isinstance(data, dict) and set(data) == {"notes"}:
         data = data["notes"]
-    if not isinstance(data, list) or not data:
-        raise ValueError("notes-json 必须是非空 JSON 数组。")
-    return data
+    if isinstance(data, dict) or isinstance(data, list) and data:
+        return data
+    raise ValueError("请提供非空音符数组、单份方案或 variants 对象")
+
+
+def _draft(item, args, grid):
+    if not isinstance(item, dict) or set(item) - {"name", "notes", "program", "drum"}:
+        raise ValueError("每份方案可指定 name、notes、program 和 drum")
+    name = item.get("name", args.name)
+    program = item.get("program", args.program)
+    drum = item.get("drum", args.drum)
+    notes = item.get("notes")
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("请用 --name 或方案的 name 指定名称")
+    if type(program) is not int or not 0 <= program <= 127 or type(drum) is not bool:
+        raise ValueError("program 应为 0 至 127 的整数，drum 应为布尔值")
+    if not isinstance(notes, list) or not notes:
+        raise ValueError("每份方案需要非空音符数组")
+    parsed = []
+    for j, n in enumerate(notes, 1):
+        try:
+            parsed.append(parse_note(n, grid, 82))
+        except ValueError as exc:
+            raise ValueError(f"第 {j} 音，{exc}") from exc
+    return CanonicalTrack(
+        name.strip(),
+        program,
+        is_drum=drum,
+        notes=parsed,
+        role="drums" if drum else "other",
+    )
+
+
+def _wire(draft):
+    return {
+        "name": draft.name,
+        "program": draft.program,
+        "is_drum": draft.is_drum,
+        "notes": [
+            {
+                "pitch": n.pitch,
+                "start": round(n.start, 4),
+                "end": round(n.end, 4),
+                "velocity": n.velocity,
+            }
+            for n in draft.notes
+        ],
+    }
 
 
 @register_command(
     "propose-track",
-    summary="向实时钢琴窗写入一条非破坏性 AI 灵感草稿轨（自动跑 lint 体检并支持 Ctrl+Z 撤销）",
+    summary="在钢琴窗预览一个或多个候选乐句，也可直接增加单轨或导出独立 MIDI",
     category="03_live_ui",
     configure_parser=_configure_propose,
 )
-def handle_propose_track(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
+def handle_propose_track(
+    ctx: CommandContext, args: argparse.Namespace
+) -> CommandResult:
+    raw = _parse_notes_input(args.notes_json)
+    batch = isinstance(raw, dict) and "variants" in raw
+    if batch:
+        items = raw["variants"]
+        if len(raw) != 1 or not isinstance(items, list) or not items:
+            raise ValueError("多方案输入应为只含非空 variants 数组的对象")
+        if not args.preview or args.out:
+            raise ValueError("多方案需使用 --preview，独立 MIDI 请按方案分别导出")
+    else:
+        items = [{"notes": raw}] if isinstance(raw, list) else [raw]
     score = load_score(ctx)
-    raw_notes = _parse_notes_input(args.notes_json)
-
-    converted_notes = [parse_note(item, score.tempo_grid, 82) for item in raw_notes]
-    wire_notes = [
-        {"pitch": n.pitch, "start": round(n.start, 4), "end": round(n.end, 4), "velocity": n.velocity}
-        for n in converted_notes
-    ]
-
-    draft_track = CanonicalTrack(
-        name=str(args.name),
-        program=max(0, min(127, int(args.program))),
-        is_drum=bool(args.drum),
-        notes=converted_notes,
-        role="drums" if args.drum else "other",
-    )
-
-    # 写入前先针对新轨执行确定性 lint 自检，向 Agent 汇报潜在问题
-    lint_report = lint_midi_project([*score.tracks, draft_track], score.tempo_grid)
-    pushed_live = False
-    if score.live_client is not None:
-        score.live_client.send_ui_command(
-            "add_draft_track",
+    if not score.live_client and (not args.out or batch):
+        raise ValueError("预览需要打开钢琴窗。离线导出单轨请指定 --out。")
+    drafts = []
+    for i, item in enumerate(items, 1):
+        try:
+            drafts.append(_draft(item, args, score.tempo_grid))
+        except ValueError as exc:
+            raise ValueError(f"第 {i} 份方案，{exc}") from exc
+    results = []
+    for draft in drafts:
+        report = lint_midi_project([*score.tracks, draft], score.tempo_grid)
+        results.append(
             {
-                "name": draft_track.name,
-                "program": draft_track.program,
-                "is_drum": draft_track.is_drum,
-                "notes": wire_notes,
-                "preview": args.preview,
-                "document_version": score.document_version,
-                "source_track": score.ui_context.get("active_track_index"),
-                "source_ids": score.ui_context.get("selected_note_ids", []),
-            },
+                "track_name": draft.name,
+                "note_count": len(draft.notes),
+                "lint_warnings": report["warnings"],
+                "lint_issues": report["issues"],
+            }
         )
-        pushed_live = True
-
-    saved_path = ""
+    path = ""
     if args.out:
-        out_path = Path(args.out).expanduser().resolve()
-        export_canonical_tracks_to_midi([draft_track], out_path, tempo_grid=score.tempo_grid)
-        saved_path = str(out_path)
-    elif not pushed_live:
-        return CommandResult(
-            ok=False,
-            error="未检测到活跃钢琴窗，离线模式请指定 `--out <draft.mid>` 以导出草稿文件。",
-            exit_code=1,
-        )
-
+        out = Path(args.out).expanduser().resolve()
+        if score.file_path and out == Path(score.file_path).resolve():
+            raise ValueError("草稿不能覆盖当前主谱，请使用新文件名")
+        export_canonical_tracks_to_midi(drafts, out, tempo_grid=score.tempo_grid)
+        path = str(out)
+    preview = bool(score.live_client and args.preview)
+    if score.live_client:
+        payload = {
+            "document_version": score.document_version,
+            "source_track": score.ui_context.get("active_track_index"),
+            "source_ids": score.ui_context.get("selected_note_ids", []),
+            "preview": preview,
+        }
+        variants = [_wire(t) for t in drafts]
+        if preview:
+            for variant, result in zip(variants, results):
+                variant["preview_id"] = result["preview_id"] = secrets.token_hex(6)
+        if batch:
+            payload["variants"] = variants
+        else:
+            payload.update(variants[0])
+        score.live_client.send_ui_command("add_draft_track", payload)
     data = {
-        "track_name": draft_track.name,
-        "note_count": len(converted_notes),
-        "pushed_live": pushed_live,
-        "preview": args.preview,
-        "saved_path": saved_path,
-        "lint_warnings": lint_report["warnings"],
-        "lint_issues": lint_report["issues"],
+        "pushed_live": bool(score.live_client),
+        "preview": preview,
+        "saved_path": path,
+        **({"variants": results} if batch else results[0]),
     }
-    lines = [
-        f"已生成 AI 灵感草稿轨 **{draft_track.name}**（{len(converted_notes)} 个音符）。",
-        "已发送候选，等待在钢琴窗采纳。" if args.preview and pushed_live else f"- 实时推送至钢琴窗：{'是（支持 Ctrl+Z 撤销）' if pushed_live else '否'}",
-    ]
-    if saved_path:
-        lines.append(f"- 同步导出草稿文件：`{saved_path}`")
-    if lint_report["issues"]:
-        lines.append(f"- 自动体检提示（{lint_report['issue_count']} 项）：")
-        for iss in lint_report["issues"][:4]:
-            lines.append(f"  - `[{iss['code']}]` {iss['track']} @ `{iss['location']}`: {iss['message']}")
-    return CommandResult(ok=True, data=data, text="\n".join(lines))
+    lines = []
+    if preview:
+        lines.append(f"已发送 {len(results)} 份预览，主谱未修改。用 context 核对候选。")
+    elif score.live_client:
+        lines.append("新增轨道请求已发送，请读回确认。")
+    if path:
+        lines.append(f"草稿已导出至 {path}")
+    for row in results:
+        lines.append(
+            f"{row['track_name']} · {row['note_count']} 音 · {row.get('preview_id', '')}"
+        )
+        for issue in row["lint_issues"][:4]:
+            lines.append(
+                f"  [{issue['code']}] {issue['track']} @ {issue['location']} {issue['message']}"
+            )
+    return CommandResult(data=data, text="\n".join(lines))

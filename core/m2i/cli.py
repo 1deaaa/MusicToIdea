@@ -17,6 +17,17 @@ from core.m2i.session import default_repo_root
 _COMMANDS_LOADED = False
 
 
+class _CommandParser(argparse.ArgumentParser):
+    """让参数错误与业务校验共用结构化错误出口。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, allow_abbrev=False, **kwargs)
+
+    def error(self, message):
+        raise ValueError(f"{self.prog} 参数错误，{message}。请用 {self.prog} --help 查看用法。")
+
+
+
 def load_builtin_commands() -> None:
     """自动扫描并导入 `core.m2i.commands` 下的所有子命令模块。"""
     global _COMMANDS_LOADED
@@ -34,7 +45,7 @@ def load_builtin_commands() -> None:
 def build_parser() -> argparse.ArgumentParser:
     """根据已注册的 CommandSpec 动态构建完整 CLI 参数解析器。"""
     load_builtin_commands()
-    parser = argparse.ArgumentParser(
+    parser = _CommandParser(
         prog="m2i",
         description="Music2Idea CLI — 面向 AI Agent 与音乐创作者的确定性读谱、实时钢琴窗桥接与工程管理工具",
     )
@@ -64,7 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
 def run_cli(argv: Optional[Sequence[str]] = None, *, repo_root: Optional[Path] = None) -> CommandResult:
     """以编程方式执行 m2i 命令并返回结构化 `CommandResult`（方便单测与未来 MCP 复用）。"""
     parser = build_parser()
-    ns = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        ns = parser.parse_args(list(argv) if argv is not None else None)
+    except ValueError as exc:
+        return CommandResult(ok=False, exit_code=2, error=str(exc))
     spec = getattr(ns, "_spec", None)
     if spec is None:
         return CommandResult(ok=True, text=parser.format_help(), data={"commands": [s.name for s in REGISTRY.all_specs()]})
@@ -95,10 +109,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except Exception:
             pass
 
-    parser = build_parser()
     args_list: List[str] = list(sys.argv[1:] if argv is None else argv)
-    ns = parser.parse_args(args_list)
-    as_json = bool(getattr(ns, "as_json", False) or getattr(ns, "sub_as_json", False))
+    as_json = "--json" in args_list
     result = run_cli(args_list)
 
     if as_json:

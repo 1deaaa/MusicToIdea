@@ -1776,6 +1776,7 @@ class ScoreEditorApp {
   }
 
   async togglePlay() {
+    this.phraseDesk?.pause();
     if (this.audioEngine.isPlaying) {
       this.audioEngine.pause();
       this._syncPlayButton(false);
@@ -2075,6 +2076,7 @@ class ScoreEditorApp {
   _buildUiContextPayload(includeDocument = false) {
     const payload = {
       active_track_index: this.activeTrackIndex,
+      previews: this.phraseDesk?.summary() || [],
       selected_note_ids: Array.from(this.roll.selectedIds || []).map((id) => String(id)),
       playhead_sec: this.audioEngine ? this.audioEngine.getPlayheadTime() : 0,
       loop: {
@@ -2090,6 +2092,7 @@ class ScoreEditorApp {
   }
 
   _scheduleUiContextSync(includeDocument = false, immediate = false) {
+    this.phraseDesk?.updateTarget();
     if (!this.token) return;
     if (includeDocument) this._pendingSyncDoc = true;
     clearTimeout(this._uiSyncTimer);

@@ -1697,6 +1697,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     from core.midi.recovery import recover_missing
     from core.midi.review import ReviewedScore
     from core.midi.stereo import stereo_candidates
+    from core.midi.sustain import reconcile_sustains
 
     if not audio_path or not Path(audio_path).is_file():
         return None
@@ -1738,6 +1739,13 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
 
         tracks = recover_missing(original, merged, events)
         changes, notes = [], []
+        side_hits = []
+        if stereo:
+            mix, side = mixture()
+            if mix and side is not None:
+                if log_cb:
+                    log_cb("    [Dettato] 核对侧声道的持续音与独立起音…")
+                side_hits = detect(side)
         if has_ensemble(merged) and all(
             paths.get(k) and Path(paths[k]).is_file() for k in ("wind", "strings")
         ) and mixture()[0]:
@@ -1748,24 +1756,22 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 strings_wave = load(paths["strings"])
                 stems = {"wind": wind, "strings": detect(strings_wave)}
                 restored = review_ensemble(tracks, mix, stems, wind_wave)
+                if side_hits:
+                    restored = reconcile_sustains(restored, mix, side_hits, stems)
                 tracks_after, changes = resolve_brass(
                     restored, wind_wave, strings_wave, stems, mix, baseline=tracks
                 )
                 if log_cb:
                     count = sum(len(t.notes) for t in restored) - sum(len(t.notes) for t in tracks)
                     moved = sum(bool(c["target"]) for c in changes)
-                    log_cb(f"    [MIDI] 管弦复核补入 {count} 音，调整归属 {moved} 音，柔化 {len(changes)-moved} 音")
+                    log_cb(f"    [MIDI] 管弦复核音符净变化 {count:+d}，调整归属 {moved} 音，柔化 {len(changes)-moved} 音")
                 tracks = tracks_after
                 del wind_wave, strings_wave
 
-        if stereo:
-            mix, side = mixture()
-            if mix and side is not None:
-                if log_cb:
-                    log_cb("    [Dettato] 核对侧声道，生成独立补音参考…")
-                stereo_candidates(tracks, mix, detect(side), observations=notes)
-                if log_cb:
-                    log_cb(f"    [MIDI] 另存 {len(notes)} 个补音参考，默认不发声")
+        if side_hits:
+            stereo_candidates(tracks, mix, side_hits, observations=notes)
+            if log_cb:
+                log_cb(f"    [MIDI] 另存 {len(notes)} 个补音参考，默认不发声")
         if notes or changes:
             return ReviewedScore(tracks, {"notes": notes, "changes": changes})
         return tracks

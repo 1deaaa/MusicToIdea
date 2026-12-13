@@ -10,7 +10,7 @@ import numpy as np
 from .ensemble import section
 from .harmonics import partials
 from .postprocess import in_instrument_range
-from .recovery import index_onsets, has_onset
+from .recovery import PitchTimeline, index_onsets, has_onset
 
 BRASS = frozenset((56, 57, 58, 60, 61))
 
@@ -73,6 +73,59 @@ def _local_power(wave, notes):
     return (power[right] - power[left]) / np.maximum(right - left, 1)
 
 
+def _upper_doubles(tracks, entries, wind):
+    """寻找高音铜管与其他声部长段同度或八度重合、独立起音稀少的段落。"""
+    others = PitchTimeline(
+        n
+        for tr in tracks
+        if not tr.default_muted and not tr.is_drum and tr.program not in BRASS
+        for n in tr.notes
+    )
+    groups = defaultdict(list)
+    for j, (i, n) in enumerate(entries):
+        # 只检查小号、圆号的高音区，独奏和孤立高音不受影响。
+        if n.pitch >= {56: 75, 60: 71}.get(tracks[i].program, 128):
+            groups[i].append(j)
+    gains = {}
+    for indices in groups.values():
+        indices.sort(key=lambda j: entries[j][1].start)
+        doubled = set()
+        for j in indices:
+            n = entries[j][1]
+            pad = min(0.05, (n.end - n.start) * 0.25)
+            if any(
+                others.overlaps(p, n.start + pad, n.end - pad)
+                for p in (n.pitch, n.pitch - 12)
+            ):
+                doubled.add(j)
+        # 以整句决定是否退让，避免逐音越过阈值造成强弱抖动。
+        for phrase in _phrases(indices, entries):
+            ratio = sum(wind[k] for k in phrase) / len(phrase)
+            if (
+                len(phrase) < 4
+                or ratio >= 0.5
+                or len(doubled.intersection(phrase)) < 0.55 * len(phrase)
+            ):
+                continue
+            for j in phrase:
+                gains[j] = 0.46 + 0.17 * int(wind[j]) + 0.08 * int(j not in doubled)
+    return gains
+
+
+def _phrases(indices, entries):
+    phrase = []
+    end = 0.0
+    for j in indices:
+        note = entries[j][1]
+        if phrase and note.start > end + 1.4:
+            yield phrase
+            phrase = []
+        phrase.append(j)
+        end = max(end, note.end)
+    if phrase:
+        yield phrase
+
+
 def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None):
     """保留真实齐奏；只有弦乐句前后相接、同键无碰撞且分轨支持时才换轨。"""
     if not stems.get("wind") or not stems.get("strings"):
@@ -114,6 +167,27 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None)
             brass[n.pitch].append((n.start, i, n.velocity, n.pitch))
     for rows in [*strings.values(), *brass.values()]:
         rows.sort()
+    doubles = _upper_doubles(tracks, entries, wind)
+    # 只退让三路都无起音且与稳定长音相差半音的弱证据铜管，保留可确认的倚音和离调音。
+    stable = PitchTimeline(
+        n for n in mix if getattr(n, "confidence", 0) >= 0.55 and n.end - n.start >= 0.9
+    )
+    for j, (i, n) in enumerate(entries):
+        if (
+            tracks[i].program not in BRASS
+            or wind[j]
+            or heard[j]
+            or string[j]
+            or n.end - n.start < 0.25
+        ):
+            continue
+        if w[j, 1] > 0.28 or stable.overlaps(n.pitch, n.start + 0.10, n.end - 0.10):
+            continue
+        if any(
+            stable.overlaps(p, n.start + 0.10, n.end - 0.10)
+            for p in (n.pitch - 1, n.pitch + 1)
+        ):
+            doubles[j] = min(doubles.get(j, 1.0), 0.45)
     replacements = {}
     additions = defaultdict(list)
     changes = []
@@ -128,7 +202,7 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None)
             continue
         advantage = float(balances[j])
         neighbours = _neighbours(strings, n)
-        if not _bridges(neighbours, n.start):
+        if j not in doubles and not _bridges(neighbours, n.start):
             continue
         connects = _bridges(_neighbours(brass, n, 0.6, 4), n.start)
         # 同一录音校准失效时仍可检查异常响度，但不推断音符归属。
@@ -136,7 +210,7 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None)
         level_gap = float(local_db[j])
         velocity = initial.get((i, n.start, n.pitch), n.velocity)
         spike = level_gap > 7 and advantage > 3 and velocity > 55 and not connects
-        if not suspect and not spike:
+        if j not in doubles and not suspect and not spike:
             continue
         collision = any(
             a < n.end + 0.01 and b > n.start - 0.01 for a, b in occupied[n.pitch]
@@ -174,6 +248,11 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None)
             additions[dest].append(replace(n, velocity=new_velocity))
             occupied[n.pitch].append((n.start, n.end))
             replacements[i, id(n)] = None
+        elif j in doubles:
+            new_velocity = max(1, round(velocity * doubles[j]))
+            if new_velocity >= n.velocity:
+                continue
+            replacements[i, id(n)] = replace(n, velocity=new_velocity)
         else:
             # 两者可能齐奏。降低突出的假号声，保留所有起音与弱奏。
             if collision and heard[j] and string[j] and not spike:

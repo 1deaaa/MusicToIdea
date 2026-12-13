@@ -34,7 +34,8 @@ def has_ensemble(tracks):
     return counts["wind"] >= 80 and counts["strings"] >= 60
 
 
-def _support(notes):
+def notes_by_pitch(notes):
+    """把同键起音按时间排列，供重奏与持续音复核共同查询。"""
     index = defaultdict(list)
     for n in sorted(notes, key=lambda n: n.start):
         index[n.pitch].append(n)
@@ -154,7 +155,7 @@ def review_ensemble(
         return tracks
     active = [tr for tr in tracks if not tr.default_muted and not tr.is_drum]
     timeline = PitchTimeline(n for tr in active for n in tr.notes)
-    support = {role: _support(notes) for role, notes in stems.items()}
+    support = {role: notes_by_pitch(notes) for role, notes in stems.items()}
     wind_anchors = set(_wind_anchors(wind_wave, stems["wind"]))
     mix_idx = index_onsets((n.pitch, n.start) for n in mix)
     result = [
@@ -164,7 +165,7 @@ def review_ensemble(
         for tr in tracks
     ]
     # 邻近声部同时提供音色和力度参考。保留原声部，不增加额外 MIDI 通道。
-    mix_support = _support(mix)
+    mix_support = notes_by_pitch(mix)
     mix_timeline = PitchTimeline(mix)
     stem_timelines = {role: PitchTimeline(notes) for role, notes in stems.items()}
     instruments = defaultdict(list)

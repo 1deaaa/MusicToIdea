@@ -37,6 +37,11 @@ class PitchTimeline:
         k = bisect_left(self.starts[pitch], time - 0.08)
         return k > 0 and self.ends[pitch][k - 1] > time + 0.06
 
+    def overlaps(self, pitch, start, end):
+        """同音是否在指定开区间内发声。"""
+        k = bisect_left(self.starts[pitch], end)
+        return k > 0 and self.ends[pitch][k - 1] > start
+
     def gap_end(self, n):
         starts = self.starts[n.pitch]
         k = bisect_right(starts, n.start + 0.08)

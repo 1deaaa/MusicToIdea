@@ -274,7 +274,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         is_non_commercial=True,
         license_notice="权重协议 CC BY-NC-SA 4.0（来源 gilliaan/Stem-Separation-Models）：禁止售卖模型权重或打包为商业收费服务。",
         track_role="弓弦乐总轨 · 开源 SOTA",
-        usage_hint="配合复数谱 Wiener 软投影锁回 Other 轨，面向交响/配乐/流行无损拆出独立弦乐轨与精准弦乐 MIDI。",
+        usage_hint="配合「细拆其他轨」功能，从伴奏中拆出独立的弦乐音轨并生成更干净的弦乐 MIDI，适合交响、配乐与流行曲。",
     ),
     "wind_mega53": ModelSpec(
         model_id="wind_mega53",
@@ -660,7 +660,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         is_non_commercial=False,
         license_notice="开源协议：MIT（MuseScore General，可自由分发与商用创作）。",
         track_role="怎么选：想秒装秒听、只需快速核对音高与节奏（或低内存设备）选它",
-        usage_hint="全曲风轻量入门档；下载后校谱试听台自动启用，也支持直接拖入任意本地 .sf2 / .sf3 音色库。",
+        usage_hint="全曲风轻量入门档；下载后编曲台自动启用，也支持直接拖入任意本地 .sf2 / .sf3 音色库。",
     ),
     "sgm_yamaha_grand_sf2": ModelSpec(
         model_id="sgm_yamaha_grand_sf2",
@@ -688,7 +688,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         is_non_commercial=False,
         license_notice="社区免费共享 GM 音源（基于 SGM-V2.01 + SoundFonts4U 整合），支持国内 hf-mirror 高速直下。",
         track_role="怎么选：只想装一个音源通吃流行/摇滚/钢琴/ACG/交响，追求音质与流畅度平衡选它",
-        usage_hint="日常编曲与校谱的综合主力推荐；下载后校谱试听台自动优先加载，可随时在顶部一键切换。",
+        usage_hint="日常编曲与试听的综合主力推荐；下载后编曲台自动优先加载，可随时在顶部一键切换。",
     ),
     "orpheus_hd_sf2": ModelSpec(
         model_id="orpheus_hd_sf2",
@@ -871,6 +871,91 @@ SOUNDFONT_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
         default_variant_id="musescore_general_sf3",
     ),
 )
+
+ALL_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
+    SEPARATION_CARD_GROUPS + MIDI_CARD_GROUPS + SOUNDFONT_CARD_GROUPS
+)
+
+_PREFERRED_VARIANTS_FILE = ".preferred_variants.json"
+
+_GROUP_AUTO_FALLBACK_ORDER: Dict[str, Tuple[str, ...]] = {
+    "game_group": ("game_large", "game_medium", "game_small"),
+    "muscriptor_group": ("muscriptor_medium", "muscriptor_small", "muscriptor_large"),
+    "soundfont_group": ("sgm_yamaha_grand_sf2", "orpheus_hd_sf2", "musescore_general_sf3"),
+}
+
+
+def find_group_for_model(model_id: str) -> Optional[ModelCardGroup]:
+    """根据模型 ID 查找所属的卡片分组。"""
+    for grp in ALL_CARD_GROUPS:
+        if model_id in grp.variant_ids:
+            return grp
+    return None
+
+
+def load_preferred_variants(models_dir: str | Path) -> Dict[str, str]:
+    """读取用户为多尺寸模型族指定的工作默认变体映射（按 models_dir 隔离保存）。"""
+    pref_path = Path(models_dir) / _PREFERRED_VARIANTS_FILE
+    if not pref_path.is_file():
+        return {}
+    try:
+        raw = json.loads(pref_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(k): str(v)
+            for k, v in raw.items()
+            if isinstance(k, str) and isinstance(v, str) and v in MODEL_SPECS
+        }
+    except Exception:
+        return {}
+
+
+def save_preferred_variant(
+    models_dir: str | Path,
+    group_id: str,
+    model_id: Optional[str],
+) -> Dict[str, str]:
+    """持久化设置或清除指定模型族的工作默认变体。"""
+    root = Path(models_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    prefs = load_preferred_variants(root)
+    if model_id is None:
+        prefs.pop(group_id, None)
+    else:
+        if model_id not in MODEL_SPECS:
+            raise KeyError(f"未知模型 ID: {model_id}")
+        prefs[group_id] = model_id
+    pref_path = root / _PREFERRED_VARIANTS_FILE
+    tmp_path = root / f"{_PREFERRED_VARIANTS_FILE}.tmp"
+    tmp_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(pref_path)
+    return prefs
+
+
+def resolve_effective_default_variant(
+    models_dir: str | Path,
+    group: ModelCardGroup,
+    *,
+    statuses: Optional[Dict[str, ModelStatus]] = None,
+) -> Optional[str]:
+    """返回多尺寸模型族当前实际生效的工作默认变体（优先用户指定且已就绪项，否则按默认优先级回退）。"""
+    if len(group.variant_ids) <= 1:
+        return None
+    st_map = statuses or {vid: get_model_status(vid, models_dir) for vid in group.variant_ids}
+    prefs = load_preferred_variants(models_dir)
+    pref_id = prefs.get(group.group_id)
+    if pref_id in group.variant_ids and st_map.get(pref_id) is not None and st_map[pref_id].is_ready:
+        return pref_id
+
+    fallback_order = _GROUP_AUTO_FALLBACK_ORDER.get(group.group_id, group.variant_ids)
+    for vid in fallback_order:
+        if vid in group.variant_ids and st_map.get(vid) is not None and st_map[vid].is_ready:
+            return vid
+    for vid in group.variant_ids:
+        if st_map.get(vid) is not None and st_map[vid].is_ready:
+            return vid
+    return None
 
 
 # 五种分层工作流模式（界面文案直白易懂，技术详情收纳于进阶设置）
@@ -1162,6 +1247,7 @@ def discover_soundfonts(models_dir: str | Path) -> List[Dict[str, object]]:
         MODEL_SPECS[mid].filename.lower(): MODEL_SPECS[mid]
         for mid in SOUNDFONT_MODEL_ORDER
     }
+    preferred_sf_id = load_preferred_variants(models_dir).get("soundfont_group")
     found: List[Dict[str, object]] = []
     for entry in sorted(sf_dir.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_file():
@@ -1175,12 +1261,15 @@ def discover_soundfonts(models_dir: str | Path) -> List[Dict[str, object]]:
         size_bytes = entry.stat().st_size
         priority = 0
         if spec is not None:
-            _sf_prio = {
-                "orpheus_hd_sf2": 0,
-                "sgm_yamaha_grand_sf2": 0,
-                "musescore_general_sf3": 1,
-            }
-            priority = _sf_prio.get(spec.model_id, 2)
+            if preferred_sf_id and spec.model_id == preferred_sf_id:
+                priority = -1
+            else:
+                _sf_prio = {
+                    "orpheus_hd_sf2": 0,
+                    "sgm_yamaha_grand_sf2": 0,
+                    "musescore_general_sf3": 1,
+                }
+                priority = _sf_prio.get(spec.model_id, 2)
         else:
             priority = 3
         found.append(
@@ -1192,6 +1281,7 @@ def discover_soundfonts(models_dir: str | Path) -> List[Dict[str, object]]:
                 "size_mb": round(size_bytes / (1024 * 1024), 1),
                 "path": str(entry),
                 "is_builtin": spec is not None,
+                "is_default": bool(spec is not None and preferred_sf_id and spec.model_id == preferred_sf_id),
                 "_priority": priority,
             }
         )
@@ -1485,7 +1575,12 @@ def get_all_midi_model_statuses(models_dir: str | Path) -> Dict[str, ModelStatus
 
 
 def get_best_available_game_model(models_dir: str | Path) -> Optional[ModelStatus]:
-    """按 Large -> Medium -> Small 顺序返回本地已就绪的 OpenVPI GAME ONNX 模型。"""
+    """优先返回用户设为工作默认的 OpenVPI GAME ONNX 模型，否则按 Large -> Medium -> Small 回退。"""
+    pref_id = load_preferred_variants(models_dir).get("game_group")
+    if pref_id in ("game_large", "game_medium", "game_small"):
+        st = get_model_status(pref_id, models_dir)
+        if st.is_ready:
+            return st
     for mid in ("game_large", "game_medium", "game_small"):
         st = get_model_status(mid, models_dir)
         if st.is_ready:
@@ -1497,13 +1592,19 @@ def get_best_available_muscriptor_model(
     models_dir: str | Path,
     preferred_variant: str = "auto",
 ) -> Optional[ModelStatus]:
-    """根据用户偏好（auto/small/medium/large）返回本地已就绪的 MuScriptor 模型。"""
+    """根据显式档位或用户在组件下载页设定的工作默认，返回本地已就绪的 MuScriptor 模型。"""
     pref = (preferred_variant or "auto").lower()
     if pref in ("small", "medium", "large"):
         cand = f"muscriptor_{pref}"
         st = get_model_status(cand, models_dir)
         if st.is_ready:
             return st
+    else:
+        saved_pref = load_preferred_variants(models_dir).get("muscriptor_group")
+        if saved_pref in ("muscriptor_small", "muscriptor_medium", "muscriptor_large"):
+            st = get_model_status(saved_pref, models_dir)
+            if st.is_ready:
+                return st
     for mid in ("muscriptor_medium", "muscriptor_small", "muscriptor_large"):
         st = get_model_status(mid, models_dir)
         if st.is_ready:

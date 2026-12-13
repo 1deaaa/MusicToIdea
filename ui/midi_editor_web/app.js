@@ -613,7 +613,7 @@ class ScoreEditorApp {
       } else if (this.bridge) {
         this.bridge.requestOpenSoundFontDownloader();
       } else {
-        this.showToast("请在桌面端前往「引擎与音源」获取专业音源");
+        this.showToast("请在桌面端前往「组件下载」获取专业音源");
       }
     });
 
@@ -665,6 +665,7 @@ class ScoreEditorApp {
       this.doc.tempo_grid.bpm = val;
       this.doc.tempo_grid.steady = true;
       this.doc.tempo_grid.tempo_changes = [[0.0, val]];
+      this.bridge?.setBpm?.(val);
       this._markDirty(true);
       this.roll.requestRender();
     });
@@ -732,7 +733,7 @@ class ScoreEditorApp {
         const mode = btn.dataset.listen;
         if (mode !== "midi" && !this.audioBound) {
           this.showToast(
-            "尚未绑定原声：从「Ⅰ. 分轨扒谱」转出的乐谱会自动绑定原声；手动打开的 MIDI 请点右侧「绑定原声对照」或直接拖入音频文件。"
+            "尚未绑定原声：从「分轨扒谱」转出的乐谱会自动绑定原声；手动打开的 MIDI 请点右侧「绑定原声对照」或直接拖入音频文件。"
           );
           this.el.btnBindAudio.classList.add("btn-brass");
           setTimeout(() => this.el.btnBindAudio.classList.remove("btn-brass"), 1800);
@@ -907,7 +908,7 @@ class ScoreEditorApp {
       this._scheduleUiContextSync(false);
     } catch (err) {
       console.error("[ScoreEditor] bootstrap 失败:", err);
-      this.showToast(`载入校谱数据失败：${err.message}`);
+      this.showToast(`载入乐谱数据失败：${err.message}`);
     }
   }
 
@@ -956,7 +957,7 @@ class ScoreEditorApp {
     } else {
       this.el.btnBindAudio.textContent = "绑定原声对照";
       this.el.btnBindAudio.title =
-        "尚未绑定原声：从「Ⅰ. 分轨扒谱」转出的乐谱会自动匹配对应原声；手动打开的 MIDI 可点此选择或直接拖入音频文件，实现边听原声边修音。";
+        "尚未绑定原声：从「分轨扒谱」转出的乐谱会自动匹配对应原声；手动打开的 MIDI 可点此选择或直接拖入音频文件，实现边听原声边修音。";
       this.el.audioVolWrap.classList.add("hidden");
       this._setListenMode("midi");
     }
@@ -978,7 +979,9 @@ class ScoreEditorApp {
     this._syncNextNoteId();
 
     this.el.fileTitle.textContent = this.doc.file_name || "新建乐谱";
-    this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
+    this.el.inputBpm.value = String(currentBpm);
+    this.bridge?.setBpm?.(currentBpm);
     this.el.btnReveal.disabled = !this.doc.file_path;
     this._renderWorkspaceMidiSelect(data.workspace_midis || []);
 
@@ -1903,7 +1906,9 @@ class ScoreEditorApp {
     if (prev.held) this.doc.review.held = prev.held;
     this._recalcDuration();
     this.activeTrackIndex = Math.min(prev.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
-    this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
+    this.el.inputBpm.value = String(currentBpm);
+    this.bridge?.setBpm?.(currentBpm);
     this.roll.markAgent([]);
     this.roll.selectedIds.clear();
     this._markDirty(true);
@@ -1923,7 +1928,9 @@ class ScoreEditorApp {
     if (next.held) this.doc.review.held = next.held;
     this._recalcDuration();
     this.activeTrackIndex = Math.min(next.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
-    this.el.inputBpm.value = String(this.doc.tempo_grid?.bpm || 120);
+    const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
+    this.el.inputBpm.value = String(currentBpm);
+    this.bridge?.setBpm?.(currentBpm);
     this.roll.markAgent([]);
     this.roll.selectedIds.clear();
     this._markDirty(true);

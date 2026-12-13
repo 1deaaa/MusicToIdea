@@ -31,6 +31,7 @@ from core.downloader import (
     ROUTE_AUTO,
     ROUTE_CN_MIRROR,
     ROUTE_GLOBAL,
+    delete_model_asset,
     download_model,
     get_part_file_path,
     rescan_and_mount_local_assets,
@@ -46,6 +47,8 @@ from core.model_catalog import (
     ModelSpec,
     ModelStatus,
     get_all_model_statuses,
+    resolve_effective_default_variant,
+    save_preferred_variant,
 )
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
@@ -136,10 +139,12 @@ class _DownloadWorker(QObject):
 
 
 class ModelCardWidget(QFrame):
-    """单个开源模型族卡片：清晰标明原始文件名、支持多规格切换与断点下载。"""
+    """单个开源模型族卡片：支持多规格切换、设为工作默认、右侧紧凑操作与按尺寸删除。"""
 
     download_clicked = Signal(str)
     cancel_clicked = Signal(str)
+    set_default_clicked = Signal(str, str)  # (group_id, model_id)
+    delete_clicked = Signal(str)  # model_id
 
     def __init__(self, group: ModelCardGroup, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -147,11 +152,14 @@ class ModelCardWidget(QFrame):
         self._active_model_id: str = group.default_variant_id or group.variant_ids[0]
         self.spec: ModelSpec = MODEL_SPECS[self._active_model_id]
         self._is_downloading = False
+        self._action_mode: str = "download"  # "download" | "cancel" | "set_default" | "hidden"
+        self._user_picked_variant = False
         self._hover_t = 0.0
         self._last_statuses: Dict[str, ModelStatus] = {}
         self._last_part_bytes: Dict[str, int] = {}
         self._last_downloading_id: Optional[str] = None
         self._last_any_downloading: bool = False
+        self._last_default_variant_id: Optional[str] = None
 
         self._hover_anim = QVariantAnimation(self)
         self._hover_anim.setDuration(180)
@@ -159,15 +167,15 @@ class ModelCardWidget(QFrame):
         self._hover_anim.valueChanged.connect(self._on_hover_step)
 
         self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(16, 10, 14, 10)
+        self._layout.setContentsMargins(16, 9, 14, 9)
         self._layout.setSpacing(5)
 
-        # 第一行：模型家族标题 + 音轨最佳 SOTA 铭牌 + 轻量协议标签（悬停看详尽边界说明）+ 就绪章
+        # 第一行：模型家族标题 + 音轨铭牌 + 协议标签 + 已装/默认摘要 + 就绪状态章
         top = QHBoxLayout()
         top.setSpacing(8)
 
         self.title_label = QLabel(group.title)
-        self.title_label.setFont(resolve_serif_font(10.5, title=True, bold=True))
+        self.title_label.setFont(resolve_serif_font(10.3, title=True, bold=True))
         self.title_label.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         self.title_label.setWordWrap(True)
         top.addWidget(self.title_label)
@@ -177,7 +185,7 @@ class ModelCardWidget(QFrame):
 
         self.metric_pill = QLabel("")
         self.metric_pill.setObjectName("BadgeInfo")
-        self.metric_pill.setFont(resolve_serif_font(8.5, bold=True))
+        self.metric_pill.setFont(resolve_serif_font(8.4, bold=True))
         badges_flow.addWidget(self.metric_pill)
 
         self.license_pill = QLabel("")
@@ -185,7 +193,7 @@ class ModelCardWidget(QFrame):
 
         self.installed_variants_pill = QLabel("")
         self.installed_variants_pill.setObjectName("BadgeReady")
-        self.installed_variants_pill.setFont(resolve_serif_font(8.3))
+        self.installed_variants_pill.setFont(resolve_serif_font(8.2))
         self.installed_variants_pill.setVisible(False)
         badges_flow.addWidget(self.installed_variants_pill)
 
@@ -193,7 +201,7 @@ class ModelCardWidget(QFrame):
 
         self.status_pill = QLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
-        self.status_pill.setFont(resolve_serif_font(8.7))
+        self.status_pill.setFont(resolve_serif_font(8.5, bold=True))
         top.addWidget(self.status_pill)
         self._layout.addLayout(top)
 
@@ -204,7 +212,7 @@ class ModelCardWidget(QFrame):
             var_row.setSpacing(8)
             var_lbl = QLabel("规格尺寸：")
             var_lbl.setObjectName("ParamLabel")
-            var_lbl.setFont(resolve_serif_font(9.0, title=True, bold=True))
+            var_lbl.setFont(resolve_serif_font(8.9, title=True, bold=True))
             var_row.addWidget(var_lbl)
 
             items = list(group.variant_labels) if group.variant_labels else [
@@ -219,48 +227,68 @@ class ModelCardWidget(QFrame):
             var_row.addWidget(self.variant_selector, stretch=1)
             self._layout.addLayout(var_row)
 
-        # 第二行：简洁一句话用途（上游仓库与完整协议说明收进悬停提示）
+        # 第二行：左信息列（用途 + 文件名细则）与右侧紧凑操作区并排，不再单独占用底部一整行
+        body_row = QHBoxLayout()
+        body_row.setSpacing(12)
+        body_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
+
+        info_col = QVBoxLayout()
+        info_col.setContentsMargins(0, 0, 0, 0)
+        info_col.setSpacing(3)
+
         self.role_label = QLabel("")
-        self.role_label.setFont(resolve_serif_font(9.0))
+        self.role_label.setFont(resolve_serif_font(8.9))
         self.role_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         self.role_label.setWordWrap(True)
-        self._layout.addWidget(self.role_label)
+        info_col.addWidget(self.role_label)
 
         # 模型文件名细则（支持鼠标划选复制，方便自行下载缺失资源并明确提示切勿改名）
         self.meta_label = QLabel("")
         self.meta_label.setObjectName("MutedHint")
-        self.meta_label.setFont(resolve_serif_font(8.6))
+        self.meta_label.setFont(resolve_serif_font(8.4))
         self.meta_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.meta_label.setWordWrap(True)
-        self._layout.addWidget(self.meta_label)
+        info_col.addWidget(self.meta_label)
 
-        # 第四行：下载进度区
+        body_row.addLayout(info_col, stretch=1)
+
+        # 右侧紧凑操作栏（下载 / 设为工作默认 / 删除当前尺寸）
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(6)
+        actions_row.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.action_btn = EngravedInkButton("下载", hero=False, compact=True)
+        self.action_btn.clicked.connect(self._on_action_clicked)
+        actions_row.addWidget(self.action_btn)
+
+        self.delete_btn = QPushButton("删除")
+        self.delete_btn.setObjectName("SecondaryButton")
+        self.delete_btn.setFont(resolve_serif_font(8.6, bold=True))
+        self.delete_btn.setFixedHeight(30)
+        self.delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.delete_btn.setVisible(False)
+        self.delete_btn.clicked.connect(self._on_delete_clicked)
+        actions_row.addWidget(self.delete_btn)
+
+        body_row.addLayout(actions_row)
+        self._layout.addLayout(body_row)
+
+        # 下载进度区（仅下载中展开）
         self.progress_wrap = QWidget()
         p_layout = QVBoxLayout(self.progress_wrap)
-        p_layout.setContentsMargins(0, 2, 0, 2)
+        p_layout.setContentsMargins(0, 2, 0, 0)
         p_layout.setSpacing(3)
 
         self.progress_bar = SmoothProgressBar()
         self.progress_text = QLabel("")
         self.progress_text.setObjectName("MutedHint")
-        self.progress_text.setFont(resolve_serif_font(8.8))
+        self.progress_text.setFont(resolve_serif_font(8.6))
 
         p_layout.addWidget(self.progress_bar)
         p_layout.addWidget(self.progress_text)
         self.progress_wrap.setVisible(False)
         self._layout.addWidget(self.progress_wrap)
-
-        # 第五行：操作按钮（移除繁琐导入按钮，统一用顶部「刷新装载」自动识别本地文件）
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
-        btn_row.setAlignment(Qt.AlignmentFlag.AlignVCenter)
-
-        self.action_btn = EngravedInkButton("下载模型", hero=False)
-        self.action_btn.clicked.connect(self._on_action_clicked)
-        btn_row.addWidget(self.action_btn)
-
-        btn_row.addStretch()
-        self._layout.addLayout(btn_row)
 
         self._sync_spec_texts()
 
@@ -268,10 +296,19 @@ class ModelCardWidget(QFrame):
         """返回卡片当前选中的规格模型 ID。"""
         return self._active_model_id
 
+    @staticmethod
+    def _variant_short_tag(model_id: str) -> str:
+        spec = MODEL_SPECS[model_id]
+        tokens = spec.short_name.split()
+        if spec.category == "soundfont":
+            return tokens[0]
+        return tokens[-1] if tokens else spec.short_name
+
     def select_variant(self, model_id: str) -> None:
         """以编程方式切换卡片当前激活的尺寸变体。"""
         if model_id not in self.group.variant_ids:
             return
+        self._user_picked_variant = True
         self._active_model_id = model_id
         self.spec = MODEL_SPECS[model_id]
         if self.variant_selector is not None:
@@ -283,9 +320,11 @@ class ModelCardWidget(QFrame):
                 part_bytes_map=self._last_part_bytes,
                 active_model_id=self._last_downloading_id,
                 any_downloading=self._last_any_downloading,
+                default_variant_id=self._last_default_variant_id,
             )
 
     def _on_variant_changed(self, variant_id: object) -> None:
+        self._user_picked_variant = True
         self._active_model_id = str(variant_id)
         self.spec = MODEL_SPECS[self._active_model_id]
         self._sync_spec_texts()
@@ -295,6 +334,7 @@ class ModelCardWidget(QFrame):
                 part_bytes_map=self._last_part_bytes,
                 active_model_id=self._last_downloading_id,
                 any_downloading=self._last_any_downloading,
+                default_variant_id=self._last_default_variant_id,
             )
 
     def _sync_spec_texts(self) -> None:
@@ -332,7 +372,7 @@ class ModelCardWidget(QFrame):
     def _on_hover_step(self, val: float) -> None:
         self._hover_t = float(val)
         shift = round(2.0 * self._hover_t)
-        self._layout.setContentsMargins(16 + shift, 10, 14, 10)
+        self._layout.setContentsMargins(16 + shift, 9, 14, 9)
         self.update()
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -366,10 +406,15 @@ class ModelCardWidget(QFrame):
         painter.drawRect(QRectF(0.5, 0.5, 4.0, max(0.0, self.height() - 1.0)))
 
     def _on_action_clicked(self) -> None:
-        if self._is_downloading:
+        if self._action_mode == "cancel" or self._is_downloading:
             self.cancel_clicked.emit(self._active_model_id)
-        else:
+        elif self._action_mode == "set_default":
+            self.set_default_clicked.emit(self.group.group_id, self._active_model_id)
+        elif self._action_mode == "download":
             self.download_clicked.emit(self._active_model_id)
+
+    def _on_delete_clicked(self) -> None:
+        self.delete_clicked.emit(self._active_model_id)
 
     def refresh_from_statuses(
         self,
@@ -378,12 +423,14 @@ class ModelCardWidget(QFrame):
         part_bytes_map: Dict[str, int],
         active_model_id: Optional[str],
         any_downloading: bool,
+        default_variant_id: Optional[str] = None,
     ) -> None:
-        """根据当前选中变体刷新状态印章、多尺寸已装摘要与下载按钮。"""
+        """根据当前选中变体刷新状态印章、已装与默认摘要、以及右侧操作按钮。"""
         self._last_statuses = statuses
         self._last_part_bytes = part_bytes_map
         self._last_downloading_id = active_model_id
         self._last_any_downloading = any_downloading
+        self._last_default_variant_id = default_variant_id
 
         # 若下载中的正好是同族其它尺寸，自动跟随展示该尺寸进度
         if active_model_id in self.group.variant_ids and active_model_id != self._active_model_id:
@@ -392,27 +439,56 @@ class ModelCardWidget(QFrame):
             if self.variant_selector is not None:
                 self.variant_selector.set_current_value(active_model_id, emit=False, animate=False)
             self._sync_spec_texts()
+        elif (
+            not self._user_picked_variant
+            and default_variant_id in self.group.variant_ids
+            and default_variant_id != self._active_model_id
+        ):
+            # 首次加载时自动对齐到当前工作默认已装尺寸，方便一眼确认生效档位
+            self._active_model_id = default_variant_id
+            self.spec = MODEL_SPECS[default_variant_id]
+            if self.variant_selector is not None:
+                self.variant_selector.set_current_value(default_variant_id, emit=False, animate=False)
+            self._sync_spec_texts()
 
         if len(self.group.variant_ids) > 1:
             ready_names = [
-                MODEL_SPECS[vid].short_name.split()[-1]
+                self._variant_short_tag(vid)
                 for vid in self.group.variant_ids
                 if statuses[vid].is_ready
             ]
             if ready_names:
-                self.installed_variants_pill.setText(f"本机已含：{'/'.join(ready_names)}")
+                default_tag = (
+                    self._variant_short_tag(default_variant_id)
+                    if default_variant_id in self.group.variant_ids
+                    else None
+                )
+                if default_tag and len(ready_names) > 1:
+                    self.installed_variants_pill.setText(
+                        f"已装：{' / '.join(ready_names)} · 默认：{default_tag}"
+                    )
+                elif default_tag:
+                    self.installed_variants_pill.setText(f"已装：{default_tag}（默认）")
+                else:
+                    self.installed_variants_pill.setText(f"已装：{' / '.join(ready_names)}")
                 self.installed_variants_pill.setVisible(True)
             else:
                 self.installed_variants_pill.setVisible(False)
 
         st = statuses[self._active_model_id]
         part_bytes = part_bytes_map.get(self._active_model_id, 0)
+        is_default = (
+            len(self.group.variant_ids) > 1
+            and default_variant_id is not None
+            and self._active_model_id == default_variant_id
+        )
         self.refresh_status(
             is_ready=st.is_ready,
             reason=st.reason,
             part_bytes=part_bytes,
             active_model_id=active_model_id,
             any_downloading=any_downloading,
+            is_default=is_default,
         )
 
     def refresh_status(
@@ -423,44 +499,89 @@ class ModelCardWidget(QFrame):
         part_bytes: int,
         active_model_id: Optional[str],
         any_downloading: bool,
+        is_default: bool = False,
     ) -> None:
-        """同步本地权重状态、断点缓存提示与下载按钮可用性。"""
+        """同步本地权重状态、工作默认状态、断点缓存与右侧操作按钮。"""
         self._is_downloading = active_model_id == self._active_model_id
         is_builtin = self.spec.model_format == "builtin_pt"
+        is_multi = len(self.group.variant_ids) > 1
 
         if self._is_downloading:
+            self._action_mode = "cancel"
             self.status_pill.setText("下载中")
             self.status_pill.setObjectName("BadgeInfo")
             self.progress_wrap.setVisible(True)
+            self.action_btn.setVisible(True)
             self.action_btn.setEnabled(True)
-            self.action_btn.set_running_visual(True, "暂停 / 取消下载")
+            self.action_btn.set_running_visual(True, "暂停下载")
+            self.delete_btn.setVisible(False)
         elif is_ready:
-            self.status_pill.setText("✓ 内置就绪" if is_builtin else "✓ 已就绪")
-            self.status_pill.setObjectName("BadgeReady")
             self.progress_wrap.setVisible(False)
             self.progress_bar.setAnimatedPercent(100, immediate=True)
             self.action_btn.set_running_visual(False)
-            self.action_btn.setText("✓ 随包内置就绪" if is_builtin else "✓ 已就绪")
-            self.action_btn.setEnabled(False)
+            if is_builtin:
+                self._action_mode = "hidden"
+                self.status_pill.setText("✓ 内置就绪")
+                self.status_pill.setObjectName("BadgeReady")
+                self.action_btn.setVisible(False)
+                self.delete_btn.setVisible(False)
+            else:
+                if is_multi and is_default:
+                    self._action_mode = "hidden"
+                    self.status_pill.setText("✓ 当前默认")
+                    self.status_pill.setObjectName("BadgeInfo")
+                    self.action_btn.setVisible(False)
+                elif is_multi:
+                    self._action_mode = "set_default"
+                    self.status_pill.setText("✓ 已就绪")
+                    self.status_pill.setObjectName("BadgeReady")
+                    self.action_btn.setText("设为默认")
+                    self.action_btn.setToolTip(f"将 {self.spec.short_name} 设为本组件的工作默认版本")
+                    self.action_btn.setVisible(True)
+                    self.action_btn.setEnabled(True)
+                else:
+                    self._action_mode = "hidden"
+                    self.status_pill.setText("✓ 已就绪")
+                    self.status_pill.setObjectName("BadgeReady")
+                    self.action_btn.setVisible(False)
+
+                self.delete_btn.setText("删除")
+                self.delete_btn.setToolTip(f"删除本机 {self.spec.short_name} 权重文件以释放空间")
+                self.delete_btn.setVisible(True)
+                self.delete_btn.setEnabled(not any_downloading)
         else:
             self.progress_wrap.setVisible(False)
             self.action_btn.set_running_visual(False)
             if is_builtin:
+                self._action_mode = "hidden"
                 self.status_pill.setText("未检测到内置权重")
                 self.status_pill.setObjectName("BadgeMissing")
                 self.action_btn.setText("需安装 transkun 包")
+                self.action_btn.setVisible(True)
                 self.action_btn.setEnabled(False)
+                self.delete_btn.setVisible(False)
             elif part_bytes > 0:
+                self._action_mode = "download"
                 mb = part_bytes / (1024 * 1024)
                 self.status_pill.setText(f"已缓存 {mb:.1f} MB")
                 self.status_pill.setObjectName("BadgeInfo")
-                self.action_btn.setText(f"继续断点下载 ({self.spec.size_mb_text})")
+                self.action_btn.setText(f"继续下载 ({self.spec.size_mb_text})")
+                self.action_btn.setToolTip("从上次中断的位置继续下载")
+                self.action_btn.setVisible(True)
                 self.action_btn.setEnabled(not any_downloading)
+                self.delete_btn.setText("清缓存")
+                self.delete_btn.setToolTip(f"清除 {self.spec.short_name} 未下载完成的缓存文件")
+                self.delete_btn.setVisible(True)
+                self.delete_btn.setEnabled(not any_downloading)
             else:
+                self._action_mode = "download"
                 self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未获取")
                 self.status_pill.setObjectName("BadgeMissing")
                 self.action_btn.setText(f"下载 ({self.spec.size_mb_text})")
+                self.action_btn.setToolTip(f"下载 {self.spec.short_name} ({self.spec.size_mb_text})")
+                self.action_btn.setVisible(True)
                 self.action_btn.setEnabled(not any_downloading)
+                self.delete_btn.setVisible(False)
 
         repolish(self.status_pill)
 
@@ -624,6 +745,8 @@ class ModelManagerPage(QWidget):
             card = ModelCardWidget(group)
             card.download_clicked.connect(self._on_download_single)
             card.cancel_clicked.connect(lambda _mid: self.cancel_download())
+            card.set_default_clicked.connect(self._on_set_default_variant)
+            card.delete_clicked.connect(self._on_delete_single)
             self._group_cards[group.group_id] = card
             for vid in group.variant_ids:
                 self._cards[vid] = card
@@ -635,7 +758,7 @@ class ModelManagerPage(QWidget):
         sep_col.setContentsMargins(0, 0, 0, 0)
         sep_col.setSpacing(7)
         sep_col.addLayout(
-            build_folio_header("Ⅰ. 音频分离模型（RoFormer SOTA）", "人声伴奏 · 6 轨全乐器 · 主唱和声 · 弓弦与管乐细拆")
+            build_folio_header("音频分离模型", "人声伴奏 · 6 轨全乐器 · 主唱和声 · 弓弦与管乐细拆")
         )
         for grp in SEPARATION_CARD_GROUPS:
             _register_group_card(grp, sep_col)
@@ -648,8 +771,8 @@ class ModelManagerPage(QWidget):
         midi_col.setSpacing(7)
         midi_col.addLayout(
             build_folio_header(
-                "Ⅱ. 转 MIDI 乐谱模型（3 专精 + 1 通用 SOTA）",
-                "钢琴/鼓/人声专精 · 吉他贝斯多轨 · 协议见 README",
+                "转 MIDI 乐谱模型",
+                "钢琴 / 鼓 / 人声专精 · 吉他贝斯与多乐器 · 多尺寸可设工作默认",
             )
         )
         for grp in MIDI_CARD_GROUPS:
@@ -663,8 +786,8 @@ class ModelManagerPage(QWidget):
         sf_col.setSpacing(7)
         sf_col.addLayout(
             build_folio_header(
-                "Ⅲ. MIDI 专业音源（SoundFont · 跨平台）",
-                "替代 Windows 内置低质波表 · 供校谱试听台 SpessaSynth 实时渲染",
+                "MIDI 专业音源",
+                "替代系统基础音色 · 供编曲台实时渲染试听",
             )
         )
         for grp in SOUNDFONT_CARD_GROUPS:
@@ -717,11 +840,17 @@ class ModelManagerPage(QWidget):
                     missing_midi_pack.append(st.spec)
 
         for card in self._group_cards.values():
+            default_vid = resolve_effective_default_variant(
+                self.models_dir,
+                card.group,
+                statuses=statuses,
+            )
             card.refresh_from_statuses(
                 statuses=statuses,
                 part_bytes_map=part_bytes_map,
                 active_model_id=self._active_model_id,
                 any_downloading=busy,
+                default_variant_id=default_vid,
             )
 
         if busy:
@@ -753,6 +882,46 @@ class ModelManagerPage(QWidget):
 
     def _on_download_single(self, model_id: str) -> None:
         self.start_download_queue([model_id], unlock_mode_id=None)
+
+    def _on_set_default_variant(self, group_id: str, model_id: str) -> None:
+        """将多尺寸模型族中已就绪的指定变体设为工作默认并持久化。"""
+        st = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True).get(model_id)
+        if st is None or not st.is_ready:
+            return
+        save_preferred_variant(self.models_dir, group_id, model_id)
+        spec = MODEL_SPECS[model_id]
+        self.log_message.emit(f"[组件下载] 已将「{spec.short_name}」设为工作默认版本")
+        self.refresh_all_statuses()
+        self.models_changed.emit()
+
+    def _on_delete_single(self, model_id: str) -> None:
+        """二次确认后安全删除当前选中尺寸的本地权重或断点缓存。"""
+        if self.is_downloading():
+            QMessageBox.information(self, "正在下载", "当前有下载任务进行中，请等待或暂停后再删除本地文件。")
+            return
+        spec = MODEL_SPECS.get(model_id)
+        if spec is None or spec.model_format == "builtin_pt":
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "确认删除本地组件",
+            f"确定要删除「{spec.short_name}」吗？\n\n"
+            f"对应文件：{spec.filename}（约 {spec.size_mb_text}）\n"
+            "仅删除当前选中的这一规格，不影响同模型的其他已装尺寸；删除后可随时重新下载。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        ok, msg = delete_model_asset(model_id, self.models_dir)
+        self.refresh_all_statuses()
+        self.models_changed.emit()
+        if ok:
+            self.log_message.emit(f"[组件下载] {msg}")
+        else:
+            QMessageBox.warning(self, "删除未完成", msg)
 
     def download_all_missing(self) -> None:
         """下载当前所有未就绪的 3 个核心分离模型。"""
@@ -908,7 +1077,7 @@ class ModelManagerPage(QWidget):
             QMessageBox.information(
                 self,
                 "刷新完成",
-                "已重新扫描本地 models 目录，全部引擎与音源状态已同步为最新。",
+                "已重新扫描本地 models 目录，全部组件状态已同步为最新。",
             )
 
     def shutdown(self) -> None:

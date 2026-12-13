@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import List, Optional
 
-from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt
+from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -138,6 +138,21 @@ class _StampTrayWidget(QWidget):
         painter.fillRect(self.rect(), QColor(249, 245, 234, 242))
 
 
+class _ClickablePillLabel(QLabel):
+    """支持点击跳转的顶部状态轻签（保留 QLabel 外观与 QSS 兼容）。"""
+
+    clicked = Signal()
+
+    def __init__(self, text: str = "", parent: Optional[QWidget] = None) -> None:
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class MainWindow(QMainWindow):
     """Music2Idea PySide6 古典乐谱纸风格主窗口。"""
 
@@ -162,7 +177,7 @@ class MainWindow(QMainWindow):
         self._editor_maximized = False
         self._pre_max_was_maximized = False
 
-        self.setWindowTitle("Music2Idea — 音频分轨、智能扒谱与音乐灵感工作台")
+        self.setWindowTitle("Music2Idea")
         self.setMinimumSize(880, 620)
         self._logo_path = resolve_app_logo_path(self.base_dir)
         app_icon = build_svg_app_icon(self._logo_path)
@@ -197,93 +212,78 @@ class MainWindow(QMainWindow):
         root.setSpacing(0)
         self._root_layout = root
 
-        # ---- 顶部总谱扉页抬头（五线谱穿底 + 高音谱号 + 滑动墨线尺 + 音叉印章） ----
+        # ---- 顶部总谱眉题栏（紧凑单行 48px：五线谱穿底 + 左徽标 + 严格居中导航 + 右单行双签） ----
         header = ScoreHeaderFrame()
-        header.setFixedHeight(76)
+        header.setFixedHeight(48)
         self._header = header
-        h_layout = QHBoxLayout(header)
-        h_layout.setContentsMargins(22, 8, 22, 10)
-        h_layout.setSpacing(12)
 
         logo_emblem: BrandLogoWidget | TrebleClefWidget
-        brand_logo = BrandLogoWidget(self._logo_path, size=44)
+        brand_logo = BrandLogoWidget(self._logo_path, size=28)
         if brand_logo.is_loaded:
             logo_emblem = brand_logo
         else:
             logo_emblem = TrebleClefWidget()
         self.brand_logo = logo_emblem
         brand_plate = _BrandPlateWidget(logo_emblem)
+        brand_plate.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         bp_layout = QHBoxLayout(brand_plate)
-        bp_layout.setContentsMargins(4, 2, 14, 2)
-        bp_layout.setSpacing(11)
+        bp_layout.setContentsMargins(2, 2, 10, 2)
+        bp_layout.setSpacing(8)
+        bp_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
         bp_layout.addWidget(logo_emblem)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(1)
         title_lbl = QLabel("Music2Idea")
         title_lbl.setObjectName("AppTitle")
-        title_lbl.setFont(resolve_serif_font(16.5, title=True, bold=True))
-        sub_lbl = QLabel("Stems · MIDI · Agent 音乐拆解与灵感工坊")
-        sub_lbl.setObjectName("AppSubtitle")
-        sub_lbl.setFont(resolve_serif_font(9.2))
-        title_col.addWidget(title_lbl)
-        title_col.addWidget(sub_lbl)
-        bp_layout.addLayout(title_col)
+        title_lbl.setFont(resolve_serif_font(13.5, title=True, bold=True))
+        bp_layout.addWidget(title_lbl)
 
-        h_layout.addWidget(brand_plate)
-        h_layout.addStretch()
+        self.activity_meter = AudioLevelMeter(bars=9, bpm=120.0, auto_beat=True)
+        bp_layout.addSpacing(4)
+        bp_layout.addWidget(self.activity_meter)
 
-        # 滑动墨线导航尺：按「分轨扒谱 → 校谱试听 → 引擎与音源」真实创作动线排列
+        # 滑动墨线导航尺：平级工作台视图切换（在顶栏内严格水平居中）
         self.nav_selector = SlidingSegmentedControl(
             [
-                (self.TAB_WORKSPACE, "Ⅰ. 分轨扒谱"),
-                (self.TAB_EDITOR, "Ⅱ. 校谱试听"),
-                (self.TAB_MODELS, "Ⅲ. 引擎与音源"),
+                (self.TAB_WORKSPACE, "分轨扒谱"),
+                (self.TAB_EDITOR, "编曲台"),
+                (self.TAB_MODELS, "组件下载"),
             ],
             initial_value=self.TAB_WORKSPACE,
             accent_style=False,
         )
+        self.nav_selector.setFixedHeight(30)
+        self.nav_selector.setFont(resolve_serif_font(10.0, title=True, bold=True))
         self.nav_selector.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.nav_selector.selection_changed.connect(lambda idx: self.switch_page(int(idx)))
-        h_layout.addWidget(self.nav_selector)
-
-        h_layout.addStretch()
 
         stamp_tray = _StampTrayWidget()
-        stamp_tray.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        stamp_tray.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         st_layout = QHBoxLayout(stamp_tray)
-        st_layout.setContentsMargins(6, 2, 4, 2)
-        st_layout.setSpacing(8)
+        st_layout.setContentsMargins(6, 2, 2, 2)
+        st_layout.setSpacing(6)
         st_layout.setAlignment(Qt.AlignmentFlag.AlignVCenter)
 
-        self.activity_meter = AudioLevelMeter(bars=5)
-        self.activity_meter.setToolTip("演奏运算节拍指示")
-        st_layout.addWidget(self.activity_meter)
-
-        pills_col = QVBoxLayout()
-        pills_col.setContentsMargins(0, 0, 0, 0)
-        pills_col.setSpacing(3)
-        pills_col.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-        self.header_model_pill = QLabel("模型检测中...")
+        self.header_model_pill = _ClickablePillLabel("检测中...")
         self.header_model_pill.setObjectName("BadgeMuted")
-        self.header_model_pill.setFont(resolve_serif_font(8.4, bold=True))
+        self.header_model_pill.setProperty("headerPill", True)
+        self.header_model_pill.setProperty("clickable", True)
+        self.header_model_pill.setFont(resolve_serif_font(8.2, bold=True))
         self.header_model_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        pills_col.addWidget(self.header_model_pill, alignment=Qt.AlignmentFlag.AlignRight)
+        self.header_model_pill.clicked.connect(lambda: self.switch_page(self.TAB_MODELS))
+        st_layout.addWidget(self.header_model_pill)
 
         hw_badge_text = self._format_compact_hw_badge()
         self.hw_pill = QLabel(hw_badge_text)
         self.hw_pill.setObjectName(
             "HardwareOkPill" if self.hw_info.cuda_available else "HardwareCpuPill"
         )
-        self.hw_pill.setFont(resolve_serif_font(8.4, bold=True))
+        self.hw_pill.setProperty("headerPill", True)
+        self.hw_pill.setFont(resolve_serif_font(8.2, bold=True))
         self.hw_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.hw_pill.setToolTip(self._format_hw_tooltip())
-        pills_col.addWidget(self.hw_pill, alignment=Qt.AlignmentFlag.AlignRight)
+        st_layout.addWidget(self.hw_pill)
 
-        st_layout.addLayout(pills_col)
-
-        h_layout.addWidget(stamp_tray)
+        header.set_header_slots(brand_plate, self.nav_selector, stamp_tray)
         root.addWidget(header)
 
         # ---- 书页翻页过渡容器 ----
@@ -320,6 +320,7 @@ class MainWindow(QMainWindow):
         self.midi_editor_page.request_quick_download_soundfont.connect(self._on_request_quick_download_soundfont)
         self.midi_editor_page.maximize_requested.connect(self.set_editor_maximized)
         self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
+        self.midi_editor_page.bpm_changed.connect(self.activity_meter.set_bpm)
         self.midi_editor_page.log_message.connect(self.workspace_page.append_log)
 
     def _on_sep_activity(self, active: bool) -> None:
@@ -331,7 +332,7 @@ class MainWindow(QMainWindow):
         self.activity_meter.set_active(self._sep_busy or self._dl_busy)
 
     def set_editor_maximized(self, active: bool) -> None:
-        """将校谱试听台（含左侧乐器切换栏）铺满整个窗口，再次点击还原正常大小与顶部导航栏。"""
+        """将编曲台（含左侧乐器切换栏）铺满整个窗口，再次点击还原正常大小与顶部导航栏。"""
         target = bool(active)
         if target == self._editor_maximized:
             return
@@ -367,7 +368,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(220, _activate_editor)
 
     def _on_open_midi_in_editor(self, midi_path_str: str, ref_audio_str: str) -> None:
-        """切换至校谱试听台并自动载入指定 MIDI 及对应参考原声。"""
+        """切换至编曲台并自动载入指定 MIDI 及对应参考原声。"""
         self.switch_page(self.TAB_EDITOR)
         if midi_path_str:
             ref = Path(ref_audio_str) if ref_audio_str else None
@@ -377,14 +378,14 @@ class MainWindow(QMainWindow):
             self.midi_editor_page.notify_workspace_midis_updated()
 
     def _on_request_download_soundfont(self, model_id: str) -> None:
-        """从校谱试听台跳转至「引擎与音源」的 MIDI 音源分区并定位对应音源。"""
+        """从编曲台跳转至「组件下载」的 MIDI 音源分区并定位对应音源。"""
         self.switch_page(self.TAB_MODELS)
         self.model_page.category_selector.set_current_value("soundfont", emit=True, animate=True)
         if model_id in self.model_page._cards:
             self.model_page._cards[model_id].select_variant(model_id)
 
     def _on_request_quick_download_soundfont(self, model_id: str) -> None:
-        """在不切离校谱试听台的情况下，后台一键静默下载推荐专业音源并自动加载。"""
+        """在不切离编曲台的情况下，后台一键静默下载推荐专业音源并自动加载。"""
         self.model_page.start_download_queue([model_id], unlock_mode_id=None, silent_finish=True)
 
     def _on_request_download_models(self, model_ids: List[str], unlock_mode_id: str) -> None:
@@ -397,15 +398,14 @@ class MainWindow(QMainWindow):
         self.midi_editor_page.notify_soundfonts_updated()
 
     def _format_compact_hw_badge(self) -> str:
-        """返回适合窄屏标题栏紧凑展示的显卡/算力短铭牌。"""
+        """返回适合单行标题栏紧凑展示的显卡短铭牌（详细架构与精度见悬停提示）。"""
         if not self.hw_info.cuda_available:
             return self.hw_info.summary_text
         short_gpu = self.hw_info.gpu_name.replace("NVIDIA GeForce ", "").strip()
-        if len(short_gpu) > 22:
-            short_gpu = short_gpu[:21] + "…"
+        if len(short_gpu) > 20:
+            short_gpu = short_gpu[:19] + "…"
         vram = f"{self.hw_info.vram_gb:.0f}G" if self.hw_info.vram_gb else ""
-        prec = self.hw_info.recommended_precision
-        parts = [p for p in (short_gpu, vram, prec) if p]
+        parts = [p for p in (short_gpu, vram) if p]
         return " · ".join(parts)
 
     def _format_hw_tooltip(self) -> str:
@@ -447,7 +447,13 @@ class MainWindow(QMainWindow):
         else:
             self.header_model_pill.setText(f"✕ 分离 {ready_count}/{total} · 扒谱 {midi_ready}/{midi_total}")
             self.header_model_pill.setObjectName("BadgeMissing")
+        self.header_model_pill.setToolTip(
+            f"分轨组件已就绪 {ready_count}/{total} · 扒谱组件已就绪 {midi_ready}/{midi_total}\n"
+            "点击前往「组件下载」查看或补充组件"
+        )
         repolish(self.header_model_pill)
+        self.header_model_pill.adjustSize()
+        self._header.relayout_slots()
 
     def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802
         running_sep = self.workspace_page.is_running()
@@ -460,7 +466,7 @@ class MainWindow(QMainWindow):
             if running_dl:
                 tasks.append("模型下载任务（已下载进度将作为断点保留）")
             if dirty_midi:
-                tasks.append("校谱试听台尚未保存的 MIDI 修改")
+                tasks.append("编曲台尚未保存的 MIDI 修改")
             reply = QMessageBox.question(
                 self,
                 "确认退出",

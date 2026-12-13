@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Music2Idea · 校谱试听台</title>
+  <title>Music2Idea · 编曲台</title>
   <link rel="stylesheet" href="./style.css" />
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
@@ -73,7 +73,7 @@
           <button class="seg-btn" data-listen="both">MIDI + 原声</button>
           <button class="seg-btn" data-listen="audio">仅听原声</button>
         </div>
-        <button id="btn-bind-audio" class="btn btn-secondary btn-xs" title="想边听原声边修音？在「Ⅰ. 分轨扒谱」导出的乐谱会自动绑定原声；手动打开的 MIDI 可点此选择或直接拖入音频文件">绑定原声对照</button>
+        <button id="btn-bind-audio" class="btn btn-secondary btn-xs" title="想边听原声边修音？在「分轨扒谱」导出的乐谱会自动绑定原声；手动打开的 MIDI 可点此选择或直接拖入音频文件">绑定原声对照</button>
         <label class="slider-field" title="MIDI 音量">
           <span>MIDI</span>
           <input id="slider-midi-vol" type="range" min="0" max="150" value="100" />
@@ -85,7 +85,7 @@
 
         <!-- 收纳低频专业项的「更多 ▾」弹层 -->
         <div class="more-wrap">
-          <button id="btn-more-menu" class="btn btn-secondary btn-xs" title="展开更多高级校谱与文件选项">更多 ▾</button>
+          <button id="btn-more-menu" class="btn btn-secondary btn-xs" title="展开更多播放与文件选项">更多 ▾</button>
           <div id="more-popover" class="more-popover hidden">
             <div class="pop-section-title">播放与节拍</div>
             <div class="pop-row">

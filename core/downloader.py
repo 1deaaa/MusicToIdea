@@ -22,9 +22,12 @@ from core.model_catalog import (
     MODEL_SPECS,
     ModelSpec,
     auto_register_models,
+    find_group_for_model,
     get_model_status,
     get_model_target_dir,
     inspect_muscriptor_safetensors_variant,
+    load_preferred_variants,
+    save_preferred_variant,
     validate_ckpt_file,
     validate_onnx_file,
     validate_safetensors_file,
@@ -741,3 +744,102 @@ def rescan_and_mount_local_assets(models_dir: str | Path) -> Tuple[List[str], Li
 
     auto_register_models(root)
     return mounted, errors
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    if path.is_dir():
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    return total
+
+
+def delete_model_asset(model_id: str, models_dir: str | Path) -> Tuple[bool, str]:
+    """安全删除指定模型变体的本地权重、伴生文件与断点缓存（保留公共配置 YAML）。"""
+    if model_id not in MODEL_SPECS:
+        return False, f"未知模型 ID：{model_id}"
+
+    spec = MODEL_SPECS[model_id]
+    if spec.model_format == "builtin_pt":
+        return False, f"{spec.short_name} 为随程序内置权重，不支持删除。"
+
+    root = Path(models_dir).resolve()
+    target_dir = get_model_target_dir(spec, root).resolve()
+    protected_dirs = {
+        root,
+        (root / "midi").resolve(),
+        (root / "soundfonts").resolve(),
+    }
+
+    freed_bytes = 0
+    removed_any = False
+
+    def _is_within_root(p: Path) -> bool:
+        try:
+            p.resolve().relative_to(root)
+            return True
+        except ValueError:
+            return False
+
+    # 1. 清理断点缓存 .part
+    part_path = get_part_file_path(model_id, root)
+    if part_path.is_file() and _is_within_root(part_path):
+        freed_bytes += _dir_size_bytes(part_path)
+        part_path.unlink(missing_ok=True)
+        removed_any = True
+
+    # 2. 按模型存储类型删除本体与专属伴生文件
+    if spec.model_format == "zip_onnx":
+        if target_dir.is_dir() and target_dir not in protected_dirs and _is_within_root(target_dir):
+            freed_bytes += _dir_size_bytes(target_dir)
+            shutil.rmtree(target_dir)
+            removed_any = True
+    else:
+        main_file = target_dir / spec.filename
+        if main_file.is_file() and _is_within_root(main_file):
+            freed_bytes += _dir_size_bytes(main_file)
+            main_file.unlink(missing_ok=True)
+            removed_any = True
+
+        # 仅在独立专属子目录内清理伴生文件（如 muscriptor-small/config.json）
+        if target_dir not in protected_dirs and _is_within_root(target_dir):
+            for comp_name, *_ in spec.companion_files:
+                comp_path = target_dir / comp_name
+                if comp_path.is_file() and _is_within_root(comp_path):
+                    freed_bytes += _dir_size_bytes(comp_path)
+                    comp_path.unlink(missing_ok=True)
+                    removed_any = True
+            # 若专属子目录已空，顺手清理空目录
+            if target_dir.is_dir():
+                try:
+                    if not any(target_dir.iterdir()):
+                        target_dir.rmdir()
+                except OSError:
+                    pass
+
+    # 3. 若该变体曾被设为工作默认，自动清除失效偏好
+    grp = find_group_for_model(model_id)
+    if grp is not None:
+        prefs = load_preferred_variants(root)
+        if prefs.get(grp.group_id) == model_id:
+            save_preferred_variant(root, grp.group_id, None)
+
+    if not removed_any:
+        return False, f"本地未找到 {spec.short_name} 的可删除文件。"
+
+    if freed_bytes >= 1024 ** 3:
+        freed_text = f"{freed_bytes / (1024 ** 3):.2f} GB"
+    elif freed_bytes >= 1024 * 1024:
+        freed_text = f"{freed_bytes / (1024 * 1024):.1f} MB"
+    else:
+        freed_text = f"{max(1, round(freed_bytes / 1024))} KB"
+    return True, f"已删除 {spec.short_name}（释放约 {freed_text}）"

@@ -623,7 +623,7 @@ class BrandLogoWidget(QWidget):
 
 
 class ScoreHeaderFrame(QFrame):
-    """顶部总谱扉页抬头：预缓存横贯五线谱底纹与经典出版双底边，重绘耗时近似为零。"""
+    """顶部总谱扉页抬头：预缓存横贯五线谱底纹、出版双底边与绝对几何居中三槽布局。"""
 
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
@@ -631,6 +631,70 @@ class ScoreHeaderFrame(QFrame):
         self._bg_cache: Optional[QPixmap] = None
         self._cache_sz = QSize()
         self._cache_dpr = 0.0
+        self._left_slot: Optional[QWidget] = None
+        self._center_slot: Optional[QWidget] = None
+        self._right_slot: Optional[QWidget] = None
+
+    def set_header_slots(
+        self,
+        left: QWidget,
+        center: QWidget,
+        right: QWidget,
+    ) -> None:
+        """挂载左/中/右三段顶栏控件，使中间导航尺在宽度充足时保持像素级水平居中。"""
+        for w in (left, center, right):
+            w.setParent(self)
+        self._left_slot = left
+        self._center_slot = center
+        self._right_slot = right
+        self.relayout_slots()
+
+    def relayout_slots(self) -> None:
+        """按当前窗口宽度重新定位三槽：左贴边、右贴边、中槽绝对水平居中并自动防碰撞。"""
+        if self._left_slot is None or self._center_slot is None or self._right_slot is None:
+            return
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0:
+            return
+
+        pad_x = 16
+        gap = 10
+        body_h = max(1, h - 5)  # 底部 5px 为出版双底边
+
+        for slot in (self._left_slot, self._center_slot, self._right_slot):
+            if slot.layout() is not None:
+                slot.layout().activate()
+        lsz = self._left_slot.sizeHint()
+        csz = self._center_slot.sizeHint()
+        rsz = self._right_slot.sizeHint()
+
+        lw, lh = lsz.width(), min(lsz.height(), body_h)
+        cw, ch = csz.width(), min(csz.height(), body_h)
+        rw, rh = rsz.width(), min(rsz.height(), body_h)
+
+        left_x = pad_x
+        right_x = max(pad_x, w - pad_x - rw)
+
+        ideal_cx = (w - cw) // 2
+        min_cx = left_x + lw + gap
+        max_cx = right_x - gap - cw
+        if min_cx <= max_cx:
+            center_x = max(min_cx, min(max_cx, ideal_cx))
+        else:
+            center_x = max(pad_x, (left_x + lw + right_x - cw) // 2)
+
+        self._left_slot.setGeometry(left_x, (body_h - lh) // 2, lw, lh)
+        self._center_slot.setGeometry(center_x, (body_h - ch) // 2, cw, ch)
+        self._right_slot.setGeometry(right_x, (body_h - rh) // 2, rw, rh)
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self.relayout_slots()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self.relayout_slots()
 
     def _ensure_cache(self) -> QPixmap:
         dpr = float(self.devicePixelRatioF() or 1.0)
@@ -645,10 +709,14 @@ class ScoreHeaderFrame(QFrame):
 
         painter.fillRect(QRectF(0.0, 0.0, w, h), QColor("#F9F5EA"))
 
-        top_y = (h - 36.0) * 0.5
-        painter.setPen(QPen(QColor(175, 164, 142, 92), 1.0))
+        # 紧凑单行顶栏：五线谱在双底边上方优雅居中，线距随高度自适应
+        body_h = max(24.0, h - 5.0)
+        line_gap = 5.5 if h <= 56.0 else 9.0
+        stave_h = line_gap * 4.0
+        top_y = (body_h - stave_h) * 0.5
+        painter.setPen(QPen(QColor(175, 164, 142, 86), 1.0))
         for idx in range(5):
-            y = round(top_y + idx * 9.0) + 0.5
+            y = round(top_y + idx * line_gap) + 0.5
             painter.drawLine(QPointF(0.0, y), QPointF(w, y))
 
         painter.setPen(QPen(QColor(PALETTE["barline_heavy"]), 1.5))
@@ -690,10 +758,12 @@ class EngravedInkButton(QPushButton):
         text: str = "",
         *,
         hero: bool = False,
+        compact: bool = False,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(text, parent)
         self._hero = hero
+        self._compact = compact and (not hero)
         self._hover_t = 0.0
         self._target_hover = 0.0
         self._focus_t = 0.0
@@ -710,7 +780,6 @@ class EngravedInkButton(QPushButton):
         self._target_mouse_pos = QPointF(0.5, 0.5)
         self._elapsed_ms = 0.0
         self._idle_accum_ms = 0.0
-        self._hover_sheen_ms = -1.0
         self._ripples: List[_InkRipple] = []
 
         # 缓存静态铜版渐变基底，避免每帧重建渐变对象
@@ -720,8 +789,9 @@ class EngravedInkButton(QPushButton):
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFont(resolve_serif_font(11.0 if hero else 10.0, title=True, bold=True))
-        self.setMinimumHeight(54 if hero else 42)
+        self.setFont(resolve_serif_font(11.0 if hero else (9.2 if self._compact else 10.0), title=True, bold=True))
+        btn_h = 54 if hero else (34 if self._compact else 42)
+        self.setMinimumHeight(btn_h)
         self.setSizePolicy(
             QSizePolicy.Policy.Expanding if hero else QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Fixed,
@@ -736,11 +806,14 @@ class EngravedInkButton(QPushButton):
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = self.fontMetrics()
         txt_w = fm.horizontalAdvance(self.text() or "开始音轨分离提取")
-        pad_x = 74 if self._hero else 40
-        return QSize(max(txt_w + pad_x, 120), 54 if self._hero else 42)
+        pad_x = 74 if self._hero else (26 if self._compact else 40)
+        btn_h = 54 if self._hero else (34 if self._compact else 42)
+        min_w = 120 if not self._compact else 82
+        return QSize(max(txt_w + pad_x, min_w), btn_h)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802
-        return QSize(130, 54 if self._hero else 42)
+        btn_h = 54 if self._hero else (34 if self._compact else 42)
+        return QSize(82 if self._compact else 130, btn_h)
 
     def set_running_visual(self, running: bool, running_text: str = "正在提取分离音轨…") -> None:
         """切换主按钮为行板运转态或就绪态：运转中维持深墨雕版流光，绝不变灰。"""
@@ -768,7 +841,6 @@ class EngravedInkButton(QPushButton):
             or abs(self._target_focus - self._focus_t) > 0.003
             or abs(self._target_press - self._press_t) > 0.003
             or self._focus_t > 0.02
-            or self._hover_sheen_ms >= 0.0
             or self._strike_ms >= 0.0
             or bool(self._ripples)
             or self._running_visual
@@ -800,8 +872,14 @@ class EngravedInkButton(QPushButton):
 
     def enterEvent(self, event) -> None:  # noqa: N802
         self._target_hover = 1.0
-        if self.isEnabled() and not self._running_visual:
-            self._hover_sheen_ms = 0.0
+        if hasattr(event, "position"):
+            plate = self._base_plate_rect()
+            pos = event.position()
+            nx = max(0.0, min(1.0, (pos.x() - plate.left()) / max(plate.width(), 1.0)))
+            ny = max(0.0, min(1.0, (pos.y() - plate.top()) / max(plate.height(), 1.0)))
+            pt = QPointF(nx, ny)
+            self._mouse_pos = pt
+            self._target_mouse_pos = pt
         self._wake_clock()
         super().enterEvent(event)
 
@@ -878,11 +956,6 @@ class EngravedInkButton(QPushButton):
             self._focus_t = self._target_focus
         if abs(self._target_press - self._press_t) < 0.002:
             self._press_t = self._target_press
-
-        if self._hover_sheen_ms >= 0.0:
-            self._hover_sheen_ms += dt_ms
-            if self._hover_sheen_ms > 680.0:
-                self._hover_sheen_ms = -1.0
 
         if self._strike_ms >= 0.0:
             self._strike_ms += dt_ms
@@ -1066,10 +1139,7 @@ class EngravedInkButton(QPushButton):
         if self._running_visual:
             sheen_pos = (self._elapsed_ms % 1850.0) / 1850.0
             sheen_strength = 1.0
-        elif self._hover_sheen_ms >= 0.0:
-            sheen_pos = _ease_out_cubic(self._hover_sheen_ms / 680.0)
-            sheen_strength = 1.05
-        elif self._hero:
+        elif self._hero and self._hover_t < 0.05:
             cycle = (self._elapsed_ms % 7200.0) / 7200.0
             if 0.60 <= cycle <= 0.94:
                 sheen_pos = (cycle - 0.60) / 0.34
@@ -1586,74 +1656,117 @@ class _TransitionOverlay(QWidget):
 
 
 class AudioLevelMeter(QWidget):
-    """古典水墨 5 根音叉节拍竖线指示器：同步屏幕高刷，待机灰墨，运行中流畅跃动。"""
+    """古典水墨 BPM 节拍律动音柱：按当前 BPM 强弱拍自动上下对称跳动，高刷流畅且隐藏自动休眠。"""
 
-    def __init__(self, bars: int = 5, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        bars: int = 9,
+        *,
+        bpm: float = 120.0,
+        auto_beat: bool = True,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
-        self._bars = bars
+        self._bars = max(3, int(bars))
+        self._bpm = max(30.0, min(300.0, float(bpm)))
+        self._auto_beat = bool(auto_beat)
         self._active = False
-        self._phase = 0.0
-        self._levels = [0.22] * bars
-        self.setFixedSize(bars * 5 + 8, 20)
+        self._elapsed_ms = 0.0
+        self._levels = [0.22] * self._bars
+        self._bar_w = 2.2
+        self._gap = 3.0
+        total_w = int(round(self._bars * self._bar_w + (self._bars - 1) * self._gap + 8))
+        self.setFixedSize(total_w, 22)
+        self._update_tooltip()
+
+    def _update_tooltip(self) -> None:
+        bpm_txt = f"{self._bpm:.0f}" if abs(self._bpm - round(self._bpm)) < 0.05 else f"{self._bpm:.1f}"
+        self.setToolTip(f"BPM 节拍律动 · {bpm_txt} BPM")
+
+    def set_bpm(self, bpm: float) -> None:
+        """动态更新音柱跳动速度（同步编曲台当前曲目 BPM）。"""
+        clamped = max(30.0, min(300.0, float(bpm)))
+        if abs(clamped - self._bpm) < 0.05:
+            return
+        self._bpm = clamped
+        self._update_tooltip()
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._auto_beat or self._active:
+            _get_clock().register(self, self._step)
 
     def hideEvent(self, event) -> None:  # noqa: N802
         _get_clock().unregister(self)
         super().hideEvent(event)
 
     def set_active(self, active: bool) -> None:
-        """开启或停止水墨节拍竖线跃动。"""
-        self._active = active
-        if active or any(abs(lv - 0.22) > 0.02 for lv in self._levels):
-            if self.isVisible():
-                _get_clock().register(self, self._step)
-        else:
-            self.update()
+        """切换运算忙碌高亮态（忙碌时律动更饱满，空闲时保持柔和 BPM 节拍呼吸）。"""
+        self._active = bool(active)
+        if self.isVisible() and (self._auto_beat or self._active):
+            _get_clock().register(self, self._step)
+        self.update()
 
     def _tick(self) -> None:
         """供外部单帧预览调用。"""
         self._step(33.0, 0.0)
 
     def _step(self, dt_ms: float, _now_ms: float) -> bool:
-        k = 1.0 - math.exp(-dt_ms / 48.0)
-        if self._active:
-            self._phase += dt_ms * 0.0062
-            for i in range(self._bars):
-                wave = 0.52 + 0.44 * math.sin(self._phase * (1.0 + i * 0.19) + i * 1.18)
-                self._levels[i] += (wave - self._levels[i]) * k
-            self.update()
-            return True
-
-        settled = True
-        for i in range(self._bars):
-            self._levels[i] += (0.22 - self._levels[i]) * k
-            if abs(self._levels[i] - 0.22) > 0.015:
-                settled = False
-        if settled:
-            self._levels = [0.22] * self._bars
-            self.update()
+        if not self.isVisible():
             return False
+        self._elapsed_ms += dt_ms
+
+        beat_ms = 60000.0 / max(self._bpm, 30.0)
+        total_beats = self._elapsed_ms / beat_ms
+        beat_idx = int(total_beats) % 4
+        beat_phase = total_beats - math.floor(total_beats)  # [0, 1)
+
+        # 快起慢落拍点包络：第 1 拍强拍更突出，其余拍轻盈律动
+        accent = 1.0 if beat_idx == 0 else (0.76 if beat_idx == 2 else 0.62)
+        if beat_phase < 0.14:
+            pulse = _ease_out_cubic(beat_phase / 0.14)
+        else:
+            pulse = math.exp(-3.4 * ((beat_phase - 0.14) / 0.86))
+        beat_energy = pulse * accent
+
+        k = 1.0 - math.exp(-dt_ms / 42.0)
+        mid = (self._bars - 1) * 0.5
+        amp_scale = 1.0 if self._active else 0.80
+        base_floor = 0.22 if self._active else 0.17
+
+        for i in range(self._bars):
+            dist = abs(i - mid) / max(mid, 1.0)
+            envelope = 1.0 - 0.42 * (dist * dist)  # 中间饱满、两侧渐收的声波轮廓
+            ripple = 0.5 + 0.5 * math.sin(total_beats * math.pi * (1.0 + (i % 3) * 0.25) + i * 0.95)
+            target = base_floor + amp_scale * envelope * (0.58 * beat_energy + 0.22 * ripple)
+            target = max(0.14, min(0.98, target))
+            self._levels[i] += (target - self._levels[i]) * k
+
         self.update()
-        return True
+        return self._auto_beat or self._active
 
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        h = self.height() - 2
-        bar_w = 2.0
-        gap = 3.0
+        h = float(self.height()) - 2.0
+        center_y = self.height() * 0.5
+        mid = (self._bars - 1) * 0.5
+
+        base_ink = QColor(PALETTE["ink_deep"]) if self._active else QColor(PALETTE["ink_sub"])
+        brass_hi = QColor(PALETTE["brass_note"])
+
         for i, level in enumerate(self._levels):
-            bar_h = max(4.0, h * level)
-            x = 2.0 + i * (bar_w + gap)
-            y = 1.0 + (h - bar_h)
-            color = (
-                QColor(PALETTE["ink_faint"])
-                if not self._active and level <= 0.24
-                else QColor(PALETTE["ink_deep"])
-            )
+            bar_h = max(3.5, h * level)
+            x = 4.0 + i * (self._bar_w + self._gap)
+            y = center_y - bar_h * 0.5
+            # 强拍高位时轻微渗出古铜淡金，与徽标黑胶金缝遥相呼应
+            center_weight = max(0.0, 1.0 - abs(i - mid) / max(mid, 1.0))
+            gold_mix = max(0.0, min(0.75, (level - 0.52) * 1.45 * (0.55 + 0.45 * center_weight)))
+            color = _lerp_color(base_ink, brass_hi, gold_mix)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(color)
-            painter.drawRoundedRect(QRectF(x, y, bar_w, bar_h), 1.0, 1.0)
+            painter.drawRoundedRect(QRectF(x, y, self._bar_w, bar_h), 1.1, 1.1)
 
 
 class CollapsiblePanel(QWidget):

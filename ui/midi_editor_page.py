@@ -41,6 +41,7 @@ class _MidiBridgeObject(QObject):
     quick_download_soundfont_requested = Signal()
     maximize_toggled = Signal(bool)
     dirty_state_changed = Signal(bool)
+    bpm_changed = Signal(float)
 
     @Slot()
     def requestOpenMidiDialog(self) -> None:  # noqa: N802
@@ -74,6 +75,10 @@ class _MidiBridgeObject(QObject):
     def setDirtyState(self, dirty: bool) -> None:  # noqa: N802
         self.dirty_state_changed.emit(bool(dirty))
 
+    @Slot(float)
+    def setBpm(self, bpm: float) -> None:  # noqa: N802
+        self.bpm_changed.emit(float(bpm))
+
 
 class MidiEditorPage(QWidget):
     """懒加载 GPU 加速 MIDI 预览与快速编辑工作台（不拖慢软件启动，零白屏闪烁）。"""
@@ -82,6 +87,7 @@ class MidiEditorPage(QWidget):
     request_quick_download_soundfont = Signal(str)  # 直接在后台一键下载专业音源，不打断当前页面
     maximize_requested = Signal(bool)  # True=带左侧乐器栏铺满整个主窗口，False=还原
     soundfonts_changed = Signal()
+    bpm_changed = Signal(float)
     log_message = Signal(str)
 
     def __init__(
@@ -116,6 +122,7 @@ class MidiEditorPage(QWidget):
         self._bridge.quick_download_soundfont_requested.connect(self._on_request_quick_download_sf)
         self._bridge.maximize_toggled.connect(self.maximize_requested.emit)
         self._bridge.dirty_state_changed.connect(self._on_dirty_changed)
+        self._bridge.bpm_changed.connect(self.bpm_changed.emit)
 
         self.setAcceptDrops(True)
         self._layout = QVBoxLayout(self)
@@ -123,7 +130,7 @@ class MidiEditorPage(QWidget):
         self._layout.setSpacing(0)
 
         # 未激活时的极轻象牙纸占位页，切入该页签才按需创建 Chromium GPU 实例
-        self._placeholder = QLabel("正在准备 GPU 加速校谱试听台…")
+        self._placeholder = QLabel("正在准备 GPU 加速编曲台…")
         self._placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._placeholder.setFont(resolve_serif_font(11.0))
         self._placeholder.setStyleSheet(
@@ -142,7 +149,7 @@ class MidiEditorPage(QWidget):
 
         # 在纯无头 offscreen 测试中避免拉起真实 Chromium GPU 子进程阻塞
         if os.environ.get("QT_QPA_PLATFORM", "").lower() == "offscreen":
-            self._placeholder.setText("MIDI 校谱试听台（无头测试占位视图 · 后端服务就绪）")
+            self._placeholder.setText("MIDI 编曲台（无头测试占位视图 · 后端服务就绪）")
             return False
 
         try:
@@ -150,7 +157,7 @@ class MidiEditorPage(QWidget):
             from PySide6.QtWebEngineCore import QWebEngineSettings
             from PySide6.QtWebEngineWidgets import QWebEngineView
         except Exception as exc:
-            self._placeholder.setText(f"未检测到 QtWebEngineWidgets 组件，无法载入校谱台：{exc}")
+            self._placeholder.setText(f"未检测到 QtWebEngineWidgets 组件，无法载入编曲台：{exc}")
             return False
 
         if self._server is None:
@@ -240,8 +247,10 @@ class MidiEditorPage(QWidget):
             payload = self.session.open_midi(midi_path, reference_audio=reference_audio)
             self._last_dir = Path(midi_path).resolve().parent
             self._is_dirty = False
+            doc_bpm = float((payload.get("document") or {}).get("tempo_grid", {}).get("bpm") or 120.0)
+            self.bpm_changed.emit(doc_bpm)
             audio_desc = f"（已自动绑定原声 {payload['audio']['name']}）" if payload.get("audio") else ""
-            self.log_message.emit(f"[校谱台] 已载入 {Path(midi_path).name}{audio_desc}")
+            self.log_message.emit(f"[编曲台] 已载入 {Path(midi_path).name}{audio_desc}")
         except Exception as exc:
             QMessageBox.warning(self, "无法打开 MIDI 文件", f"解析 MIDI 失败：\n{exc}")
             return False
@@ -257,7 +266,7 @@ class MidiEditorPage(QWidget):
         """为当前 MIDI 关联参考原声轨（用于 0 漂移 A/B 对比与波形背景渲染）。"""
         try:
             self.session.set_reference_audio(audio_path)
-            self.log_message.emit(f"[校谱台] 已关联参考原声：{Path(audio_path).name}")
+            self.log_message.emit(f"[编曲台] 已关联参考原声：{Path(audio_path).name}")
         except Exception as exc:
             QMessageBox.warning(self, "无法关联音频", f"加载参考音频失败：\n{exc}")
             return False
@@ -309,7 +318,7 @@ class MidiEditorPage(QWidget):
         for sf_path in sf_files:
             try:
                 dest = import_custom_soundfont_file(sf_path, self.models_dir)
-                self.log_message.emit(f"[校谱台] 已导入自定义专业音源：{dest.name}")
+                self.log_message.emit(f"[编曲台] 已导入自定义专业音源：{dest.name}")
                 self.soundfonts_changed.emit()
                 self.notify_soundfonts_updated()
             except Exception as exc:
@@ -338,7 +347,7 @@ class MidiEditorPage(QWidget):
             return True
         reply = QMessageBox.question(
             self,
-            "存在未保存的校谱修改",
+            "存在未保存的编曲修改",
             "当前 MIDI 乐谱有尚未保存的改动，确定放弃并载入新文件吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
@@ -351,7 +360,7 @@ class MidiEditorPage(QWidget):
     def _on_midi_saved_by_server(self, saved_path: Path) -> None:
         self._is_dirty = False
         self._last_dir = saved_path.parent
-        self.log_message.emit(f"[校谱台] 已保存 MIDI 乐谱：{saved_path}")
+        self.log_message.emit(f"[编曲台] 已保存 MIDI 乐谱：{saved_path}")
 
     def _on_open_midi_dialog(self) -> None:
         start_dir = str(self._last_dir if self._last_dir.is_dir() else self.base_dir)

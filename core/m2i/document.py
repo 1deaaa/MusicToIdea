@@ -146,7 +146,7 @@ def load_score(
 
     raise RuntimeError(
         "未检测到运行中的 Music2Idea 钢琴窗会话，且未通过 `--file <path.mid>` 指定 MIDI 文件。\n"
-        "请打开 Music2Idea 并进入「Ⅱ. 校谱试听」，或在命令中追加 `--file 你的乐谱.mid`。"
+        "请打开 Music2Idea 并进入「编曲台」，或在命令中追加 `--file 你的乐谱.mid`。"
     )
 
 

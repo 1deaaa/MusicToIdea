@@ -227,7 +227,7 @@ class _OutputResultCard(QFrame):
                 btn = QPushButton(f"♪ {label}")
                 btn.setObjectName("SecondaryButton")
                 btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
-                btn.setToolTip(f"在校谱试听台预览 {mp.name}")
+                btn.setToolTip(f"在编曲台预览 {mp.name}")
                 matched_ref = find_matching_reference_audio(mp) or entry.reference_audio
                 ref_s = str(matched_ref) if matched_ref else ""
                 btn.clicked.connect(lambda _=False, m=str(mp), r=ref_s: self.preview_requested.emit(m, r))
@@ -318,7 +318,7 @@ class WorkspacePage(QWidget):
         )
         eb_layout.addWidget(btn_quick_vocal)
 
-        btn_go_center = QPushButton("引擎与音源")
+        btn_go_center = QPushButton("组件下载")
         btn_go_center.setObjectName("SecondaryButton")
         btn_go_center.clicked.connect(self.request_open_model_center.emit)
         eb_layout.addWidget(btn_go_center)
@@ -415,7 +415,7 @@ class WorkspacePage(QWidget):
         orb_top.addWidget(self.other_refine_badge)
         orb_lay.addLayout(orb_top)
 
-        orb_hint = QLabel("在纯净伴奏上满血提取弓弦与管乐，复数谱 Wiener 投影锁回 Other 严格保相位（通吃交响与全曲风）。")
+        orb_hint = QLabel("把原本混在「其他轨」里的弦乐、管乐和合成器拆成独立音轨，听感自然不发虚，适合交响、影视配乐及配器丰富的歌曲。")
         orb_hint.setObjectName("MutedHint")
         orb_hint.setFont(resolve_serif_font(8.3))
         orb_hint.setWordWrap(True)
@@ -941,7 +941,7 @@ class WorkspacePage(QWidget):
         self.quick_preview_label.setWordWrap(True)
         qp_lay.addWidget(self.quick_preview_label, stretch=1)
 
-        self.btn_quick_preview_now = EngravedInkButton("▶ 立即校谱试听", hero=False)
+        self.btn_quick_preview_now = EngravedInkButton("▶ 进入编曲台", hero=False)
         self.btn_quick_preview_now.setFixedHeight(28)
         self.btn_quick_preview_now.clicked.connect(self._open_last_midi_in_editor)
         qp_lay.addWidget(self.btn_quick_preview_now)

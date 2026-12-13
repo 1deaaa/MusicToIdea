@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtGui import QFont, QFontDatabase
+
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+_CHECKBOX_CHECK_SVG = (_ASSETS_DIR / "checkbox_check.svg").as_posix()
+_CHECKBOX_CHECK_DISABLED_SVG = (_ASSETS_DIR / "checkbox_check_disabled.svg").as_posix()
 
 # 纯正 Urtext 出版级乐谱纸与单一墨色阶梯（完全摒弃塑料红/绿与科技蓝）
 PALETTE = {
@@ -97,17 +103,10 @@ QFrame#TopHeader {
 
 QLabel#AppTitle {
     font-family: "Georgia", "STZhongsong", "Noto Serif SC", "STSong", serif;
-    font-size: 21px;
+    font-size: 17px;
     font-weight: 700;
     color: #171512;
-    letter-spacing: 0.6px;
-}
-
-QLabel#AppSubtitle {
-    font-family: "Georgia", "Noto Serif SC", "STSong", serif;
-    font-size: 12px;
-    color: #5E5649;
-    letter-spacing: 0.3px;
+    letter-spacing: 0.5px;
 }
 
 /* 单色墨印与淡黄铜虚线状态印章（绝无亮红/亮绿） */
@@ -129,6 +128,16 @@ QLabel#BadgeMissing, QLabel#HardwareCpuPill {
     padding: 3px 10px;
     font-size: 11.5px;
     font-weight: 600;
+}
+
+QLabel[headerPill="true"] {
+    padding: 2px 8px;
+    font-size: 11px;
+}
+
+QLabel[headerPill="true"][clickable="true"]:hover {
+    background-color: #F2EBDC;
+    border-color: #6B6252;
 }
 
 QLabel#BadgeInfo {
@@ -377,31 +386,45 @@ QLineEdit:focus {
 }
 
 QCheckBox {
-    spacing: 7px;
+    spacing: 8px;
     color: #322E27;
     font-size: 12.5px;
 }
 
 QCheckBox::indicator {
-    width: 14px;
-    height: 14px;
-    border-radius: 2px;
+    width: 15px;
+    height: 15px;
+    border-radius: 2.5px;
     border: 1px solid #6B6252;
     background-color: #FBF8F0;
 }
 
 QCheckBox::indicator:hover {
     border-color: #171512;
+    background-color: #F2EBDC;
 }
 
 QCheckBox::indicator:checked {
-    background-color: #171512;
-    border-color: #171512;
+    background-color: #1E1B17;
+    border-color: #1E1B17;
+    image: url("__CHECKBOX_CHECK_SVG__");
+}
+
+QCheckBox::indicator:checked:hover {
+    background-color: #342F28;
+    border-color: #342F28;
+    image: url("__CHECKBOX_CHECK_SVG__");
 }
 
 QCheckBox::indicator:disabled {
     background-color: #EAE2D0;
     border-color: #C4B9A3;
+}
+
+QCheckBox::indicator:checked:disabled {
+    background-color: #D6CEBE;
+    border-color: #B5AA94;
+    image: url("__CHECKBOX_CHECK_DISABLED_SVG__");
 }
 
 /* 五线谱空白手稿曲单容器（五线谱横纹由子类 paintEvent 自绘） */
@@ -519,4 +542,6 @@ QMessageBox QPushButton:hover {
     background-color: #F2EBDC;
     border-color: #6B6252;
 }
-"""
+""".replace("__CHECKBOX_CHECK_SVG__", _CHECKBOX_CHECK_SVG).replace(
+    "__CHECKBOX_CHECK_DISABLED_SVG__", _CHECKBOX_CHECK_DISABLED_SVG
+)

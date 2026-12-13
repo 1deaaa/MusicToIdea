@@ -83,3 +83,16 @@ const restored = createPhrase(app, stored[0]);
 assert.equal(canReplace(app,restored),false);
 changeNotes(restored,[{...restored.notes[0],velocity:111}]);
 assert.notEqual(restored.version,stored[0].version);
+
+// 首次排程即覆盖主线程卡顿 100 毫秒期间的短音，实际起音仍按原时间。
+const short = createPhrase(app,{...params,notes:[
+  {pitch:63,start:0,end:.04,velocity:60},
+  {pitch:64,start:.05,end:.09,velocity:60},
+  {pitch:65,start:.25,end:.3,velocity:60}
+]});
+const times = [];
+app.audioEngine.preparePhraseMix = () => (i,n,when) => times.push(when-clock.currentTime);
+const quick = phrasePlayer(app,()=>short,()=>{});
+await quick.play();
+quick.pause();
+assert.deepEqual(times.map(t=>Math.round(1000*t)),[0,50]);

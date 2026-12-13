@@ -44,6 +44,7 @@ export class MidiAudioEngine {
     this._anchorCtxTime = 0.0;
     this._anchorSongTime = 0.0;
     this._lastOutputTime = 0;
+    this._loopTails = [];
     this._lastScheduledSongTime = 0.0;
     this._schedulerTimer = null;
     this._pendingClicks = new Set();
@@ -297,7 +298,15 @@ export class MidiAudioEngine {
 
   getPlayheadTime() {
     if (!this.isPlaying || !this.ctx) return this.playheadTime;
-    return this._songAt(this.outputTime());
+    const now = this.outputTime();
+    this._discardPlayedTails(now);
+    const tail = this._loopTails[0];
+    if (tail) return Math.min(tail.end, tail.song + Math.max(0, now - tail.start) * tail.rate);
+    return this._songAt(now);
+  }
+
+  _discardPlayedTails(now) {
+    while (this._loopTails.length && now >= this._loopTails[0].until) this._loopTails.shift();
   }
 
   seek(timeSec) {
@@ -594,15 +603,24 @@ export class MidiAudioEngine {
     this.playheadTime = 0;
   }
 
-  _reanchorPlayback(songTime) {
+  _reanchorPlayback(songTime, wrapping = false) {
     this._silenceAll();
     const ctx = this.ctx;
     if (!ctx) return;
 
+    const next = ctx.currentTime + Math.min(.03, Math.max(.012, ctx.baseLatency || 0));
+    // 短循环可能有多轮音频排在设备队列里。手动定位依然立即响应。
+    if (wrapping) {
+      this._discardPlayedTails(this.outputTime());
+      this._loopTails.push({start:this._anchorCtxTime, song:this._anchorSongTime,
+        end:this._loopEnd, rate:this.playbackRate, until:next});
+    } else {
+      this._loopTails.length = 0;
+    }
     this.playheadTime = Math.max(0, songTime);
     this._anchorSongTime = this.playheadTime;
     // 预留一个设备缓冲周期，限制快速定位时的额外等待。
-    this._anchorCtxTime = ctx.currentTime + Math.min(.03, Math.max(.012, ctx.baseLatency || 0));
+    this._anchorCtxTime = next;
     this._lastScheduledSongTime = this.playheadTime - 0.0001;
     this._nextMetroBeatIdx = -1;
 
@@ -745,7 +763,7 @@ export class MidiAudioEngine {
 
     // 处理 A-B 循环
     if (this._loopEnabled && this._loopEnd > this._loopStart + 0.05 && curSong >= this._loopEnd) {
-      this._reanchorPlayback(this._loopStart);
+      this._reanchorPlayback(this._loopStart, true);
       return;
     }
 

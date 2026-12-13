@@ -64,3 +64,22 @@ held._schedulerTick();
 assert.deepEqual(events.map(e=>e.pitch),[52,65]);
 near(events[0].length,1);
 near(events[0].when,2.012);
+
+// 渲染已回到循环开头时，设备仍在播放上一轮的末尾。
+const loop = new MidiAudioEngine();
+loop.ctx = {currentTime:5, baseLatency:.01, outputLatency:.04};
+loop.bindCallbacks({getDocument:()=>({duration:10,tracks:[]})});
+loop.isPlaying = true;
+loop._anchorCtxTime = 4;
+loop._anchorSongTime = 1;
+loop.setLoop(true,1,2);
+loop._schedulerTick();
+near(loop.getPlayheadTime(),1.95);
+loop.ctx.currentTime = 5.055;
+near(loop.getPlayheadTime(),2);
+loop.ctx.currentTime = 5.08;
+near(loop.getPlayheadTime(),1.018);
+loop.ctx.currentTime = 6.02;
+loop._schedulerTick();
+loop.seek(1.5);
+near(loop.getPlayheadTime(),1.5);

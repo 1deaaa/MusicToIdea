@@ -66,9 +66,12 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     const start = ctx.currentTime - initial;
     clock = () => Math.max(initial, (audio.outputTime?.() ?? ctx.currentTime) - start);
     function schedule() {
+      if (audio.isPlaying) return;
       const now = ctx.currentTime - start + mix.start;
-      trigger.schedule?.(Math.min(now+0.024,mix.start+length), t => start + t - mix.start);
-      while (pos < queue.length && queue[pos].start <= now + 0.024) {
+      // 与主谱一样预排 140 毫秒，避免滚动或重绘阻塞时漏掉短音。
+      const horizon = Math.min(now + .14, mix.start + length);
+      trigger.schedule?.(horizon, t => start + t - mix.start);
+      while (pos < queue.length && queue[pos].start <= horizon) {
         const n = queue[pos++];
         const at = Math.max(now, n.start);
         const len = Math.min(n.end, mix.start + length) - at;

@@ -1,7 +1,31 @@
-import { clamp, duration } from "./phrase_state.js";
+import { clamp, duration, canReplace } from "./phrase_state.js";
+
+// 原谱与候选共享同一段绝对时间。替换时先排除原选区，保留同轨其他声部。
+export function mixTracks(app, draft, original) {
+  const replace = canReplace(app, draft);
+  const start = replace && !draft.params.absolute ? draft.anchor : draft.origin;
+  const end = start + duration(draft);
+  const tracks = app.doc.tracks;
+  const solo = tracks.some(t => t.solo);
+  const mix = [];
+  for (const t of tracks) {
+    if (t.muted || (solo && !t.solo)) continue;
+    const notes = t.notes.filter(n => n.end > start && n.start < end &&
+      (original || !replace || t !== draft.track || !app.roll.selectedIds.has(n.id)));
+    if (notes.length) mix.push({...t, notes});
+  }
+  if (!original) {
+    const {program,is_drum} = draft.params;
+    const shift = start - draft.origin;
+    const notes = draft.notes.map(n => ({...n,start:n.start+shift,end:n.end+shift}));
+    mix.push({program:replace ? draft.track.program : program, is_drum, notes,
+      volume:replace ? draft.track.volume : 100});
+  }
+  return {tracks:mix, start};
+}
 
 // 用同一音频时钟驱动游标和发音。拖到长音中间时只演奏余下部分。
-export function phrasePlayer(app, current, paint) {
+export function phrasePlayer(app, current, paint, mode = () => "solo") {
   const audio = app.audioEngine;
   let generation = 0, frame = 0, timer = 0, clock = null;
   function pause() {
@@ -31,15 +55,21 @@ export function phrasePlayer(app, current, paint) {
     const length = duration(draft);
     if (draft.cursor >= length - 0.001) draft.cursor = 0;
     const start = ctx.currentTime - draft.cursor;
-    const queue = draft.notes.slice().sort((a,b) => a.start - b.start);
+    const mix = mode() !== "solo" && !draft.params.reference
+      ? mixTracks(app, draft, mode() === "original")
+      : {start:draft.origin, tracks:[{...draft.params, notes:draft.notes}]};
+    const trigger = audio.preparePhraseMix(mix.tracks);
+    const queue = mix.tracks.flatMap((t,i) => t.notes.map(n => ({...n,i})));
+    queue.sort((a,b) => a.start - b.start);
     let pos = 0;
     clock = () => ctx.currentTime - start;
     function schedule() {
-      const now = clock() + draft.origin;
-      while (pos < queue.length && queue[pos].start <= now + 0.005) {
+      const now = clock() + mix.start;
+      while (pos < queue.length && queue[pos].start <= now + 0.024) {
         const n = queue[pos++];
-        if (n.end > now) audio.auditionNote(n.pitch, n.velocity, draft.params.program,
-          draft.params.is_drum, n.end - now);
+        const at = Math.max(now, n.start);
+        const len = Math.min(n.end, mix.start + length) - at;
+        if (len > 0) trigger(n.i, n, ctx.currentTime + at - now, len);
       }
     }
     function tick() {

@@ -25,3 +25,16 @@ def read_json_input(spec: str, option: str):
             f"{option} 的 JSON 解析失败。PowerShell 请用单引号包住 JSON，"
             f"通过管道传给命令的 {option} -，或指定 UTF-8 文件。详情 {exc}"
         ) from exc
+
+
+def load_patch_spec(raw: str) -> list[dict]:
+    data = read_json_input(raw, "--patch")
+    if isinstance(data, dict):
+        ops = data.get("operations") or data.get("ops") or []
+    elif isinstance(data, list):
+        ops = data
+    else:
+        raise ValueError("patch 必须是 JSON 操作数组或包含 `operations` 字段的对象。")
+    if not isinstance(ops, list) or not ops:
+        raise ValueError("patch 中未包含任何有效修谱操作。")
+    return ops

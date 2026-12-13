@@ -13,7 +13,8 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from core.m2i.operations import validate, reference_levels, curve, pitch_number, parse_note
+from core.m2i.groove import match_groove
+from core.m2i.operations import DRUMS, validate, reference_levels, curve, pitch_number, parse_note
 from core.m2i.note_edits import edit_notes
 from core.m2i.document import resolve_track_indices
 from core.m2i.theory import (
@@ -26,7 +27,7 @@ from core.m2i.theory import (
 from core.midi.postprocess import sanitize_track_notes
 from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 
-DELTA_OPS = {"scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
+DELTA_OPS = {"match_groove", "scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
              "transpose_notes", "prune_notes", "delete_bars", "keep_bars", "adjust_durations",
              "dedup_against_tracks"}
 
@@ -55,6 +56,7 @@ class PatchOpResult:
     summary: str
     affected_notes: int = 0
     affected_tracks: List[str] = field(default_factory=list)
+    metrics: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -192,7 +194,7 @@ def apply_score_patch(
     tracks: Sequence[CanonicalTrack],
     grid: MasterTempoGrid,
     operations: Sequence[Dict[str, Any]],
-    *, selection=None, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
+    *, preserve_draft_notes=False, selection=None, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
 ) -> PatchApplyResult:
     """按顺序执行一组原子乐谱精修操作，返回新轨道列表与完整变更日志。"""
     working = _clone_tracks(tracks)
@@ -288,6 +290,34 @@ def apply_score_patch(
         elif op in ("glide", "cc_curve"):
             curve(working[ti], raw_op)
             op_results.append(PatchOpResult(idx, op, "写入局部演奏曲线", 0, [working[ti].name]))
+
+        elif op == "match_groove":
+            ri = _resolve_single_track(working, raw_op["reference_track"])
+            target, guide = working[ti], working[ri]
+            drum = raw_op.get("reference_drum")
+            if drum and not guide.is_drum:
+                raise ValueError("reference_drum 只能用于鼓组参考轨")
+            if ti == ri and not drum:
+                raise ValueError("同轨跟随请指定不同的目标和参考鼓件")
+            ref = [n for n in guide.notes if not drum or n.pitch in DRUMS[drum]]
+            bars = parse_bar_set(raw_op.get("bars"))
+            chosen = [n for n in target.notes if eligible(n) and
+                      (not bars or _note_bar(n, grid) in bars)]
+            if ti == ri and any(n.pitch in DRUMS[drum] for n in chosen):
+                raise ValueError("目标包含参考鼓件，请缩小目标范围")
+            if not ref or not chosen:
+                raise ValueError("找不到参考或目标音符，请核对轨号、鼓件与选区")
+            count, report = match_groove(
+                target, chosen, ref, strength=raw_op.get("strength", 0.6),
+                velocity_strength=raw_op.get("velocity_strength", 0),
+                window_ms=raw_op.get("window_ms", 65),
+            )
+            summary = (f"{target.name} 跟随 {guide.name}，匹配 {report['matched']}/{report['groups']} 组起音，"
+                       f"调整 {count} 音，保护间距 {report['limited']} 组")
+            if report["matched"]:
+                summary += (f"，起音偏差绝对值中位数 {report['median_abs_before_ms']} → "
+                            f"{report['median_abs_after_ms']} 毫秒")
+            op_results.append(PatchOpResult(idx, op, summary, count, [target.name], report))
 
         elif op in ("scale_velocity", "repair_velocity", "velocity_ramp", "match_velocity", "copy_phrase"):
             bars = parse_bar_set(raw_op.get("bars"))
@@ -578,7 +608,9 @@ def apply_score_patch(
             tr.notes.extend(parse_note(item, grid) for item in raw_notes)
             added = len(raw_notes)
             tr.notes.sort(key=lambda x: (x.start, x.pitch))
-            dirty_indices.add(ti)
+            # 已经手工编辑的预览乐句必须保留原有碎音与重叠，只增加明确请求的音。
+            if not preserve_draft_notes:
+                dirty_indices.add(ti)
             op_results.append(PatchOpResult(idx, op, f"向 {tr.name} 补全 {added} 个漏检音符", added, [tr.name]))
 
         elif op == "dedup_against_tracks":

@@ -1,4 +1,4 @@
-import { createPhrase, canReplace, replaceSelection, duration, changeNotes, undoPhrase, clamp } from "./phrase_state.js";
+import { savedPhrases, createPhrase, canReplace, replaceSelection, duration, changeNotes, undoPhrase, clamp } from "./phrase_state.js";
 import { phrasePlayer } from "./phrase_player.js";
 import { bindPhraseRoll, pitchName } from "./phrase_roll.js";
 
@@ -8,6 +8,15 @@ export function showPhrase(app, params, restore = null) {
   const incoming = (variants || [base]).filter(v => v.notes?.length)
     .map(v => createPhrase(app, {...base, ...v}, restore));
   if (!incoming.length) return;
+  if (params.parent_id) {
+    const parent = app.phraseDesk?.find(params.parent_id);
+    const donor = params.take_id && app.phraseDesk?.find(params.take_id);
+    if (!parent || parent.version !== params.parent_version ||
+        (params.take_id && donor?.version !== params.take_version))
+      return app.showToast("草稿已更新，请让 AI 再读一次。");
+    const {track, snapshot, anchor} = parent;
+    Object.assign(incoming[0], {track, snapshot, anchor});
+  }
   if (!app.phraseDesk) app.phraseDesk = createDesk(app);
   app.phraseDesk.append(incoming);
 }
@@ -23,8 +32,9 @@ function createDesk(app) {
   card.tabIndex = -1;
   card.innerHTML = `
     <header><b>✦ AI 乐句</b><span></span><output aria-label="当前时间与总时长"></output>
+      <button data-id="fold" title="收起预览，保留草稿" aria-label="收起或展开">−</button>
       <button data-id="fit" title="放大或还原窗口" aria-label="放大或还原窗口">⛶</button>
-      <button data-id="close" aria-label="关闭当前方案" title="关闭当前方案">×</button>
+      <button data-id="close" aria-label="关闭当前方案" title="移除当前方案及其本地草稿">×</button>
     </header>
     <nav aria-label="切换方案"></nav>
     <div class="phrase-sheet"><canvas tabindex="0" aria-label="拖动播放线或时间尺定位，双击空白加音，拖音符改位置，拖右端调长度"></canvas><i></i></div>
@@ -37,7 +47,9 @@ function createDesk(app) {
       <button data-id="undo" title="撤销草稿修改">↶</button>
       <button data-id="redo" title="重做草稿修改">↷</button>
     </div>
-    <footer><button data-id="play">▶ 试听</button><small></small><button data-id="replace">替换选区</button>
+    <footer><button data-id="play">▶ 试听</button><select aria-label="试听方式" title="单听候选、带伴奏合奏，或对照同一段原谱">
+        <option value="solo">单听</option><option value="mix">合奏</option><option value="original">原谱</option>
+      </select><small></small><button data-id="replace">替换选区</button>
       <button data-id="add">加入新轨</button></footer>
     <div class="phrase-grip" title="拖动调整窗口大小"></div>`;
   document.body.append(card);
@@ -45,7 +57,15 @@ function createDesk(app) {
   const btn = key => el('[data-id="'+key+'"]');
   const velocity = el('[type="number"]');
   const nav = el("nav");
-  const player = phrasePlayer(app,current,paintTime);
+  const mode = el("select");
+  const player = phrasePlayer(app,current,paintTime,() => mode.value);
+  mode.onchange = () => {
+    const resume = player.playing;
+    player.pause();
+    card.focus({preventScroll:true});
+    refresh(false);
+    if (resume) player.play();
+  };
   const roll = bindPhraseRoll(el("canvas"),current,player,refresh,paintTime);
   let saved = null;
   const fmt = t => Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0")+"."+Math.floor(t*10%10);
@@ -63,7 +83,17 @@ function createDesk(app) {
 
   function summary() {
     return drafts.map((d,i) => ({id:d.params.preview_id || "", name:d.params.name,
-      count:d.notes.length, active:i===active, edited:d.edited, reference:!!d.params.reference}));
+      count:d.notes.length, picked:d.picked, active:i===active,
+      folded:card.classList.contains("folded"), edited:d.edited, reference:!!d.params.reference}));
+  }
+
+  let savedVersions = "";
+  function syncDrafts() {
+    const versions = drafts.filter(d => !d.params.reference).map(d => d.version).join(",");
+    const changed = versions !== savedVersions;
+    savedVersions = versions;
+    if (changed) app._pendingDrafts = true;
+    app._scheduleUiContextSync(false, changed);
   }
 
   function refresh(sync = true) {
@@ -94,9 +124,12 @@ function createDesk(app) {
     btn("replace").hidden = ref;
     btn("replace").disabled = !canReplace(app,d);
     btn("add").textContent = d.restore ? "恢复到原轨" : "加入新轨";
-    el("small").textContent = ref ? "单听参考，采纳前不改谱" : "拖动播放线定位 · 双击空白加音";
+    mode.hidden = ref;
+    el("small").textContent = ref ? "单听参考，采纳前不改谱" :
+      mode.value === "mix" ? (canReplace(app,d) ? "合奏 · 临时替换选区" : "合奏 · 叠加到原谱") :
+      mode.value === "original" ? "同段原谱 · 不含候选" : "拖动播放线定位 · 双击空白加音";
     roll.draw();
-    if (sync) app._scheduleUiContextSync(false);
+    if (sync) syncDrafts();
   }
   function select(i) {
     const compare = player.playing && !current().params.reference && !drafts[i].params.reference;
@@ -116,10 +149,14 @@ function createDesk(app) {
     window.removeEventListener("keydown",key,true);
     card.remove();
     app.closePhrase = app.phraseDesk = null;
-    app._scheduleUiContextSync(false);
   }
   function close() {
-    if (drafts.length === 1) return destroy();
+    if (drafts.length === 1) {
+      destroy();
+      drafts.length = 0;
+      syncDrafts();
+      return;
+    }
     player.pause();
     drafts.splice(active,1);
     active = Math.min(active,drafts.length-1);
@@ -148,12 +185,16 @@ function createDesk(app) {
     });
   }
   function key(e) {
+    if (card.classList.contains("folded")) return;
     if (e.code === "Escape") {
-      e.preventDefault(); e.stopPropagation(); close(); return;
+      e.preventDefault(); e.stopPropagation();
+      if (current().params.reference) close();
+      else fold(true);
+      return;
     }
     if (!card.contains(e.target)) return;
     e.stopPropagation();
-    if (e.target === velocity) return;
+    if (e.target === velocity || e.target === mode) return;
     if (e.code === "ArrowLeft" || e.code === "ArrowRight" || e.code === "Home") {
       const resume = player.playing;
       player.pause();
@@ -210,6 +251,7 @@ function createDesk(app) {
     roll.draw();
   }
   function toggleFit() {
+    if (card.classList.contains("folded")) return fold(false);
     if (saved) {
       const {x,y,w,h}=saved;
       saved=null;
@@ -219,6 +261,15 @@ function createDesk(app) {
       fit();
     }
   }
+  function fold(value) {
+    if (value) player.pause();
+    card.classList.toggle("folded",value);
+    btn("fold").textContent = value ? "＋" : "−";
+    btn("fold").title = value ? "展开乐句预览" : "收起预览，保留草稿";
+    fit();
+    app._scheduleUiContextSync(false);
+  }
+  btn("fold").onclick = () => fold(!card.classList.contains("folded"));
   btn("fit").onclick = toggleFit;
   el("header").ondblclick = e => { if (!e.target.closest("button")) toggleFit(); };
   for (const [target, resize] of [[el("header"),false],[el(".phrase-grip"),true]]) {
@@ -244,8 +295,16 @@ function createDesk(app) {
   app.closePhrase=destroy;
   return {
     summary, pause:player.pause,
-    updateTarget() { btn("replace").disabled = !canReplace(app,current()); },
+    find: id => drafts.find(d => d.params.preview_id === id),
+    entries: () => savedPhrases(drafts),
+    updateTarget() {
+      const disabled = !canReplace(app,current());
+      if (btn("replace").disabled === disabled) return;
+      if (mode.value !== "solo") player.pause();
+      refresh(false);
+    },
     append(items) {
+      if (card.classList.contains("folded")) fold(false);
       const first = !drafts.length;
       drafts.push(...items);
       if (!first && items[0].params.reference) select(drafts.length-1);

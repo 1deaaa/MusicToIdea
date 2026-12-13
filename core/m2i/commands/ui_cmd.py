@@ -6,6 +6,7 @@ import argparse
 import secrets
 from pathlib import Path
 
+from core.m2i.phrases import wire_phrase
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
@@ -143,23 +144,6 @@ def _draft(item, args, grid):
     )
 
 
-def _wire(draft):
-    return {
-        "name": draft.name,
-        "program": draft.program,
-        "is_drum": draft.is_drum,
-        "notes": [
-            {
-                "pitch": n.pitch,
-                "start": round(n.start, 4),
-                "end": round(n.end, 4),
-                "velocity": n.velocity,
-            }
-            for n in draft.notes
-        ],
-    }
-
-
 @register_command(
     "propose-track",
     summary="在钢琴窗预览一个或多个候选乐句，也可直接增加单轨或导出独立 MIDI",
@@ -214,7 +198,7 @@ def handle_propose_track(
             "source_ids": score.ui_context.get("selected_note_ids", []),
             "preview": preview,
         }
-        variants = [_wire(t) for t in drafts]
+        variants = [wire_phrase(t) for t in drafts]
         if preview:
             for variant, result in zip(variants, results):
                 variant["preview_id"] = result["preview_id"] = secrets.token_hex(6)

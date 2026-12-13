@@ -21,6 +21,7 @@ FIELDS = {
     "velocity_ramp": FILTER + " first last",
     "repair_velocity": FILTER + " strength",
     "copy_phrase": FILTER + " to_track destination semitones",
+    "match_groove": FILTER + " reference_track reference_drum strength velocity_strength window_ms",
     "match_velocity": FILTER + " reference_bar strength",
     "prune_notes": FILTER + " pitch_classes max_duration_sec only_artifacts",
     "delete_bars": "track bars",
@@ -101,7 +102,7 @@ def validate(op):
     unknown = set(op) - set(fields) - {"op"}
     if unknown:
         raise ValueError(f"{kind} 未知参数 {sorted(unknown)}，可用 {fields}")
-    for k in ("track", "from_track", "to_track"):
+    for k in ("track", "from_track", "to_track", "reference_track"):
         if k in fields and not str(op.get(k, "")).strip():
             raise ValueError(f"{kind} 缺少 {k}")
     for k in ("bars", "pitches", "beats", "pitch_classes", "reference_tracks"):
@@ -144,6 +145,15 @@ def validate(op):
         or not 1 <= op.get("min_vel", 1) <= op.get("max_vel", 127) <= 127
     ):
         raise ValueError("检查 strength 或力度范围")
+    if kind == "match_groove":
+        if not (op.get("selection") or op.get("bars")):
+            raise ValueError("律动跟随需要指定 bars 或 selection")
+        if "reference_drum" in op and op["reference_drum"] not in DRUMS:
+            raise ValueError("reference_drum 须为 schema 所列鼓件")
+        if type(op.get("window_ms", 65)) is not int or not 1 <= op.get("window_ms", 65) <= 120:
+            raise ValueError("window_ms 应为 1–120 毫秒的整数")
+        if type(op.get("velocity_strength", 0)) not in (int, float) or not 0 <= op.get("velocity_strength", 0) <= 1:
+            raise ValueError("velocity_strength 应在 0–1 之间")
     if kind == "scale_velocity" and not {
         "factor",
         "offset",

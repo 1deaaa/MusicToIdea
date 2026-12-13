@@ -9,13 +9,23 @@ export function createPhrase(app, params, restore) {
     selected.every(n => ids.has(String(n.id))) && params.source_track === app.activeTrackIndex &&
     !!track.is_drum === !!params.is_drum;
   const notes = params.notes.map(({pitch, start, end, velocity}) => ({pitch, start, end, velocity}));
-  const origin = notes.reduce((s,n) => Math.min(s,n.start), Infinity);
+  const origin = notes.reduce((s,n) => Math.min(s,n.start), params.origin ?? Infinity);
   return {
     doc: app.doc, track, params, restore, notes, origin, cursor: 0,
     snapshot: matches ? JSON.stringify(selected) : null,
     anchor: matches ? Math.min(...selected.map(n => n.start)) : null,
-    picked: -1, past: [], future: [], edited: false,
+    picked: -1, past: [], future: [], edited: !!params.edited,
+    version: params.version || crypto.randomUUID(),
   };
+}
+
+// 仅保存草稿本身。重新打开时原选区编号可能已经用于另一组音符。
+export function savedPhrases(drafts) {
+  return drafts.filter(d => !d.params.reference && !d.restore && d.params.preview_id).map(d => ({
+    preview_id:d.params.preview_id, name:d.params.name, program:d.params.program ?? 0,
+    is_drum:!!d.params.is_drum, absolute:!!d.params.absolute, edited:d.edited,
+    version:d.version, notes:d.notes, origin:d.origin,
+  }));
 }
 
 export function canReplace(app, draft) {
@@ -35,6 +45,7 @@ export function changeNotes(draft, notes) {
   if (draft.past.length > 64) draft.past.shift();
   draft.future = [];
   draft.notes = notes;
+  draft.version = crypto.randomUUID();
   draft.edited = true;
   draft.cursor = Math.min(draft.cursor, duration(draft));
 }
@@ -46,14 +57,16 @@ export function undoPhrase(draft, redo) {
   draft.notes = from.pop();
   draft.picked = -1;
   draft.cursor = Math.min(draft.cursor, duration(draft));
-  draft.edited = draft.past.length > 0;
+  draft.version = crypto.randomUUID();
+  draft.edited = draft.past.length > 0 || !!draft.params.edited;
 }
 
 export function replaceSelection(app, draft) {
   if (!canReplace(app, draft)) return false;
   const {track, notes, anchor, origin} = draft;
+  const shift = draft.params.absolute ? 0 : anchor - origin;
   const fresh = notes.map(n => ({...n, id: ++app.nextNoteId,
-    start: n.start - origin + anchor, end: n.end - origin + anchor}));
+    start: n.start + shift, end: n.end + shift}));
   app._pushUndoSnapshot();
   track.notes = track.notes.filter(n => !app.roll.selectedIds.has(n.id)).concat(fresh)
     .sort((a,b) => a.start - b.start || a.pitch - b.pitch);

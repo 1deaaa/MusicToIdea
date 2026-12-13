@@ -99,7 +99,10 @@ class LiveSessionClient:
         return self._request("GET", route)
 
     def get_bootstrap(self) -> Dict[str, Any]:
-        return self._request("GET", "/api/bootstrap")
+        return self._request("GET", "/api/bootstrap?compact=1")
+
+    def get_draft(self, preview_id: str = "") -> Dict[str, Any]:
+        return self._request("GET", "/api/draft?" + urllib.parse.urlencode({"id": preview_id}))
 
     def send_ui_command(self, action: str, params: Dict[str, Any]) -> Dict[str, Any]:
         return self._request("POST", "/api/ui-command", {"action": action, "params": params})

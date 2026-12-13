@@ -2,6 +2,7 @@
 export function editedTracks(tracks, edits) {
   if (!Array.isArray(edits) || !edits.length) return null;
   const changes = new Map();
+  const touched = new Set();
   for (const { track, name, id, before, after } of edits) {
     const source = tracks[track];
     if (!source || source.name !== name || !before) return null;
@@ -15,11 +16,13 @@ export function editedTracks(tracks, edits) {
         after.velocity < 1 || after.velocity > 127 || !Number.isFinite(after.start) ||
         !Number.isFinite(after.end) || after.start < 0 || after.end <= after.start)) return null;
     changes.set(target, after);
+    touched.add(source);
   }
-  return tracks.map(track => ({
+  return tracks.map(track => !touched.has(track) ? track : ({
     ...track,
     notes: track.notes.filter(n => changes.get(n) !== null).map(n =>
-      changes.has(n) ? { ...n, ...changes.get(n), id: n.id } : n),
+      changes.has(n) ? { ...n, ...changes.get(n), id: n.id } : n)
+      .sort((a,b) => a.start - b.start || a.pitch - b.pitch),
   }));
 }
 

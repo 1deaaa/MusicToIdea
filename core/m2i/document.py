@@ -26,6 +26,7 @@ class LoadedScore:
     live_client: Optional[LiveSessionClient] = None
     document_version: str = ''
     review: dict = field(default_factory=dict)
+    score_id: str = ""
 
 
 def _doc_json_to_canonical(
@@ -134,6 +135,7 @@ def load_score(
         return LoadedScore(
             source_mode="live",
             review=doc.get("review") or {},
+            score_id=boot.get("score_id", ""),
             file_path=fp,
             file_name=str(doc.get("file_name") or (fp.name if fp else "未命名乐谱")),
             tracks=tracks,

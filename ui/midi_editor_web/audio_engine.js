@@ -488,6 +488,35 @@ export class MidiAudioEngine {
     if (!this.isPlaying) this._silenceAll();
   }
 
+  // 每个参与合奏的声部占用独立通道，播放时间来自预览窗共用的音频时钟。
+  preparePhraseMix(tracks) {
+    const channels = this._assignTrackChannels(tracks);
+    const levels = tracks.map(t => this._getTrackVolumePct(t));
+    const synth = this.sfLoaded && this.synth;
+    if (synth) {
+      for (const [i, ch] of channels.entries()) {
+        const t = tracks[i];
+        this._ensureSynthChannels(ch + 1);
+        this._setChannelMuted(ch, false);
+        this._syncChannelProgram(ch, t.program, t.is_drum, {force:true});
+        this._syncChannelVolume(ch, levels[i], {force:true});
+        synth.pitchWheel(ch, 8192);
+        for (const [cc, v] of [[64,0],[1,0],[11,127]]) synth.controllerChange(ch, cc, v);
+      }
+    }
+    return (i, n, when, duration) => {
+      if (!levels[i] || this.isPlaying) return;
+      const t = tracks[i], ch = channels[i];
+      if (synth) {
+        synth.noteOn(ch, n.pitch, n.velocity, {time:when});
+        synth.noteOff(ch, n.pitch, {time:when + duration});
+      } else {
+        const vel = Math.max(1, Math.min(127, Math.round(n.velocity * levels[i]/100)));
+        this._triggerFallbackVoice(n.pitch, vel, t.is_drum, when, duration, t.program, i);
+      }
+    };
+  }
+
   async auditionNote(pitch, velocity = 96, program = 0, isDrum = false, durationSec = 0.34) {
     const ctx = await this.ensureContext();
     const p = Math.max(0, Math.min(127, Math.round(pitch)));

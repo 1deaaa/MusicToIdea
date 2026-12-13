@@ -19,6 +19,9 @@ description: Music2Idea 音乐创作与学习工作流总纲。在用户以音�
 - 明确要求修改时，先 `patch --patch 文件 --dry-run --json`，核对每条差异和未授权区域。短编号必须带原始 view。批量操作逐轨指定轨号，限当前选区时加 `"selection":true`。再次确认选区仍相同，实时加 `--apply-live`，离线用 `--file 原稿.mid --out 精修.mid`。读回核对后再说已完成，版本过期要重新分析。
 - 仿写、替换一整句、需要比较多个方案时优先 `propose-track --preview`，多份备选用 `schema propose-track` 的 variants 格式一次推送。用 `context --json` 的 previews 按编号确认到达、当前试听和编辑状态。预览独立于主谱，用户采纳后再读谱。只在用户明确要新增轨时省略 --preview。用音乐语言说出听辨位置和保留的变化。
 
+- 用户说“我在小窗改过了”“这个音”或“用第二版的结尾”时，先看 `context --json` 的候选编号，再用 `draft [编号] --json` 读当前内容。预览的 picked、view 和短编号独立于主谱。用户只问原因时只读。修订、拼接、单独导出见 m2i-idea-variation。
+- 用户说“先听听这个改动”时，主谱选区的音符补丁用 `patch --patch - --preview --name 方案名`。保留未改变的和弦音，听完由用户采纳。跨声部跟拍见 m2i-dynamics-restoration。
+
 ## 一、不可违背的四条防幻觉铁律
 
 大模型直接阅读裸 MIDI 或凭记忆讲乐理极易出错。你必须严格遵守以下红线：

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from typing import Any, Dict, List
 
 from core.m2i.document import load_score
+from core.m2i.operations import DRUMS
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.m2i.theory import (
     compile_semantic_notes,
@@ -33,6 +35,15 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
 
     track_rows: List[Dict[str, Any]] = []
     for idx, tr in enumerate(score.tracks):
+        extent = None
+        if tr.notes:
+            times = [n.start for n in tr.notes]
+            extent = [time_to_bar_beat(t, score.tempo_grid)[0] for t in (min(times), max(times))]
+        drums = {}
+        if tr.is_drum:
+            counts = Counter(n.pitch for n in tr.notes)
+            drums = {k: sum(counts[p] for p in pitches) for k, pitches in DRUMS.items()
+                     if any(counts[p] for p in pitches)}
         track_rows.append(
             {
                 "index": idx,
@@ -42,6 +53,8 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
                 "program": tr.program,
                 "is_drum": tr.is_drum,
                 "note_count": len(tr.notes),
+                "onset_bars": extent,
+                **({"drum_parts": drums} if tr.is_drum else {}),
                 "has_cc64": any(cc.number == 64 for cc in tr.control_changes),
             }
         )
@@ -128,7 +141,10 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         if row["muted"]:
             flags.append("静音")
         if row["is_drum"]:
-            flags.append("鼓组")
+            flags.append("鼓组 " + " ".join(row["drum_parts"]))
+        if row["onset_bars"]:
+            first, last = row["onset_bars"]
+            flags.append(f"首末起音 B{first}–{last}")
         if row["has_cc64"]:
             flags.append("含踏板CC64")
         flag_str = f" [{' · '.join(flags)}]" if flags else ""

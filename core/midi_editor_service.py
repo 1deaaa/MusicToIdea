@@ -27,6 +27,7 @@ from core.midi.exporter import (
     export_canonical_tracks_to_midi,
     read_midi_score,
 )
+from core.midi.phrase_store import check_drafts, load_drafts, save_drafts
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 from core.model_catalog import discover_soundfonts
 from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
@@ -455,6 +456,8 @@ class MidiEditorSessionState:
             "updated_at": 0.0,
         }
         self._selection_snapshots: Dict[str, Dict[str, Any]] = {}
+        self._score_id = secrets.token_hex(12)
+        self._drafts = []
         self._snapshot_seq: int = 0
         self._ui_events: List[Dict[str, Any]] = []
         self._ui_event_seq: int = 0
@@ -528,6 +531,7 @@ class MidiEditorSessionState:
             self._document = doc
             self._clear_score_context()
             self._midi_path = mp
+            self._drafts = load_drafts(self.session_dir, mp)
             self._audio_path = ref_path
             self._audio_version += 1
             self._revision += 1
@@ -550,6 +554,8 @@ class MidiEditorSessionState:
 
     def _clear_score_context(self):
         """换谱时清空旧选区与预览，避免相同的音符编号指向新工程。"""
+        self._score_id = secrets.token_hex(12)
+        self._drafts = []
         self._selection_snapshots.clear()
         self._ui_context.update(
             selected_note_ids=[], active_track_index=0, previews=[], playhead_sec=0.0,
@@ -573,6 +579,12 @@ class MidiEditorSessionState:
             if dest is None:
                 raise ValueError("尚未指定保存路径，请使用“另存为”选择目标 .mid 文件。")
             saved = save_midi_document(doc_payload, dest)
+            draft_error = False
+            if self._drafts and self._midi_path != saved:
+                try:
+                    save_drafts(self.session_dir, saved, self._drafts)
+                except OSError:
+                    draft_error = True
             self._midi_path = saved
             doc_copy = dict(doc_payload)
             doc_copy["file_path"] = str(saved)
@@ -589,6 +601,7 @@ class MidiEditorSessionState:
 
         return {
             "ok": True,
+            "draft_error": draft_error,
             "file_path": str(saved),
             "file_name": saved.name,
             "saved_at": time.strftime("%H:%M:%S"),
@@ -606,6 +619,15 @@ class MidiEditorSessionState:
     def update_ui_context(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """接收钢琴窗防抖上报的实时选区/激活轨/播放头状态，并原子同步 live_context.json。"""
         with self._lock:
+            if payload.get("score_id", self._score_id) != self._score_id:
+                raise ValueError("工程已切换，忽略过期的同步请求")
+            draft_error = False
+            if "drafts" in payload:
+                self._drafts = check_drafts(payload["drafts"])
+                try:
+                    save_drafts(self.session_dir, self._midi_path, self._drafts)
+                except OSError:
+                    draft_error = True
             if isinstance(payload.get("previews"), list):
                 self._ui_context["previews"] = payload["previews"]
             sel_raw = payload.get("selected_note_ids")
@@ -629,7 +651,7 @@ class MidiEditorSessionState:
             snap = self._build_ui_context_view_locked()
 
         self._persist_live_context(snap)
-        return snap
+        return dict(snap, draft_error=draft_error)
 
     def create_selection_snapshot(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """将当前钢琴窗选区冻结为具名快照（s01, s02...），返回可直接粘贴给外部 Agent 的锚点。"""
@@ -737,7 +759,16 @@ class MidiEditorSessionState:
         except Exception:
             pass
 
-    def get_bootstrap_payload(self) -> Dict[str, Any]:
+    def get_draft(self, preview_id):
+        with self._lock:
+            summaries = self._ui_context.get("previews", [])
+            if not preview_id:
+                preview_id = next((d["id"] for d in summaries if d.get("active")), None)
+            row = next((d for d in self._drafts if d["preview_id"] == preview_id), None)
+            picked = next((d.get("picked") for d in summaries if d.get("id") == preview_id), None)
+            return {"score_id": self._score_id, "draft": row, "picked": picked}
+
+    def get_bootstrap_payload(self, *, include_drafts=True) -> Dict[str, Any]:
         with self._lock:
             audio_info: Optional[Dict[str, Any]] = None
             if self._audio_path is not None and self._audio_path.is_file():
@@ -755,6 +786,8 @@ class MidiEditorSessionState:
                 "token": self.token,
                 "revision": self._revision,
                 "ui_event_seq": self._ui_event_seq,
+                "score_id": self._score_id,
+                "drafts": self._drafts if include_drafts else [],
                 "document": self._document,
                 "audio": audio_info,
                 "soundfonts": soundfonts,
@@ -900,7 +933,14 @@ class MidiEditorHttpServer:
                     if not self._check_token(query):
                         self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
                         return
-                    self._send_json(HTTPStatus.OK, state.get_bootstrap_payload())
+                    self._send_json(HTTPStatus.OK, state.get_bootstrap_payload(include_drafts="compact" not in query))
+                    return
+
+                if route == "/api/draft":
+                    if not self._check_token(query):
+                        self._send_json(HTTPStatus.FORBIDDEN, {"error": "Invalid token"})
+                        return
+                    self._send_json(HTTPStatus.OK, state.get_draft((query.get("id") or [""])[0]))
                     return
 
                 if route == "/api/soundfonts":

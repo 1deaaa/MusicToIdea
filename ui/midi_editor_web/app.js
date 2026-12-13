@@ -966,6 +966,9 @@ class ScoreEditorApp {
   async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
     this.stopPlayback();
     this.closePhrase?.();
+    clearTimeout(this._uiSyncTimer);
+    this._pendingSyncDoc = this._pendingDrafts = false;
+    this._scoreId = data.score_id;
     this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
     this.review.refresh(true);
@@ -1026,6 +1029,10 @@ class ScoreEditorApp {
     this._minimapVersion = (this._minimapVersion || 0) + 1;
     this.roll.centerOnTrack(this._activeTrack(), { resetScrollX: true });
     this.roll.requestRender();
+    if (data.drafts?.length && this._scoreId === data.score_id) {
+      showPhrase(this, {variants:data.drafts});
+      this.showToast("已找回 " + data.drafts.length + " 份未采纳的乐句，可试听或加入新轨");
+    }
   }
 
   async refreshWorkspaceMidis() {
@@ -2004,6 +2011,7 @@ class ScoreEditorApp {
       if (!resp.ok || !res.ok) {
         throw new Error(res.error || `HTTP ${resp.status}`);
       }
+      if (res.draft_error) this.showToast("主谱已保存，乐句草稿未能写入本地");
       this.doc.file_path = res.file_path;
       this.doc.file_name = res.file_name;
       this.el.fileTitle.textContent = res.file_name;
@@ -2076,6 +2084,7 @@ class ScoreEditorApp {
   _buildUiContextPayload(includeDocument = false) {
     const payload = {
       active_track_index: this.activeTrackIndex,
+      score_id: this._scoreId,
       previews: this.phraseDesk?.summary() || [],
       selected_note_ids: Array.from(this.roll.selectedIds || []).map((id) => String(id)),
       playhead_sec: this.audioEngine ? this.audioEngine.getPlayheadTime() : 0,
@@ -2099,7 +2108,13 @@ class ScoreEditorApp {
     const flush = () => {
       const sendDoc = !!this._pendingSyncDoc;
       this._pendingSyncDoc = false;
-      const body = JSON.stringify(this._buildUiContextPayload(sendDoc));
+      const payload = this._buildUiContextPayload(sendDoc);
+      const saveDrafts = this._pendingDrafts;
+      if (saveDrafts) {
+        payload.drafts = this.phraseDesk?.entries() || [];
+        this._pendingDrafts = false;
+      }
+      const body = JSON.stringify(payload);
       this._syncQueue = (this._syncQueue || Promise.resolve()).then(() => fetch(`/api/ui-context?token=${encodeURIComponent(this.token)}`, {
         method: "POST",
         headers: {
@@ -2107,7 +2122,17 @@ class ScoreEditorApp {
           "X-Editor-Token": this.token,
         },
         body,
-      })).catch(() => { if (sendDoc) this._pendingSyncDoc = true; });
+      })).then(async response => {
+        if (!response.ok || (saveDrafts && (await response.json()).draft_error))
+          throw new Error("同步失败");
+      }).catch(() => {
+        if (payload.score_id !== this._scoreId) return;
+        if (sendDoc) this._pendingSyncDoc = true;
+        if (saveDrafts) {
+          this._pendingDrafts = true;
+          this.showToast("草稿未能保存，将在下次同步时重试");
+        }
+      });
     };
     if (immediate) flush();
     else this._uiSyncTimer = setTimeout(flush, 65);
@@ -2189,7 +2214,7 @@ class ScoreEditorApp {
         start: Math.max(0, Number(rn.start || 0)),
         end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
         velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 82)))),
-      }));
+      })).sort((a,b) => a.start - b.start || a.pitch - b.pitch);
       const idx = this.doc.tracks.length;
       const newTrack = {
         id: `track-${idx}-${Date.now()}`,

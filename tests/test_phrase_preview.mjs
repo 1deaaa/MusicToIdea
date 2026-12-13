@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { canReplace, createPhrase, changeNotes, duration, undoPhrase, replaceSelection } from "../ui/midi_editor_web/phrase_state.js";
-import { phrasePlayer } from "../ui/midi_editor_web/phrase_player.js";
+import { savedPhrases, canReplace, createPhrase, changeNotes, duration, undoPhrase, replaceSelection } from "../ui/midi_editor_web/phrase_state.js";
+import { mixTracks, phrasePlayer } from "../ui/midi_editor_web/phrase_player.js";
 
 const source = {id:7,pitch:60,start:4,end:5,velocity:70};
 const track = {notes:[source]};
@@ -42,7 +42,9 @@ globalThis.requestAnimationFrame = () => 1;
 globalThis.cancelAnimationFrame = () => {};
 app.audioEngine = {
   async ensureContext(){return clock;},
-  auditionNote(...args){heard.push(args);},
+  preparePhraseMix(tracks){
+    return (i,n,when,len) => heard.push([n.pitch,n.velocity,tracks[i].program,tracks[i].is_drum,len]);
+  },
   stopAudition(){},
 };
 const player = phrasePlayer(app,()=>b,()=>{});
@@ -56,3 +58,27 @@ const pending=player.play();
 player.pause();
 await pending;
 assert.equal(heard.length,1);
+
+// 合奏排除原选区，不能把同轨另一声部、静音参考和待替换音混在一起。
+const melody = {program:40,notes:[source, {...source, id:8, pitch:67}]};
+app.doc.tracks = [melody, {muted:true,notes:[source]}];
+app._activeTrack = () => melody;
+app.roll.selectedIds = new Set([7]);
+const selected = createPhrase(app,{...params,preview_id:"a"});
+const mix = mixTracks(app,selected,false);
+assert.equal(mix.start,4);
+assert.deepEqual(mix.tracks.flatMap(t=>t.notes.map(n=>n.pitch)),[67,64]);
+assert.equal(mix.tracks[1].notes[0].start,4);
+assert.deepEqual(mixTracks(app,selected,true).tracks[0].notes,melody.notes);
+const absolute = createPhrase(app,{...params,absolute:true,origin:3.75,
+  notes:[{pitch:65,start:4.03,end:5.03,velocity:90}]});
+assert.equal(mixTracks(app,absolute,false).start,3.75);
+assert.equal(replaceSelection(app,absolute),true);
+assert.equal(melody.notes[1].start,4.03);
+const stored = savedPhrases([selected, ref]);
+assert.equal(stored.length,1);
+assert.equal(stored[0].source_ids,undefined);
+const restored = createPhrase(app, stored[0]);
+assert.equal(canReplace(app,restored),false);
+changeNotes(restored,[{...restored.notes[0],velocity:111}]);
+assert.notEqual(restored.version,stored[0].version);

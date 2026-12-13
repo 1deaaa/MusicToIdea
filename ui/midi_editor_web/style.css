@@ -1452,6 +1452,13 @@ html, body {
   animation:phrase-open .16s ease-out; user-select:none;
 }
 @keyframes phrase-open { from { opacity:0; transform:translateY(4px) } }
+.phrase-preview.folded { height:auto !important; min-height:0; padding-bottom:0 }
+.phrase-preview.folded header { border-bottom:none }
+.phrase-preview.folded > :not(header) { display:none }
+.phrase-preview footer select {
+  font:inherit; color:var(--ink-body); background:var(--paper-folio); border:1px solid var(--stave-line);
+  border-radius:5px; padding:4px 2px; cursor:pointer;
+}
 .phrase-preview [hidden] { display:none !important }
 .phrase-preview header,.phrase-preview footer,.phrase-tools,.phrase-preview nav {
   display:flex; align-items:center; gap:7px; flex:none;

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from core.m2i.acoustic_audit import audit_midi_against_audio
-from core.m2i.json_input import read_json_input
+from core.m2i.json_input import load_patch_spec as _load_patch_spec
 from core.m2i.document import load_score, parse_bar_range
 from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import DELTA_OPS, apply_score_patch
@@ -24,24 +24,13 @@ def _configure(parser: argparse.ArgumentParser) -> None:
         help="修谱补丁 JSON 文件、数组或标准输入 -，完整操作与示例见 m2i schema",
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
+    parser.add_argument("--preview", action="store_true", help="将当前选区的逐音变化送入候选窗试听，不改主谱")
+    parser.add_argument("--name", help="试听方案名，配合 --preview 使用")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
     parser.add_argument("--dry-run", action="store_true", help="仅预演补丁并输出前后体检/声学对比，不写入文件或钢琴窗")
     parser.add_argument("--audio", default=None, help="可选：对照原音频做精修前后代理听觉保真度对比")
     parser.add_argument("--verify-bars", default=None, help="可选：限制精修前后声学对比的小节区间（如 `1-32`），加快局部精修验证")
     parser.add_argument("--no-audit", action="store_true", help="跳过精修前后声学音频对照，仅运行确定性 lint 对比")
-
-
-def _load_patch_spec(raw: str) -> List[Dict[str, Any]]:
-    data = read_json_input(raw, "--patch")
-    if isinstance(data, dict):
-        ops = data.get("operations") or data.get("ops") or []
-    elif isinstance(data, list):
-        ops = data
-    else:
-        raise ValueError("patch 必须是 JSON 操作数组或包含 `operations` 字段的对象。")
-    if not isinstance(ops, list) or not ops:
-        raise ValueError("patch 中未包含任何有效修谱操作。")
-    return ops
 
 
 def _send_live_patch(client, res, version):
@@ -107,9 +96,13 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 if not isinstance(change, dict) or change.get("key") not in mapping:
                     raise ValueError("无效的短编号，请重新读取 inspect --view compact")
                 change["key"] = mapping[change["key"]]
-    if not args.dry_run and not args.out and not args.apply_live:
-        raise ValueError("请指定 --dry-run、--out 或 --apply-live")
-    if args.apply_live and not score.live_client:
+    if args.name is not None and (not args.preview or not args.name.strip()):
+        raise ValueError("--name 需要配合 --preview 指定非空名称")
+    if args.preview and (args.dry_run or args.out or args.apply_live):
+        raise ValueError("--preview 请单独使用，不可同时导出或写入主谱")
+    if not (args.dry_run or args.out or args.apply_live or args.preview):
+        raise ValueError("请指定 --dry-run、--out、--preview 或 --apply-live")
+    if (args.apply_live or args.preview) and not score.live_client:
         raise ValueError("实时操作请打开钢琴窗，省略 --file")
 
     # 1. 执行纯函数外科修谱
@@ -170,7 +163,11 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     # 4. 非 dry-run 模式下导出文件或推送至实时钢琴窗
     saved_path = ""
     pushed_live = False
-    if not args.dry_run:
+    preview_id = None
+    if args.preview:
+        from core.m2i.phrases import preview_selection
+        preview_id = preview_selection(score, res, args.name)
+    elif not args.dry_run:
         if args.out:
             out_p = Path(args.out).expanduser().resolve()
             if score.file_path and out_p == score.file_path.resolve():
@@ -193,6 +190,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
 
     data = {
         "dry_run": bool(args.dry_run),
+        "preview_id": preview_id,
         "note_delta": res.note_delta,
         "moves": res.moves,
         "operations": [
@@ -202,6 +200,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 "summary": r.summary,
                 "affected_notes": r.affected_notes,
                 "affected_tracks": r.affected_tracks,
+                **({"metrics": r.metrics} if r.metrics else {}),
             }
             for r in res.op_results
         ],
@@ -217,6 +216,8 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     }
 
     mode_tag = "【预演模式】" if args.dry_run else "【已执行】"
+    if preview_id:
+        mode_tag = f"【已发送试听 {preview_id}，主谱未改】"
     lines = [
         f"## 乐谱外科精修报告 {mode_tag} — `{score.file_name}`",
         f"- **音符总数**：`{res.notes_before}` → `{res.notes_after}`（Δ `{res.notes_after - res.notes_before:+d}`） · **开启轨数**：`{res.active_tracks_before}` → `{res.active_tracks_after}`",

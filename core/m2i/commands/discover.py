@@ -38,6 +38,8 @@ EXAMPLES = [
     dict(op="scale_velocity", track=0, drum="closed_hat", bars="1-4", factor=0.85),
     dict(op="velocity_ramp", track=1, bars="1-2", first=48, last=93),
     dict(op="repair_velocity", track=0, pitches=[42], strength=0.8),
+    dict(op="match_groove", track=1, reference_track=2, reference_drum="kick",
+         selection=True, strength=0.6, velocity_strength=0, window_ms=65),
     dict(op="match_velocity", track=1, bars="5-8", reference_bar=1),
     dict(
         op="edit_notes",
@@ -89,6 +91,17 @@ def handle(ctx, args):
             "aliases": list(spec.aliases),
             "help": parser.format_help(),
         }
+        if spec.name == "draft":
+            info["usage"] = (
+                "draft --json 读取当前候选。按返回的 id 和 view 执行 "
+                "draft 编号 --view 版本 --patch - --name 新方案。使用轨 0，"
+                "修改仅派生新候选。拼接用 draft 编号A --view 版本A --take 编号B --take-view 版本B --bars 3-4。"
+                "用 draft 编号 --out 文件.mid 导出原时间轴草稿。"
+            )
+            info["examples"] = [
+                dict(op="edit_notes", edits=[dict(key="n1", set=dict(velocity=75))]),
+                dict(op="scale_velocity", track=0, factor=0.9),
+            ]
         if spec.name == "propose-track":
             info["examples"] = [
                 {
@@ -131,6 +144,12 @@ def handle(ctx, args):
             parser = argparse.ArgumentParser(prog="m2i patch", description=spec.summary)
             spec.configure_parser(parser)
             data["help"] = parser.format_help()
+    if args.topic == "match_groove":
+        data["usage"] = (
+            "同一时段按双向最近起音匹配。reference_track 为参考轨，reference_drum 可限定鼓件。"
+            "strength 默认 0.6，velocity_strength 默认 0，均为 0–1。window_ms 默认 65，上限 120。"
+            "仅调整选区或 bars 内音符。可用 patch --preview 先试听选区。"
+        )
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}
         data["examples"] = [e for e in EXAMPLES if e["op"] == args.topic]

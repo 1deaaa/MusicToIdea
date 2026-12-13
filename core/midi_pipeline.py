@@ -46,6 +46,7 @@ from core.midi import (
     sanitize_track_notes,
 )
 from core.midi.guitar import boundary_attacks, stabilize_guitar_tracks
+from core.midi.guitar_dynamics import balance_guitar_velocities
 from core.model_catalog import (
     GAME_GPU_HEADROOM_GB,
     GAME_VRAM_GB,
@@ -1722,6 +1723,8 @@ def transcribe_muscriptor(
             for tr in cleaned_tracks
         ]
         processed_tracks = estimate_harmonic_velocities_grouped(drum_part, wave_16k, 16000)
+        if prof_low == "guitar":
+            processed_tracks = balance_guitar_velocities(processed_tracks, wave_16k)
     else:
         processed_tracks = cleaned_tracks
 

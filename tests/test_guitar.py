@@ -112,3 +112,37 @@ class GuitarTests(unittest.TestCase):
             tracks, _, _ = read_midi_score(path)
             self.assertEqual([(t.program, [n.pitch for n in t.notes]) for t in tracks], [(24, [52]), (26, [64])])
             self.assertEqual(tracker.call_count, 1)
+
+    def test_fragmented_parallel_voice(self):
+        main = CanonicalTrack("扫弦", 24)
+        lead = CanonicalTrack("过载", 29)
+        clean = CanonicalTrack("电吉他", 26)
+        for i in range(60):
+            start = i / 2
+            for pitch in [42, 49, 54, 59, 64]:
+                main.notes.append(CanonicalNote(pitch, start, start + .4))
+            if i // 10 in (1, 2, 3):
+                track = clean if i // 10 == 2 else lead
+                track.notes.append(CanonicalNote([64, 67, 69][i % 3], start, start + .4))
+        tracks = [main, lead, clean]
+        result = stabilize_guitar_tracks(tracks, np.tile(self.wave, 6))
+        self.assertEqual([len(t.notes) for t in result], [300, 30])
+        self.assertEqual(result[1].program, 25)
+        self.assertEqual(len(lead.notes), 20)
+        # 无齐奏证据的独立乐句，保留原来的演奏法。
+        for n in lead.notes:
+            n.pitch += 12
+        self.assertEqual(stabilize_guitar_tracks(tracks, np.tile(self.wave, 6)), tracks)
+
+    def test_ensemble_dynamics(self):
+        from core.midi.guitar_dynamics import balance_guitar_velocities
+
+        track = CanonicalTrack("分解", 24, notes=[
+            CanonicalNote(57, i / 2, i / 2 + .45, 80) for i in range(20)
+        ])
+        wave = np.concatenate([self.wave * .1, self.wave])
+        result = balance_guitar_velocities([track], wave)[0]
+        self.assertLess(result.notes[3].velocity, result.notes[-3].velocity)
+        self.assertEqual(track.notes[3].velocity, 80)
+        self.assertEqual(balance_guitar_velocities([track], np.zeros_like(wave)), [track])
+        self.assertEqual(balance_guitar_velocities([track], wave[:120]), [track])

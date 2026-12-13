@@ -63,6 +63,25 @@ def count_events(tracks):
     return switches, overlap
 
 
+def levels(wave):
+    """按半秒统计回放响度，不依赖转谱端使用的拨弦能量近似。"""
+    frames = wave[:len(wave) // 8000 * 8000].reshape(-1, 8000)
+    return 20 * np.log10(np.std(frames, axis=1) + 1e-9)
+
+
+def dynamics(source, audio):
+    expected, actual = levels(source), levels(audio)
+    mask = (actual > -75) & (expected > np.percentile(expected, 98) - 30)
+    pairs = mask[1:] & mask[:-1]
+    if not pairs.any() or not expected[mask].std() or not actual[mask].std():
+        return None
+    return {
+        "相关系数": round(float(np.corrcoef(expected[mask], actual[mask])[0, 1]), 4),
+        "相对响度误差标准差": round(float(np.std((actual - expected)[mask])), 4),
+        "相邻响度变化平均绝对误差": round(float(np.mean(np.abs(np.diff(actual - expected)[pairs]))), 4),
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
@@ -72,15 +91,17 @@ def main():
     wave = load_audio_resampled(args.audio, target_sr=16000)
     reference = distances(wave)
     scores = [read_midi_score(path)[0] for path in args.midis]
-    curves = [distances(render(ts, args.font, len(wave))) for ts in scores]
+    renders = [render(ts, args.font, len(wave)) for ts in scores]
+    curves = [distances(audio) for audio in renders]
     active = np.isfinite(reference + curves[0] + curves[1])
     if not active.any():
         raise ValueError("未找到三份音频共同发声的窗口边界")
     print("共同活跃边界", active.sum())
-    for path, tracks, curve in zip(args.midis, scores, curves):
+    for path, tracks, curve, audio in zip(args.midis, scores, curves, renders):
         switches, overlap = count_events(tracks)
         print(path.name, "切换时刻", switches, "边界同音重叠", overlap,
-              "频谱变化平均绝对误差", np.abs(curve[active] - reference[active]).mean())
+              "频谱变化平均绝对误差", np.abs(curve[active] - reference[active]).mean(),
+              "力度对照", dynamics(wave, audio))
 
 
 if __name__ == "__main__":

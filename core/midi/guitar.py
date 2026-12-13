@@ -3,6 +3,7 @@
 from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import replace
+from statistics import median
 
 import numpy as np
 
@@ -94,6 +95,79 @@ def _path(windows: list[tuple[int, _Parts]], wave: np.ndarray) -> Iterator[tuple
     return reversed(path)
 
 
+def _doubled_line(chords: list[CanonicalNote], line: list[CanonicalNote]) -> bool:
+    """稠密扫弦上方的稀疏副声部，有多次同音同起的加倍证据。"""
+    if len(line) < 5 or len(chords) < 3 * len(line):
+        return False
+    if median(n.pitch for n in line) < median(n.pitch for n in chords) + 4:
+        return False
+    attacks = defaultdict(list)
+    for n in chords:
+        attacks[n.pitch].append(n.start)
+    doubled = sum(any(abs(t - n.start) < .05 for t in attacks[n.pitch]) for n in line)
+    return doubled >= max(3, len(line) * .25)
+
+
+def _upper_line(notes: list[CanonicalNote], register: float) -> list[CanonicalNote]:
+    """从折回扫弦的窗口中找出活动上声部，同一和弦只取一个音。"""
+    floor = max(register - 3, median(n.pitch for n in notes) + 6)
+    groups = []
+    for n in sorted(notes, key=lambda n: n.start):
+        if not groups or n.start - groups[-1][0].start > .04:
+            groups.append([])
+        groups[-1].append(n)
+    line = []
+    for group in groups:
+        top = max(group, key=lambda n: n.pitch)
+        if top.pitch < floor or (line and top.start < line[-1].end - .04):
+            continue
+        if len(group) == 1 and top.pitch < register:
+            continue
+        line.append(top)
+    # 排除普通的固定把位和弦与孤立高音。
+    if len({n.pitch for n in line}) < 4 or len(line) < 5:
+        return []
+    return line
+
+
+def _parallel_line(
+    windows: list[tuple[int, _Parts]], path: list[tuple[int, int]]
+) -> dict[int, list[CanonicalNote]]:
+    """识别反复切出又折回原声扫弦的副线，连续的过载独奏保持原配器。"""
+    layers = {}
+    rhythm = set()
+    driven = set()
+    for (index, parts), (owner, target) in zip(windows, path):
+        if target != 24:
+            continue
+        if 29 not in parts or owner == 29:
+            rhythm.add(index)
+        if len(parts) != 2 or owner != 24:
+            continue
+        other = next(p for p in parts if p != owner)
+        if _doubled_line(parts[owner], parts[other]):
+            layers[index] = parts[other]
+            if other == 29:
+                driven.add(index)
+
+    # 同一伴奏内紧接另一种音色，或相隔一窗后重现。避免远处的独奏影响当前归属。
+    isolated = {i for i in driven if {i - 1, i + 1} <= rhythm}
+    clean = layers.keys() - driven
+    islands = {i for i in isolated if {i - 1, i + 1} & clean or {i - 2, i + 2} & isolated}
+    result = {
+        i: line for i, line in layers.items()
+        if i in islands or (i in clean and {i - 1, i + 1} & islands)
+    }
+    for (i, parts), (owner, target) in zip(windows, path):
+        if len(parts) != 1 or owner != 29 or target != 24 or i - 1 not in islands:
+            continue
+        previous = result[i - 1]
+        line = _upper_line(parts[owner], median(n.pitch for n in previous))
+        if line and -.04 <= line[0].start - max(n.end for n in previous) <= 1.4:
+            result[i] = line
+    return result
+
+
 def stabilize_guitar_tracks(tracks: list[CanonicalTrack], wave_16k: np.ndarray) -> list[CanonicalTrack]:
     """按五秒解码窗平滑主音色，保留原音符、力度及独立伴奏。仅接收专轨。"""
     if not tracks or not wave_16k.size or any(
@@ -115,10 +189,18 @@ def stabilize_guitar_tracks(tracks: list[CanonicalTrack], wave_16k: np.ndarray) 
     if len(windows) < 3:
         return tracks
     output: _Parts = {t.program: [] for t in tracks}
-    for (_, parts), (owner, target) in zip(windows, _path(windows, wave_16k)):
+    path = list(_path(windows, wave_16k))
+    parallel = _parallel_line(windows, path)
+    for (i, parts), (owner, target) in zip(windows, path):
+        moved = {id(n) for n in parallel.get(i, ())}
         for p, notes in parts.items():
-            output[target if p == owner else p].extend(notes)
+            output[target if p == owner else p].extend(n for n in notes if id(n) not in moved)
 
     for notes in output.values():
         notes.sort(key=lambda n: (n.start, n.pitch))
-    return [replace(t, notes=output[t.program]) for t in tracks if output[t.program]]
+    result = [replace(t, notes=output[t.program]) for t in tracks if output[t.program]]
+    if parallel:
+        # 用同家族的钢弦拨弦承接不稳定的加倍声部，保留独立轨道与原始起音。
+        layer = sorted((n for ns in parallel.values() for n in ns), key=lambda n: (n.start, n.pitch))
+        result.append(replace(tracks[0], name="吉他副声部 · 钢弦", program=25, notes=layer))
+    return result

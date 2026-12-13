@@ -1766,7 +1766,8 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if side_hits:
                     restored = reconcile_sustains(restored, mix, side_hits, stems)
                 tracks_after, changes = resolve_brass(
-                    restored, wind_wave, strings_wave, stems, mix, baseline=tracks
+                    restored, wind_wave, strings_wave, stems, mix, baseline=tracks,
+                    observe_double=held.observe_double,
                 )
                 if log_cb:
                     count = sum(len(t.notes) for t in restored) - sum(len(t.notes) for t in tracks)
@@ -1786,7 +1787,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if parked:
                 records["held"] = parked
                 if log_cb:
-                    log_cb(f"    [MIDI] 原曲和分轨均弱的短音 {len(parked)} 个已静默保留，可在钢琴窗恢复原轨")
+                    log_cb(f"    [MIDI] 证据较弱或疑似加倍的短音 {len(parked)} 个已静默保留，可在钢琴窗恢复原轨")
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

@@ -192,6 +192,11 @@ def held_review(score, args):
         rows.append(
             dict(
                 row,
+                reason_text=(
+                    "疑似高音加倍，管乐分轨较弱，其他声部已有同音"
+                    if row.get("reason") == "upper_double"
+                    else "原曲和分轨均弱"
+                ),
                 record=j,
                 id=f"h{j + 1}",
                 track=track,
@@ -217,7 +222,7 @@ def held_review(score, args):
         "rows": page,
         "preview": False,
         "sounding": False,
-        "reason": "原曲和分轨均弱的短音，恢复时应回原轨，不能作为漏音重复新增。",
+        "reason": "暂存音请按每条记录的原因复核，恢复时应回原轨，避免按漏音重复新增。",
     }
     lines = [
         f"暂存原音 {len(rows)} 个，未播放。分数依次为原曲和分轨峰值。恢复到原轨，不新增乐器。"
@@ -227,7 +232,7 @@ def held_review(score, args):
     for r in page:
         status = "需重新定位" if r["conflict"] else f"轨 {r['track']}"
         lines.append(
-            f"{r['id']} {r['position']} {r['source']}（{status}）{r['name']} {r['start']:.3f}–{r['end']:.3f}s 力度 {r['velocity']} 证据 {r['mix']:.4f}/{r['stem']:.4f}"
+            f"{r['id']} {r['position']} {r['source']}（{status}）{r['name']} {r['start']:.3f}–{r['end']:.3f}s 力度 {r['velocity']} 证据 {r['mix']:.4f}/{r['stem']:.4f} · {r['reason_text']}"
         )
     if args.preview or args.restore:
         if not score.live_client or not page:

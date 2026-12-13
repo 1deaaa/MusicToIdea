@@ -50,6 +50,32 @@ class HeldTest(unittest.TestCase):
         self.tr.pitch_bends = [(60, 40)]
         self.assertFalse(self.hold.apply([self.tr])[1])
 
+    def test_upper_double_needs_surviving_voice_and_weak_stem(self):
+        self.maps["frame"][:, 39] = 0.8
+        self.observe("mix")
+        self.observe("wind")
+        other = CanonicalTrack("弦", 48, notes=[self.note])
+        self.hold.observe_double(0, self.note)
+        self.assertFalse(self.hold.apply([self.tr, other])[1])
+        self.maps["frame"].fill(0)
+        self.observe("wind")
+        self.assertFalse(self.hold.apply([self.tr])[1])
+        other.default_muted = True
+        self.assertFalse(self.hold.apply([self.tr, other])[1])
+        other.default_muted = False
+        tracks, held = self.hold.apply([self.tr, other])
+        self.assertEqual(held[0]["reason"], "upper_double")
+        self.assertEqual(tracks[1], other)
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / "加倍.mid"
+            export_canonical_tracks_to_midi(tracks, file, review={"held": held})
+            self.assertEqual(read_midi_score(file)[2]["held"], held)
+            result = run_cli(["review", "--file", str(file), "--kind", "held"])
+            self.assertIn("疑似高音加倍", result.text)
+        self.maps["frame"][:, 39] = np.nan
+        self.observe("mix")
+        self.assertFalse(self.hold.apply([self.tr, other])[1])
+
     def test_silent_round_trip_and_cli(self):
         self.observe("mix")
         self.observe("wind")

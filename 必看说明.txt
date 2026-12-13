@@ -33,9 +33,13 @@ Music2Idea 必看安装、合规声明与排障说明
    下载后的 .ckpt / .onnx / .safetensors / GAME .zip 文件直接拖入网盘横幅区即可
    自动识别归位。
 
-四、显存优化与常见排查
+四、启动环境、显存优化与常见排查
 --------------------------------------------------------------------
-1. 软件会自动识别 NVIDIA 显卡代际（Ampere/Ada/Blackwell 开启 BF16，Turing
+1. 系统要求：Windows 10 1809 (Build 17763) 或 Windows 11 及以上 64 位系统。
+   双击根目录 Music2Idea.exe 即可自动部署独立便携环境并启动工作台（免装
+   .NET / Python，亦不依赖 PowerShell 或系统 tar 组件）。
+   若首次运行弹出 Windows SmartScreen 蓝色提示，点击“更多信息 → 仍要运行”。
+2. 软件会自动识别 NVIDIA 显卡代际（Ampere/Ada/Blackwell 开启 BF16，Turing
    开启 FP16），并实时估算峰值显存；显存紧张时将“算力预设”切至【均衡】或
    【省显存】，或在底部折叠“高级推理微调”抽屉中将分段改为 512、多乐器选 Small。
-2. 未下载 Beat This! 时 MuScriptor 会安全回退为标准恒定拍速导出，不会联网卡死。
+3. 未下载 Beat This! 时 MuScriptor 会安全回退为标准恒定拍速导出，不会联网卡死。

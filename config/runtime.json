@@ -1,0 +1,187 @@
+{
+  "schemaVersion": 1,
+  "app": {
+    "name": "Music2Idea",
+    "subtitle": "",
+    "logoAnimXaml": "config/logo_anim.xaml",
+    "entryScript": "app.pyw",
+    "guideFile": "必看说明.txt",
+    "runtimeDir": ".runtime/python",
+    "readyEventPrefix": "Music2Idea_GuiReady_",
+    "readyTimeoutSeconds": 25
+  },
+  "system": {
+    "minWindowsBuild": 17763,
+    "require64Bit": true,
+    "minDiskFreeGb": 6
+  },
+  "python": {
+    "minor": "3.11",
+    "archivePattern": "^cpython-({minor}\\.\\d+)\\+(\\d+)-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$",
+    "sources": [
+      {
+        "name": "南京大学镜像",
+        "type": "html_index",
+        "url": "https://mirrors.nju.edu.cn/github-release/astral-sh/python-build-standalone/LatestRelease/"
+      },
+      {
+        "name": "GitHub 官方源",
+        "type": "github_release",
+        "url": "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
+      }
+    ]
+  },
+  "installSteps": [
+    {
+      "id": "torch-gpu",
+      "title": "安装核心计算引擎（CUDA 加速版）",
+      "hint": "检测到 NVIDIA 显卡，PyTorch CUDA 与 ONNX GPU 组件体积较大（约 3 GB），首次安装请耐心等待。",
+      "condition": "gpu",
+      "type": "pip",
+      "candidates": [
+        {
+          "name": "清华 + 阿里云镜像",
+          "args": [
+            "-i", "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu118/",
+            "torch==2.4.1+cu118",
+            "torchaudio==2.4.1+cu118",
+            "torchvision==0.19.1+cu118",
+            "onnxruntime-gpu==1.22.0",
+            "nvidia-cublas-cu12",
+            "nvidia-cuda-runtime-cu12",
+            "nvidia-cufft-cu12",
+            "nvidia-cudnn-cu12"
+          ]
+        },
+        {
+          "name": "阿里云镜像",
+          "args": [
+            "-i", "https://mirrors.aliyun.com/pypi/simple/",
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu118/",
+            "torch==2.4.1+cu118",
+            "torchaudio==2.4.1+cu118",
+            "torchvision==0.19.1+cu118",
+            "onnxruntime-gpu==1.22.0",
+            "nvidia-cublas-cu12",
+            "nvidia-cuda-runtime-cu12",
+            "nvidia-cufft-cu12",
+            "nvidia-cudnn-cu12"
+          ]
+        },
+        {
+          "name": "PyTorch 官方源",
+          "args": [
+            "--index-url", "https://download.pytorch.org/whl/cu118",
+            "--extra-index-url", "https://pypi.org/simple",
+            "torch==2.4.1+cu118",
+            "torchaudio==2.4.1+cu118",
+            "torchvision==0.19.1+cu118",
+            "onnxruntime-gpu==1.22.0",
+            "nvidia-cublas-cu12",
+            "nvidia-cuda-runtime-cu12",
+            "nvidia-cufft-cu12",
+            "nvidia-cudnn-cu12"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "torch-cpu",
+      "title": "安装核心计算引擎（CPU 兼容版）",
+      "hint": "正在安装轻量 CPU 兼容版 PyTorch 与 ONNX 运行时，适合无 NVIDIA 显卡环境。",
+      "condition": "cpu",
+      "type": "pip",
+      "candidates": [
+        {
+          "name": "清华 + 官方 CPU 源",
+          "args": [
+            "-i", "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--extra-index-url", "https://download.pytorch.org/whl/cpu",
+            "torch==2.4.1+cpu",
+            "torchaudio==2.4.1+cpu",
+            "torchvision==0.19.1+cpu",
+            "onnxruntime==1.22.0"
+          ]
+        },
+        {
+          "name": "阿里云 + 官方 CPU 源",
+          "args": [
+            "-i", "https://mirrors.aliyun.com/pypi/simple/",
+            "--extra-index-url", "https://download.pytorch.org/whl/cpu",
+            "torch==2.4.1+cpu",
+            "torchaudio==2.4.1+cpu",
+            "torchvision==0.19.1+cpu",
+            "onnxruntime==1.22.0"
+          ]
+        },
+        {
+          "name": "PyTorch 官方 CPU 源",
+          "args": [
+            "--index-url", "https://download.pytorch.org/whl/cpu",
+            "--extra-index-url", "https://pypi.org/simple",
+            "torch==2.4.1+cpu",
+            "torchaudio==2.4.1+cpu",
+            "torchvision==0.19.1+cpu",
+            "onnxruntime==1.22.0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "requirements",
+      "title": "安装界面、音频分离与乐谱组件",
+      "hint": "正在安装 PySide6 桌面界面、音频解码与扒谱引擎，模型权重可在启动后按需下载。",
+      "condition": "always",
+      "type": "pip",
+      "candidates": [
+        {
+          "name": "清华 PyPI 镜像",
+          "args": ["-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "-r", "${BASE_DIR}\\requirements.txt"]
+        },
+        {
+          "name": "阿里云 PyPI 镜像",
+          "args": ["-i", "https://mirrors.aliyun.com/pypi/simple/", "-r", "${BASE_DIR}\\requirements.txt"]
+        },
+        {
+          "name": "PyPI 官方源",
+          "args": ["-i", "https://pypi.org/simple", "-r", "${BASE_DIR}\\requirements.txt"]
+        }
+      ]
+    },
+    {
+      "id": "sync-ffmpeg",
+      "title": "校验并就位 FFmpeg 音频解码器",
+      "hint": "正在将便携 FFmpeg 同步至 .runtime/ffmpeg 目录。",
+      "condition": "always",
+      "type": "python",
+      "candidates": [
+        {
+          "name": "同步便携 FFmpeg",
+          "args": [
+            "-c",
+            "import os, shutil, imageio_ffmpeg; src=imageio_ffmpeg.get_ffmpeg_exe(); dst_dir=os.path.join(r'${BASE_DIR}', '.runtime', 'ffmpeg'); os.makedirs(dst_dir, exist_ok=True); dst=os.path.join(dst_dir, 'ffmpeg.exe'); (not os.path.exists(dst) or os.path.getsize(dst)!=os.path.getsize(src)) and shutil.copy2(src, dst); print('FFmpeg ready:', dst)"
+          ]
+        }
+      ]
+    }
+  ],
+  "launch": {
+    "unsetEnv": [
+      "PYTHONPATH",
+      "PYTHONHOME",
+      "VIRTUAL_ENV",
+      "CONDA_PREFIX",
+      "CONDA_DEFAULT_ENV"
+    ],
+    "env": {
+      "PYTHONNOUSERSITE": "1",
+      "PIP_USER": "0"
+    },
+    "args": []
+  },
+  "fingerprintFiles": [
+    "config/runtime.json",
+    "requirements.txt"
+  ]
+}

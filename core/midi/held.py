@@ -1,4 +1,4 @@
-"""复用合谱检测窗口，将两路都弱的原有短音保存在无声记录中。"""
+"""复用合谱检测窗口，暂存缺少声学依据的短音与可疑高音加倍。"""
 
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -6,11 +6,13 @@ from dataclasses import replace
 import numpy as np
 
 from .ensemble import section
-from .note_support import duration_features, weak_pair
+from .note_support import duration_features, weak_sources
+from .ownership import BRASS
 
 
 class HeldReview:
     def __init__(self, tracks):
+        self.doubles = set()
         self.notes = defaultdict(set)
         self.peaks = defaultdict(dict)
         for track in tracks:
@@ -43,12 +45,30 @@ class HeldReview:
 
         return collect
 
+    def observe_double(self, index, note):
+        """记录整句高音加倍中，管乐分轨没有独立起音的候选。"""
+        self.doubles.add((index, note.start, note.end, note.pitch))
+
     def apply(self, tracks):
         # 名称和 GM 必须能在再次打开时唯一定位，整轨移空也会使原轨消失。
         names = Counter((t.name, t.program) for t in tracks if not t.is_drum)
         output = list(tracks)
         records = []
-        for i, tr in enumerate(tracks):
+        # 先处理非铜管，只有最终仍在发声的同音才可作为高音加倍的依据。
+        sounding = None
+        order = sorted(range(len(tracks)), key=lambda i: tracks[i].program in BRASS)
+        for i in order:
+            tr = tracks[i]
+            if self.doubles and tr.program in BRASS and sounding is None:
+                sounding = defaultdict(list)
+                for other in output:
+                    if (
+                        other.program not in BRASS
+                        and not other.default_muted
+                        and not other.is_drum
+                    ):
+                        for n in other.notes:
+                            sounding[n.pitch].append(n)
             role = section(tr)
             if (
                 not role
@@ -74,12 +94,23 @@ class HeldReview:
                 key = n.start, n.end, n.pitch
                 mix = self.peaks["mix"].get(key)
                 stem = self.peaks[role].get(key)
-                if (
-                    id(n) in collisions
-                    or mix is None
-                    or stem is None
-                    or not weak_pair(n.start, n.end, mix, stem)
-                ):
+                if id(n) in collisions or mix is None or stem is None:
+                    keep.append(n)
+                    continue
+                if not (0 <= mix.max() <= 1 and 0 <= stem.max() <= 1):
+                    keep.append(n)
+                    continue
+                mix_weak, stem_weak = weak_sources(n.start, n.end, mix, stem)
+                doubled = (
+                    sounding is not None
+                    and (i, *key) in self.doubles
+                    and any(
+                        min(m.end, n.end) - max(m.start, n.start)
+                        >= 0.5 * (n.end - n.start)
+                        for m in sounding[n.pitch]
+                    )
+                )
+                if not stem_weak or not (mix_weak or doubled):
                     keep.append(n)
                     continue
                 held.append(
@@ -92,6 +123,7 @@ class HeldReview:
                         "velocity": n.velocity,
                         "mix": round(float(mix.max()), 6),
                         "stem": round(float(stem.max()), 6),
+                        **({} if mix_weak else {"reason": "upper_double"}),
                     }
                 )
             if held and keep:

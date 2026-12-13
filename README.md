@@ -68,8 +68,8 @@
 
 ## 四、一键安装与模型获取
 
-1. 双击根目录 **`一键启动GUI.bat`** 自动部署 `.runtime/` 便携环境（不污染系统 Python）。
-3. 打开 **「Ⅲ. 引擎与音源」** 按需获取分轨/转谱模型与专业 SoundFont 音源：
+1. 双击根目录 **`Music2Idea.exe`**（要求 Windows 10 1809 及以上 64 位系统，免装额外运行时），图形化启动器会依据 `config/runtime.json` 自动部署 `.runtime/` 便携环境（不污染系统 Python、不依赖 PowerShell / tar）。
+2. 打开 **「Ⅲ. 引擎与音源」** 按需获取分轨/转谱模型与专业 SoundFont 音源：
    - 同系列多尺寸（`OpenVPI GAME` 与 `MuScriptor` 的 `Small / Medium / Large`）已合并在一张卡片内自由切换；
    - 支持 **智能双线（自动测速）**、**国内镜像 (`hf-mirror` / `gh-proxy`)**、**海外官方** 断点续传，以及 **123 网盘下载后直接拖入归位**。
 

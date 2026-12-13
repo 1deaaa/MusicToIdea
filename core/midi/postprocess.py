@@ -1036,6 +1036,14 @@ def deduplicate_cross_track_overlaps(
     def _fit_score(tr_idx: int, tr: CanonicalTrack, note: CanonicalNote) -> float:
         lo, hi, prio = inst_profile.get(tr.program, (36, 84, 2.0))
         p = note.pitch
+        if role == "wind":
+            # 同起同音时，大轨的音符总数不能说明这一个音的来源。
+            # 仅保留对泛用音色的折扣，按可奏音域内的相对位置和时长比较。
+            low, high = _HARD_PHYSICAL_RANGE.get(tr.program, (30, 90))
+            half = (high - low) / 2
+            center = 1.0 - abs(p - low - half) / max(12.0, half)
+            length = min(1.0, max(0.0, note.end - note.start))
+            return center + 0.4 * length + min(prio - 2.0, 0.0) - (0.0 if low <= p <= high else 10.0)
         if lo <= p <= hi:
             mid = 0.5 * (lo + hi)
             range_score = 2.0 - abs(p - mid) / max(12.0, 0.5 * (hi - lo))
@@ -1105,6 +1113,7 @@ def deduplicate_cross_track_overlaps(
                     role=tr.role,
                     default_muted=tr.default_muted,
                     aux_reason=tr.aux_reason,
+                    pitch_bends=list(tr.pitch_bends),
                 )
             )
     return out

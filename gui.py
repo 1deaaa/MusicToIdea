@@ -19,11 +19,31 @@ def ensure_runtime_paths() -> None:
     os.chdir(base_str)
 
 
+def signal_launcher_ready() -> None:
+    """通知 C# 启动器主界面已完成首帧展示，便于 Splash 启动卡平滑淡出。"""
+    event_name = os.environ.get("M2I_READY_EVENT", "").strip()
+    if not event_name or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        EVENT_MODIFY_STATE = 0x0002
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenEventW(EVENT_MODIFY_STATE, False, event_name)
+        if handle:
+            try:
+                kernel32.SetEvent(handle)
+            finally:
+                kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def main() -> int:
     """初始化配置、加载 PySide6 主题并启动 Music2Idea 主界面。"""
     ensure_runtime_paths()
 
-    from PySide6.QtCore import Qt
+    from PySide6.QtCore import Qt, QTimer
     from PySide6.QtGui import QColor, QGuiApplication, QPalette
     from PySide6.QtWidgets import QApplication
 
@@ -102,6 +122,7 @@ def main() -> int:
         hw_info=hw_info,
     )
     window.show()
+    QTimer.singleShot(0, signal_launcher_ready)
     return app.exec()
 
 

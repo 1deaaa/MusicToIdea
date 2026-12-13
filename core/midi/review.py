@@ -62,6 +62,7 @@ def _valid(row, kind):
             and 0 < len(row["source"]) <= 256
             and number("mix", 0, 1)
             and number("stem", 0, 1)
+            and ("reason" not in row or row["reason"] == "upper_double")
         )
     if kind == "notes":
         return type(row.get("octave")) is bool
@@ -81,7 +82,15 @@ def _valid(row, kind):
 
 def pack_review(review):
     for kind, fields in _FIELDS.items():
-        rows = [[r[k] for k in fields] for r in review.get(kind, []) if _valid(r, kind)]
+        rows = []
+        for r in review.get(kind, []):
+            if not _valid(r, kind):
+                continue
+            values = [r[k] for k in fields]
+            # 旧暂存记录保持原格式，只有额外的高音加倍记录带原因。
+            if kind == "held" and "reason" in r:
+                values.append(r["reason"])
+            rows.append(values)
         for i in range(0, len(rows), 24):
             yield _PREFIX + json.dumps(
                 [kind, rows[i : i + 24]], separators=(",", ":")
@@ -102,9 +111,14 @@ def unpack_review(track):
             if not isinstance(rows, list) or len(rows) > 24:
                 continue
             for values in rows:
-                if not isinstance(values, list) or len(fields) != len(values):
+                if not isinstance(values, list):
                     continue
-                row = dict(zip(fields, values))
+                keys = fields
+                if kind == "held" and len(values) == len(fields) + 1:
+                    keys = (*fields, "reason")
+                if len(keys) != len(values):
+                    continue
+                row = dict(zip(keys, values))
                 if _valid(row, kind):
                     result.setdefault(kind, []).append(row)
         except (TypeError, ValueError, KeyError, RecursionError):

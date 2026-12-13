@@ -11,8 +11,28 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def _signal_launcher_ready() -> None:
+    """在弹出错误提示前先释放启动器 Splash 画面，避免启动画面遮挡报错框。"""
+    event_name = os.environ.get("M2I_READY_EVENT", "").strip()
+    if not event_name or sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenEventW(0x0002, False, event_name)
+        if handle:
+            try:
+                kernel32.SetEvent(handle)
+            finally:
+                kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+
+
 def _show_fatal_error(title: str, message: str) -> None:
     """在 pythonw 无控制台环境下优先使用原生弹窗或 Qt 弹窗反馈启动错误。"""
+    _signal_launcher_ready()
     try:
         from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -46,7 +66,7 @@ def run() -> int:
         _show_fatal_error(
             "Music2Idea 启动失败",
             f"程序启动时发生错误：{exc}\n\n"
-            "请确认您是通过根目录的“一键启动GUI.bat”运行，且依赖环境完整。\n"
+            "请确认您是通过根目录的“Music2Idea.exe”运行，且依赖环境完整。\n"
             f"详细堆栈：\n{detail[-1200:]}",
         )
         return 1

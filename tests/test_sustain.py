@@ -5,7 +5,9 @@ from dataclasses import replace
 
 from core.midi.mix_evidence import Candidate
 from core.midi.ownership import _upper_doubles
-from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
+from core.midi.postprocess import deduplicate_cross_track_overlaps
+from core.midi.schema import CanonicalNote as Note
+from core.midi.schema import CanonicalTrack as Track
 from core.midi.sustain import reconcile_sustains
 
 
@@ -86,6 +88,49 @@ class SustainTest(unittest.TestCase):
         )
         self.stems["wind"] = []
         self.assertEqual(self.process(track), track)
+
+    def test_late_entry_needs_three_sources_and_free_space(self):
+        late = Note(64, 0.29, 1.7, 77)
+        track = replace(self.horn, notes=[late])
+        self.stems["wind"] = [Candidate(64, 0.06, 1.7, 0.8)]
+        restored = self.process(track)
+        self.assertEqual(restored.notes, [Note(64, 0.06, 1.7, 77)])
+        self.assertEqual(late.start, 0.29)
+        for extra in (Note(64, 0.18, 0.23), Note(61, 0.28, 1.5)):
+            other = replace(track, notes=[extra, late])
+            self.assertEqual(self.process(other), other)
+        self.stems["wind"].append(Candidate(64, 0.3, 1.7, 0.8))
+        self.assertEqual(self.process(track), track)
+        self.stems["wind"].clear()
+        self.assertEqual(self.process(track), track)
+
+    def test_added_inner_voice_needs_continuous_tail(self):
+        chord = [Candidate(p, 0, 1.5, 0.9) for p in (57, 64)]
+        track = replace(self.horn, notes=[Note(64, 0, 1.5)])
+        self.mid = chord + [Candidate(60, 0, 1, 0.8), Candidate(60, 1, 1.5, 0.6)]
+        self.side = chord + [Candidate(60, 0, 1.2, 0.8), Candidate(60, 1.2, 1.5, 0.6)]
+        self.stems["strings"] = list(self.side)
+
+        def end():
+            return next(n.end for n in self.process(track).notes if n.pitch == 60)
+
+        self.assertEqual(end(), 1.5)
+        self.stems["strings"].pop()
+        self.assertEqual(end(), 1)
+        self.stems["strings"] = self.mid
+        self.side = self.mid
+        self.assertEqual(end(), 1)
+
+    def test_unison_does_not_favour_larger_brass_track(self):
+        lead = Track("单簧管", 71, role="wind", notes=[Note(70, 0, 1)])
+        brass = Track("圆号", 60, role="wind", notes=[Note(70, 0, 1)])
+        brass.notes.extend(Note(62, t, t + 0.5) for t in range(1, 101))
+        for pair in ([lead, brass], [brass, lead]):
+            result = deduplicate_cross_track_overlaps(pair, stem_role="wind")
+            self.assertEqual(
+                [t.program for t in result for n in t.notes if n.pitch == 70], [71]
+            )
+            self.assertEqual(sum(len(t.notes) for t in result), 101)
 
     def test_upper_shadow_requires_a_phrase_and_other_voices(self):
         high = Track(

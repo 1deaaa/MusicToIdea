@@ -126,7 +126,9 @@ def _phrases(indices, entries):
         yield phrase
 
 
-def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None):
+def resolve_brass(
+    tracks, wind_wave, strings_wave, stems, mix, *, baseline=None, observe_double=None
+):
     """保留真实齐奏；只有弦乐句前后相接、同键无碰撞且分轨支持时才换轨。"""
     if not stems.get("wind") or not stems.get("strings"):
         return tracks, []
@@ -168,6 +170,10 @@ def resolve_brass(tracks, wind_wave, strings_wave, stems, mix, *, baseline=None)
     for rows in [*strings.values(), *brass.values()]:
         rows.sort()
     doubles = _upper_doubles(tracks, entries, wind)
+    if observe_double is not None:
+        for j in doubles:
+            if not wind[j]:
+                observe_double(*entries[j])
     # 只退让三路都无起音且与稳定长音相差半音的弱证据铜管，保留可确认的倚音和离调音。
     stable = PitchTimeline(
         n for n in mix if getattr(n, "confidence", 0) >= 0.55 and n.end - n.start >= 0.9

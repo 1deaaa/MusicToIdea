@@ -2,6 +2,7 @@
 
 from bisect import bisect_left
 from dataclasses import replace
+from itertools import pairwise
 from statistics import median
 
 from .ensemble import notes_by_pitch, section
@@ -47,12 +48,37 @@ def _independent_attack(n, mix, side, stem):
     return any(_longest(ix, n) is not None for ix in (mix, side, stem))
 
 
+def _late_entry(rows, cue, indices, phrase):
+    """只提前孤立迟入，保护前音、和弦齐奏与有独立起音依据的入口。"""
+    mid, side, stem = indices
+    peer = _longest(stem, cue)
+    if not peer:
+        return
+    start = max(cue.start, peer.start)
+    i = bisect_left(rows, start, key=lambda n: n.start)
+    if i == len(rows) or (i and rows[i - 1].end > start - 0.04):
+        return
+    n = rows[i]
+    if not 0.12 <= n.start - start <= 0.35 or n.end - n.start < 0.3:
+        return
+    if min(peer.end, cue.end) < n.start + 0.15 or _independent_attack(
+        n, mid, side, stem
+    ):
+        return
+    if any(
+        m.pitch != n.pitch for m in _between(phrase, n.start - 0.045, n.start + 0.045)
+    ):
+        return
+    rows[i] = replace(n, start=start)
+
+
 def _repair_line(notes, anchors, indices, phrase):
     """只连接长音内部没有复奏依据的片段，保留两侧时值与真实换气。"""
     rows = list(notes)
     for cue in anchors:
         near = _between(rows, cue.start - 0.12, cue.start + 0.16)
         if not near:
+            _late_entry(rows, cue, indices, phrase)
             continue
         first = min(near, key=lambda a: abs(a.start - cue.start))
         if first.end >= cue.end - 0.12 or first.end - first.start < 0.19:
@@ -101,7 +127,38 @@ def _chords(anchors):
         yield group
 
 
-def _inner_parts(track, anchors, wind, strings):
+def _covered(index, note, end):
+    """同键连续片段能否覆盖指定终点。不能越过可听的休止。"""
+    stop = note.start
+    for n in _between(index[note.pitch], note.start - 0.09, end):
+        if n.start > stop + 0.04:
+            break
+        stop = max(stop, n.end)
+        if stop >= end - 0.04:
+            return True
+    return False
+
+
+def _inner_end(note, voices, mid, side, strings):
+    """新增内声若被复音槽切碎，按另外两声部共同收尾处核对短尾。"""
+    ends = sorted(
+        n.end
+        for n in voices
+        if n.pitch != note.pitch and 0.2 <= n.end - note.end <= 0.65
+    )
+    for stop, other in pairwise(ends):
+        if other - stop > 0.08:
+            continue
+        # 必须有跨越切点的连续音。两个视角在切点一起重奏时不连。
+        peer = _longest(side, note)
+        if peer is None or peer.end < note.end + 0.08:
+            break
+        if all(_covered(ix, note, stop) for ix in (mid, side, strings)):
+            return stop
+    return note.end
+
+
+def _inner_parts(track, anchors, wind, strings, mid, side):
     """同一和弦内补齐弱奏内声。只在已有圆号与多路起音共同支撑处启用。"""
     existing = notes_by_pitch(track.notes)
     sorted_notes = sorted(track.notes, key=lambda m: m.start)
@@ -153,6 +210,10 @@ def _inner_parts(track, anchors, wind, strings):
             if not support or support.end < n.start + 0.8 * (n.end - n.start):
                 continue
             end = min(n.end, support.end)
+            if support.end >= n.end - 0.04:
+                extended = _inner_end(n, voices, mid, side, strings)
+                if extended > n.end:
+                    end = extended
             for m in existing[n.pitch]:
                 if m.end > n.start:
                     end = min(end, m.start - 0.01)
@@ -206,6 +267,8 @@ def reconcile_sustains(tracks, mix, side, stems):
                     anchors,
                     support["wind"],
                     support["strings"],
+                    mid_index,
+                    side_index,
                 )
             )
         result.append(

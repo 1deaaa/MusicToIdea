@@ -125,7 +125,8 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
       for (const [key, rows] of groups) {
         rows.sort((a,b) => a.start-b.start);
         const option = new Option(label(rows[0]) + " · " + rows.length + " 音", key);
-        option.title = "原轨 " + rows[0].source;
+        const doubles = rows.filter(n => n.reason === "upper_double").length;
+        option.title = "原轨 " + rows[0].source + (doubles ? "，含 " + doubles + " 个疑似高音加倍" : "");
         select.add(option);
       }
       if (groups.has(prev)) select.value = prev;

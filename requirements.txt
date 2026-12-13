@@ -1,9 +1,9 @@
 # ============================================
-# 项目核心依赖（由 pyloader.ps1 通过 pip 自动安装与更新）
+# 项目通用依赖清单（由 Music2Idea.exe 依据 config/runtime.json 自动安装与增量更新）
 # ============================================
 # 说明：
-#   - PyTorch（CUDA / CPU）由 init_env.py 按本机显卡环境单独安装。
-#   - 修改本文件版本后，pyloader.ps1 会通过 SHA-256 校验自动刷新便携环境。
+#   - PyTorch 与 ONNX Runtime（CUDA / CPU）由 config/runtime.json 按本机显卡自动分支安装。
+#   - 修改本文件或 config/runtime.json 后，Music2Idea.exe 会通过复合 SHA-256 指纹自动刷新便携环境。
 # ============================================
 
 # 音频分离引擎（支持 depth=16 BS-RoFormer、custom_output_names 与最新架构）
@@ -12,15 +12,11 @@ audio-separator==0.48.0
 # 新一代桌面界面框架（高 DPI、样式系统、动画引擎与原生拖放支持）
 PySide6==6.8.2
 
+# 便携 FFmpeg 二进制运行库（安装后自动同步至 .runtime/ffmpeg/ffmpeg.exe）
+imageio-ffmpeg==0.6.0
+
 # audio-separator 的 NumPy 要求；Python 3.11 将自动匹配兼容的 2.x 版本
 numpy>=2,<3
-
-# ONNX Runtime GPU 加速支持（CUDA 12 + cuDNN 9 便携运行库，兼容主流 NVIDIA 驱动并赋能 ADTOF 鼓组与 GAME 人声 GPU 推理）
-onnxruntime-gpu==1.22.0
-nvidia-cublas-cu12; sys_platform == "win32" or sys_platform == "linux"
-nvidia-cuda-runtime-cu12; sys_platform == "win32" or sys_platform == "linux"
-nvidia-cufft-cu12; sys_platform == "win32" or sys_platform == "linux"
-nvidia-cudnn-cu12; sys_platform == "win32" or sys_platform == "linux"
 
 # 兼容 transkun / ncls 所需的 pkg_resources（setuptools>=82 已移除该模块）
 setuptools>=68,<82

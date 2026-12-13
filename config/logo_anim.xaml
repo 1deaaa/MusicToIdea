@@ -1,0 +1,219 @@
+<!--
+  Music2Idea 品牌矢量动画（WPF 原生 XAML 矢量格式，0 外部依赖）
+  - 坐标与色彩严格源自根目录 logo.svg（128x128 坐标系）
+  - 修改本文件即可实时变更启动器 Logo 造型与动效，无需重新编译 Music2Idea.exe
+  - 所有路径 (Path.Data) 与关键帧参数均可 1:1 翻译为标准 SVG + CSS @keyframes 用于 GitHub README / 网页
+-->
+<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+         Stretch="Uniform">
+    <Canvas Width="128" Height="128" ClipToBounds="True">
+        <Canvas.Resources>
+            <LinearGradientBrush x:Key="DiscBrass" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop Color="#D2A95F" Offset="0.0" />
+                <GradientStop Color="#8F692C" Offset="1.0" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="SeamBeam" StartPoint="0.5,0" EndPoint="0.5,1">
+                <GradientStop Color="#E8C984" Offset="0.0" />
+                <GradientStop Color="#C99D52" Offset="0.5" />
+                <GradientStop Color="#8F692C" Offset="1.0" />
+            </LinearGradientBrush>
+            <LinearGradientBrush x:Key="SeamGlow" StartPoint="0.5,0" EndPoint="0.5,1">
+                <GradientStop Color="#00FFF5DC" Offset="0.0" />
+                <GradientStop Color="#E6FFF4D6" Offset="0.5" />
+                <GradientStop Color="#00FFF5DC" Offset="1.0" />
+            </LinearGradientBrush>
+        </Canvas.Resources>
+
+        <Canvas.Triggers>
+            <EventTrigger RoutedEvent="FrameworkElement.Loaded">
+                <BeginStoryboard>
+                    <Storyboard>
+                        <!-- ===== 阶段一：优雅入场展演（0.0s ~ 0.85s） ===== -->
+
+                        <!-- 1. 左侧黑胶半圆切面柔和浮现与滑入 -->
+                        <DoubleAnimation Storyboard.TargetName="VinylGroup" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="VinylSlide" Storyboard.TargetProperty="X"
+                                         From="-7" To="0" Duration="0:0:0.46">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <!-- 2. 黑胶双环细纹沿圆弧描边绘出 -->
+                        <DoubleAnimation Storyboard.TargetName="GrooveOuter" Storyboard.TargetProperty="StrokeDashOffset"
+                                         From="74" To="0" BeginTime="0:0:0.14" Duration="0:0:0.56">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="GrooveInner" Storyboard.TargetProperty="StrokeDashOffset"
+                                         From="54" To="0" BeginTime="0:0:0.22" Duration="0:0:0.52">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <!-- 3. 黄金分割切缝光束自上而下利落划开 -->
+                        <DoubleAnimation Storyboard.TargetName="SeamScale" Storyboard.TargetProperty="ScaleY"
+                                         From="0.02" To="1" BeginTime="0:0:0.10" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="SeamLine" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" BeginTime="0:0:0.10" Duration="0:0:0.25" />
+
+                        <!-- 4. 右侧 4 层解构多轨工程条依次从切缝舒展滑出 -->
+                        <DoubleAnimation Storyboard.TargetName="TrackRow1" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" BeginTime="0:0:0.22" Duration="0:0:0.30" />
+                        <DoubleAnimation Storyboard.TargetName="Row1EnterScale" Storyboard.TargetProperty="ScaleX"
+                                         From="0.15" To="1" BeginTime="0:0:0.22" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <DoubleAnimation Storyboard.TargetName="TrackRow2" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" BeginTime="0:0:0.30" Duration="0:0:0.30" />
+                        <DoubleAnimation Storyboard.TargetName="Row2EnterScale" Storyboard.TargetProperty="ScaleX"
+                                         From="0.15" To="1" BeginTime="0:0:0.30" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <DoubleAnimation Storyboard.TargetName="TrackRow3" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" BeginTime="0:0:0.38" Duration="0:0:0.30" />
+                        <DoubleAnimation Storyboard.TargetName="Row3EnterScale" Storyboard.TargetProperty="ScaleX"
+                                         From="0.15" To="1" BeginTime="0:0:0.38" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <DoubleAnimation Storyboard.TargetName="TrackRow4" Storyboard.TargetProperty="Opacity"
+                                         From="0" To="1" BeginTime="0:0:0.46" Duration="0:0:0.30" />
+                        <DoubleAnimation Storyboard.TargetName="Row4EnterScale" Storyboard.TargetProperty="ScaleX"
+                                         From="0.15" To="1" BeginTime="0:0:0.46" Duration="0:0:0.42">
+                            <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <!-- ===== 阶段二：温润持续律动（0.85s 起柔和循环） ===== -->
+
+                        <!-- 黑胶纹理微光呼吸 -->
+                        <DoubleAnimation Storyboard.TargetName="GrooveOuter" Storyboard.TargetProperty="Opacity"
+                                         From="0.30" To="0.62" BeginTime="0:0:0.85" Duration="0:0:1.6"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="GrooveInner" Storyboard.TargetProperty="Opacity"
+                                         From="0.46" To="0.78" BeginTime="0:0:1.15" Duration="0:0:1.6"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+
+                        <!-- 黄金切缝柔和光泽掠影 -->
+                        <DoubleAnimationUsingKeyFrames Storyboard.TargetName="SeamPulse" Storyboard.TargetProperty="Opacity"
+                                                       BeginTime="0:0:0.9" RepeatBehavior="Forever">
+                            <LinearDoubleKeyFrame KeyTime="0:0:0.0" Value="0.0" />
+                            <EasingDoubleKeyFrame KeyTime="0:0:0.65" Value="0.85">
+                                <EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut" /></EasingDoubleKeyFrame.EasingFunction>
+                            </EasingDoubleKeyFrame>
+                            <EasingDoubleKeyFrame KeyTime="0:0:1.35" Value="0.0">
+                                <EasingDoubleKeyFrame.EasingFunction><SineEase EasingMode="EaseInOut" /></EasingDoubleKeyFrame.EasingFunction>
+                            </EasingDoubleKeyFrame>
+                            <LinearDoubleKeyFrame KeyTime="0:0:2.8" Value="0.0" />
+                        </DoubleAnimationUsingKeyFrames>
+
+                        <!-- 四层多轨音条错落乐律伸缩（克制舒缓） -->
+                        <DoubleAnimation Storyboard.TargetName="Track1Pulse" Storyboard.TargetProperty="ScaleX"
+                                         From="1.0" To="0.76" BeginTime="0:0:0.85" Duration="0:0:0.95"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="Track2Pulse" Storyboard.TargetProperty="ScaleX"
+                                         From="0.82" To="1.06" BeginTime="0:0:1.08" Duration="0:0:0.95"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="Track3Pulse" Storyboard.TargetProperty="ScaleX"
+                                         From="1.0" To="0.74" BeginTime="0:0:1.31" Duration="0:0:0.95"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="Track4Pulse" Storyboard.TargetProperty="ScaleX"
+                                         From="0.84" To="1.12" BeginTime="0:0:1.54" Duration="0:0:0.95"
+                                         AutoReverse="True" RepeatBehavior="Forever">
+                            <DoubleAnimation.EasingFunction><SineEase EasingMode="EaseInOut" /></DoubleAnimation.EasingFunction>
+                        </DoubleAnimation>
+                    </Storyboard>
+                </BeginStoryboard>
+            </EventTrigger>
+        </Canvas.Triggers>
+
+        <!-- 左侧：完整成品唱片半圆切面 -->
+        <Canvas x:Name="VinylGroup" Opacity="0">
+            <Canvas.RenderTransform>
+                <TranslateTransform x:Name="VinylSlide" X="-7" />
+            </Canvas.RenderTransform>
+            <Path Data="M 66.67,19.36 A 45,45 0 0 0 51.44,107.97 L 58.39,67.54 A 4.4,4.4 0 0 1 59.72,59.79 Z" Fill="#1C1915" />
+            <Path x:Name="GrooveOuter"
+                  Data="M 64.98,29.23 A 35,35 0 0 0 53.14,98.11"
+                  Stroke="#F6F1E5" StrokeThickness="1.35" Opacity="0.34"
+                  StrokeDashArray="74 74" StrokeDashOffset="74" />
+            <Path x:Name="GrooveInner"
+                  Data="M 63.28,39.10 A 25,25 0 0 0 54.84,88.23"
+                  Stroke="#F6F1E5" StrokeThickness="1.35" Opacity="0.50"
+                  StrokeDashArray="54 54" StrokeDashOffset="54" />
+            <Path Data="M 61.15,51.50 A 12.5,12.5 0 0 0 56.97,75.83 L 58.39,67.54 A 4.4,4.4 0 0 1 59.72,59.79 Z" Fill="{StaticResource DiscBrass}" />
+        </Canvas>
+
+        <!-- 中央：黄金分割切缝光束 + 温润光泽层 -->
+        <Line x:Name="SeamLine"
+              X1="71.8" Y1="16" X2="55.3" Y2="112"
+              Stroke="{StaticResource SeamBeam}" StrokeThickness="2.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Opacity="0" RenderTransformOrigin="0.5,0.0">
+            <Line.RenderTransform>
+                <ScaleTransform x:Name="SeamScale" ScaleX="1" ScaleY="0.02" />
+            </Line.RenderTransform>
+        </Line>
+        <Line x:Name="SeamPulse"
+              X1="71.8" Y1="16" X2="55.3" Y2="112"
+              Stroke="{StaticResource SeamGlow}" StrokeThickness="3.8"
+              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+              Opacity="0" />
+
+        <!-- 右侧：解构后的 4 层精密多轨工程条 -->
+        <Canvas x:Name="TrackRow1" Canvas.Left="76" Canvas.Top="26" Width="40" Height="12" Opacity="0">
+            <Canvas.RenderTransform>
+                <ScaleTransform x:Name="Row1EnterScale" ScaleX="0.15" ScaleY="1" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="24" Height="12" RadiusX="6" RadiusY="6" Fill="{StaticResource DiscBrass}">
+                <Rectangle.RenderTransform><ScaleTransform x:Name="Track1Pulse" ScaleX="1" ScaleY="1" /></Rectangle.RenderTransform>
+            </Rectangle>
+            <Rectangle Canvas.Left="28" Canvas.Top="0" Width="8.5" Height="12" RadiusX="4.25" RadiusY="4.25" Fill="#474036" />
+        </Canvas>
+
+        <Canvas x:Name="TrackRow2" Canvas.Left="72" Canvas.Top="46" Width="46" Height="13" Opacity="0">
+            <Canvas.RenderTransform>
+                <ScaleTransform x:Name="Row2EnterScale" ScaleX="0.15" ScaleY="1" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="24" Height="13" RadiusX="6.5" RadiusY="6.5" Fill="#1C1915">
+                <Rectangle.RenderTransform><ScaleTransform x:Name="Track2Pulse" ScaleX="1" ScaleY="1" /></Rectangle.RenderTransform>
+            </Rectangle>
+            <Rectangle Canvas.Left="28" Canvas.Top="0" Width="17" Height="13" RadiusX="6.5" RadiusY="6.5" Fill="#1C1915" />
+        </Canvas>
+
+        <Canvas x:Name="TrackRow3" Canvas.Left="68.5" Canvas.Top="67" Width="46" Height="13" Opacity="0">
+            <Canvas.RenderTransform>
+                <ScaleTransform x:Name="Row3EnterScale" ScaleX="0.15" ScaleY="1" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="16" Height="13" RadiusX="6.5" RadiusY="6.5" Fill="#1C1915" />
+            <Rectangle Canvas.Left="20" Canvas.Top="0" Width="24.5" Height="13" RadiusX="6.5" RadiusY="6.5" Fill="{StaticResource DiscBrass}">
+                <Rectangle.RenderTransform><ScaleTransform x:Name="Track3Pulse" ScaleX="1" ScaleY="1" /></Rectangle.RenderTransform>
+            </Rectangle>
+        </Canvas>
+
+        <Canvas x:Name="TrackRow4" Canvas.Left="65" Canvas.Top="88" Width="46" Height="12" Opacity="0">
+            <Canvas.RenderTransform>
+                <ScaleTransform x:Name="Row4EnterScale" ScaleX="0.15" ScaleY="1" />
+            </Canvas.RenderTransform>
+            <Rectangle Canvas.Left="0" Canvas.Top="0" Width="12" Height="12" RadiusX="6" RadiusY="6" Fill="#1C1915" />
+            <Rectangle Canvas.Left="16" Canvas.Top="0" Width="12" Height="12" RadiusX="6" RadiusY="6" Fill="#474036" />
+            <Rectangle Canvas.Left="32" Canvas.Top="0" Width="10" Height="12" RadiusX="5" RadiusY="5" Fill="{StaticResource DiscBrass}">
+                <Rectangle.RenderTransform><ScaleTransform x:Name="Track4Pulse" ScaleX="1" ScaleY="1" /></Rectangle.RenderTransform>
+            </Rectangle>
+        </Canvas>
+    </Canvas>
+</Viewbox>

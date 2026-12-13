@@ -6,7 +6,7 @@ const source = {id:7,pitch:60,start:4,end:5,velocity:70};
 const track = {notes:[source]};
 const app = {
   doc:{tracks:[track]}, _activeTrack:() => track, activeTrackIndex:0, nextNoteId:7,
-  roll:{selectedIds:new Set([7]),markAgent() {},requestRender() {}},
+  roll:{selectedIds:new Set([7]),markAgent(notes) { this.marked = notes.map(n => n.id); },requestRender() {}},
   _pushUndoSnapshot() {}, _recalcDuration() {}, _markDirty() {}, _renderTrackList() {},
   _updateCountsUi() {}, _scheduleUiContextSync() {}, audioEngine:{isPlaying:false}
 };
@@ -27,6 +27,7 @@ source.velocity++;
 assert.equal(replaceSelection(app,a),false);
 source.velocity--;
 assert.equal(replaceSelection(app,a),true);
+assert.deepEqual(app.roll.marked, [track.notes[0].id]);
 assert.equal(track.notes[0].start,4.2);
 assert.equal(track.notes[0].end,5.5);
 assert.equal(canReplace(app,b),false);

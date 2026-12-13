@@ -47,3 +47,23 @@ export function movedTracks(tracks, moves) {
   }
   return {tracks: result, notes: [...changed]};
 }
+
+// 批量修谱会重新分配编号。按轨内音符内容逐个抵消，避免前面增删一音后整段误亮。
+export function rebuiltAgentIds(previous, rebuilt, marked) {
+  const result = new Set();
+  const key = n => [n.pitch, n.velocity, n.start.toFixed(4), n.end.toFixed(4)].join(":");
+  rebuilt.forEach((track, i) => {
+    const originals = new Map();
+    for (const note of previous[i]?.notes ?? []) {
+      const signature = key(note);
+      const ids = originals.get(signature) ?? [];
+      ids.push(note.id);
+      originals.set(signature, ids);
+    }
+    for (const note of track.notes) {
+      const original = originals.get(key(note))?.pop();
+      if (original === undefined || marked.has(original)) result.add(note.id);
+    }
+  });
+  return result;
+}

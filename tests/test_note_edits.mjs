@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { editedTracks, movedTracks } from "../ui/midi_editor_web/note_edits.js";
+import { editedTracks, movedTracks, rebuiltAgentIds } from "../ui/midi_editor_web/note_edits.js";
 
 const note = { id: 4, pitch: 60, start: 1, end: 2, velocity: 70 };
 const other = { ...note, id: 5, start: 3, end: 4 };
@@ -24,3 +24,10 @@ assert.equal(moved.tracks[0].notes.length, 1);
 assert.equal(pair[0].notes.length, 2);
 assert.equal(movedTracks(pair, [move, move]), null);
 assert.equal(movedTracks([...tracks, {notes: [note]}], [move]), null);
+
+// 在头部插入音符，后移的旧音仍按内容对应，保留之前的标记。
+const rebuilt = [{ notes: [
+  { ...note, id: 10, pitch: 71 }, { ...note, id: 11 }, { ...other, id: 12 },
+] }];
+assert.deepEqual([...rebuiltAgentIds(tracks, rebuilt, new Set([5]))], [10, 12]);
+assert.equal(rebuiltAgentIds(tracks, [{ notes: [other] }], new Set()).size, 0);

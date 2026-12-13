@@ -6,7 +6,7 @@ import { showPhrase } from "./phrase_preview.js";
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
 
-import { editedTracks, movedTracks } from "./note_edits.js";
+import { editedTracks, movedTracks, rebuiltAgentIds } from "./note_edits.js";
 import { MidiAudioEngine } from "./audio_engine.js";
 import { PianoRollRenderer, TRACK_COLORS } from "./piano_roll.js";
 
@@ -521,7 +521,7 @@ class ScoreEditorApp {
         if (!tr) return null;
         if (!opts.silentHistory) this._pushUndoSnapshot();
         const note = {
-          id: this.nextNoteId++,
+          id: ++this.nextNoteId,
           pitch: Math.max(0, Math.min(127, Math.round(noteSpec.pitch))),
           start: Math.max(0, Number(noteSpec.start) || 0),
           end: Math.max(0.03, Number(noteSpec.end) || 0.25),
@@ -808,7 +808,7 @@ class ScoreEditorApp {
     if (!tr) return;
     this.roll.selectedIds = new Set(tr.notes.map(n => n.id));
     this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
-    this.roll.highlightSelection();
+    this.roll.requestRender();
     this._scheduleUiContextSync(false, true);
   }
 
@@ -987,6 +987,7 @@ class ScoreEditorApp {
     this._scoreId = data.score_id;
     this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
+    this.roll.agentIds.clear();
     this.review.refresh(true);
     this.audioMeta = data.audio || null;
     this.audioBound = false;
@@ -1147,7 +1148,7 @@ class ScoreEditorApp {
         if (n.id > maxId) maxId = n.id;
       }
     }
-    this.nextNoteId = maxId + 1;
+    this.nextNoteId = Math.max(this.nextNoteId, maxId);
   }
 
   _renderTrackList() {
@@ -1905,6 +1906,7 @@ class ScoreEditorApp {
       tempo_grid: this.doc.tempo_grid,
       tracks: this.doc.tracks,
       held: this.doc.review?.held,
+      agentIds: [...this.roll.agentIds],
       activeTrackIndex: this.activeTrackIndex,
     });
   }
@@ -1933,7 +1935,7 @@ class ScoreEditorApp {
     const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
     this.el.inputBpm.value = String(currentBpm);
     this.bridge?.setBpm?.(currentBpm);
-    this.roll.markAgent([]);
+    this.roll.agentIds = new Set(prev.agentIds);
     this.roll.selectedIds.clear();
     this._markDirty(true);
     this._renderTrackList();
@@ -1955,7 +1957,7 @@ class ScoreEditorApp {
     const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
     this.el.inputBpm.value = String(currentBpm);
     this.bridge?.setBpm?.(currentBpm);
-    this.roll.markAgent([]);
+    this.roll.agentIds = new Set(next.agentIds);
     this.roll.selectedIds.clear();
     this._markDirty(true);
     this._renderTrackList();
@@ -2207,7 +2209,6 @@ class ScoreEditorApp {
           .filter((n) => Number(n.start) >= sSec - 0.04 && Number(n.start) < eSec - 0.02)
           .map((n) => n.id);
         this.roll.selectedIds = new Set(hitIds);
-        this.roll.highlightSelection();
         this.el.statusSel.textContent = `已选 ${hitIds.length} 音符`;
       }
       this.roll.scrollX = Math.max(0, sSec - 0.6);
@@ -2356,11 +2357,7 @@ class ScoreEditorApp {
         pitch_bends: rt.pitch_bends || [],
         control_changes: Array.isArray(rt.control_changes) ? rt.control_changes : [],
       }));
-      const old = this.doc.tracks;
-      this.roll.markAgent(rebuilt.flatMap((t,i) => t.notes.filter((n,j) => {
-        const prev = old[i]?.notes[j];
-        return !prev || ["pitch","start","end","velocity"].some(k => Math.abs(prev[k]-n[k]) > 0.0001);
-      })));
+      this.roll.agentIds = rebuiltAgentIds(this.doc.tracks, rebuilt, this.roll.agentIds);
       this.roll.selectedIds.clear();
       this.doc.tracks = rebuilt;
       this.activeTrackIndex = Math.max(0, Math.min(this.activeTrackIndex, rebuilt.length - 1));

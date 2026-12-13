@@ -43,7 +43,7 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
     app.audioEngine.applyTrackInstrumentChange();
   }
 
-  function restore(notes) {
+  function restore(notes, fromAgent = false) {
     const doc = app.doc;
     const index = heldTarget(doc, notes);
     const selected = new Set(notes);
@@ -61,6 +61,7 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
     app.activeTrackIndex = index;
     fresh.sort((a, b) => a.start - b.start);
     app.roll.selectedIds = new Set(fresh.map(n => n.id));
+    if (fromAgent) app.roll.markAgent(fresh);
     app._syncNextNoteId();
     app._recalcDuration();
     app._markDirty(true);
@@ -73,7 +74,7 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
     app.showToast("已恢复到「" + label(notes[0]) + "」共 " + fresh.length + " 音，Ctrl+Z 可撤销");
   }
 
-  function preview(notes) {
+  function preview(notes, fromAgent = false) {
     if (!notes.length) return app.showToast("该时段没有这条轨的暂存音");
     const doc = app.doc;
     const version = doc.edit_version;
@@ -83,7 +84,7 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
           app.showToast("乐谱已变，请重新核对暂存音");
           return false;
         }
-        return restore(notes);
+        return restore(notes, fromAgent);
       });
   }
 
@@ -109,10 +110,10 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
         return app.showToast("请一次选择同一条原轨的暂存音");
       if (apply) {
         if (!params.document_version) return app.showToast("请重新读取暂存记录");
-        restore(notes);
+        restore(notes, true);
         return;
       }
-      preview(notes);
+      preview(notes, true);
     },
     refresh(resetDoc) {
       const prev = resetDoc ? "" : select.value;

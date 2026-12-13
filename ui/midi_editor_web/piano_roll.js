@@ -1,3 +1,4 @@
+import { NoteHighlights, AGENT_INK, SELECTION_INK } from "./note_highlights.js";
 import { timeline } from "./meter.js";
 /**
  * Music2Idea · 120Hz/144Hz GPU 加速 Canvas 2D Urtext 钢琴卷帘与力度/CC64 泳道
@@ -7,34 +8,6 @@ import { timeline } from "./meter.js";
  * - Viewport Culling：只渲染当前屏幕可见时间与音高区间，万级音符丝滑满帧
  * - 鼓组轨道自动在左侧琴键显示中文+英文 GM 打击乐名称
  */
-
-const SELECTION_INK = "#172D40";
-const SELECTION_PAPER = "#FFFEF7";
-const SELECTION_MS = 420;
-
-// 深色底与纸白内框共同标记选区，起音端保留原轨色。
-function drawSelectedNote(ctx, x, y, w, h, color, progress) {
-  ctx.fillStyle = SELECTION_INK;
-  ctx.fillRect(x, y, w, h);
-  ctx.strokeStyle = SELECTION_PAPER;
-  ctx.lineWidth = 1;
-  ctx.strokeRect(x + 1.5, y + 1.5, w - 3, h - 3);
-  if (w >= 12) {
-    ctx.fillStyle = color;
-    ctx.fillRect(x + 2, y + 2, 3, h - 4);
-  }
-  if (progress < 1) {
-    // 一次柔光从起音端扫过，不改变音符几何和命中范围。
-    const span = w - 4;
-    const center = x + 2 + span * (1.6 * progress - 0.3);
-    const shine = ctx.createLinearGradient(center - span * 0.3, 0, center + span * 0.3, 0);
-    shine.addColorStop(0, "rgba(208,236,248,0)");
-    shine.addColorStop(0.5, "rgba(208,236,248,0.38)");
-    shine.addColorStop(1, "rgba(208,236,248,0)");
-    ctx.fillStyle = shine;
-    ctx.fillRect(x + 2, y + 2, span, h - 4);
-  }
-}
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const BLACK_KEY_SET = new Set([1, 3, 6, 8, 10]);
@@ -122,7 +95,8 @@ export class PianoRollRenderer {
     this.laneCollapsed = false;
 
     this.selectedIds = new Set();
-    this._selectionStart = null;
+    this.highlights = new NoteHighlights(rollCanvas);
+    this.agentIds = new Set();
     this.hoveredNoteId = null;
     this.hoveredKeyPitch = null;
 
@@ -172,16 +146,8 @@ export class PianoRollRenderer {
     Object.assign(this.callbacks, cbs);
   }
 
-  highlightSelection() {
-    // 大选区和系统减少动态效果模式直接使用清晰静态样式。
-    this._selectionStart = this.selectedIds.size && this.selectedIds.size <= 256 &&
-      !window.matchMedia("(prefers-reduced-motion: reduce)").matches ? performance.now() : null;
-    this.requestRender();
-  }
-
   markAgent(notes) {
-    this.agentIds = new Set(notes.map(n => n.id));
-    this.agentSince = performance.now() - (window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 1500 : 0);
+    for (const note of notes) this.agentIds.add(note.id);
     this.requestRender();
   }
 
@@ -204,6 +170,7 @@ export class PianoRollRenderer {
       this.rollCanvas.width = targetRollW;
       this.rollCanvas.height = targetRollH;
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.highlights.resize(targetRollW, targetRollH, dpr);
       resized = true;
     }
 
@@ -684,7 +651,6 @@ export class PianoRollRenderer {
       }
       this.callbacks.onSelectionChange(this.selectedIds);
       this.callbacks.onAudition(note.pitch, note.velocity);
-      if (this.selectedIds.has(note.id)) this.highlightSelection();
 
       const snapshot = [];
       for (const n of track.notes) {
@@ -981,7 +947,6 @@ export class PianoRollRenderer {
     if (!this._dragState) return;
     const st = this._dragState;
     this._dragState = null;
-    if (st.mode === "marquee" || st.mode === "drawNote") this.highlightSelection();
     this.hoveredKeyPitch = null;
     this.rollCanvas.style.cursor = "default";
 
@@ -1035,28 +1000,22 @@ export class PianoRollRenderer {
         this._dirty = true;
       }
 
-      if (this._dirty || this._selectionStart !== null) {
-        const updateView = this._dirty;
+      if (this._dirty) {
         this._dirty = false;
-        const start = performance.now();
-        const progress = this._selectionStart === null || !this.selectedIds.size
-          ? 1 : Math.min(1, (start - this._selectionStart) / SELECTION_MS);
-        this._renderRoll(progress);
-        if (progress >= 1) this._selectionStart = null;
-        // 慢帧提前收尾，下一帧清除扫光。纯选区动画无需重画力度栏和滚动条。
-        else if (performance.now() - start > 12) this._selectionStart = start - SELECTION_MS;
-        if (updateView) {
-          this._renderLane();
-          this.callbacks.onViewChange?.(this.getHorizontalViewMetrics());
-        }
+        this._renderRoll();
+        this._renderLane();
+        this.callbacks.onViewChange?.(this.getHorizontalViewMetrics());
       }
-      if (this.agentIds?.size && performance.now()-this.agentSince < 1500) this.requestRender();
+      if (this.highlights.bounds || this.highlights.painted) {
+        this.highlights.animate(performance.now(), this.KEYS_WIDTH, this.RULER_HEIGHT, this._width, this._height);
+      }
       this._rafId = requestAnimationFrame(tick);
     };
     this._rafId = requestAnimationFrame(tick);
   }
 
-  _renderRoll(selectionProgress = 1) {
+  _renderRoll() {
+    this.highlights.reset();
     const ctx = this.ctx;
     const W = this._width;
     const H = this._height;
@@ -1219,22 +1178,16 @@ export class PianoRollRenderer {
           ctx.fillRect(nx + 1, ny + nh, nw, 1.5);
         }
 
-        if (isSel) {
-          drawSelectedNote(ctx, nx, ny, nw, nh, pal.fill, selectionProgress);
+        const isAgent = this.agentIds.has(n.id);
+        const label = nw >= 26 && this.rowHeight >= 13 ? pitchToLabel(n.pitch, activeTrack.is_drum) : "";
+        let labelInset = 0;
+        if (isSel || isAgent) {
+          const labelWidth = isAgent && label && nw >= 44 ? ctx.measureText(label).width : 0;
+          labelInset = this.highlights.draw(ctx, nx, ny, nw, nh, pal.fill, isSel, isAgent, labelWidth);
         } else {
           // 本轨保持 0.92~1.0 全饱和度，仅通过微幅明度/光泽体现力度，不再变灰变淡
           const baseAlpha = isTrackMuted ? 0.45 : 0.92 + (Math.max(1, Math.min(127, n.velocity)) / 127) * 0.08;
           ctx.fillStyle = hexToRgba(pal.fill, baseAlpha);
-          if (this.agentIds?.has(n.id)) {
-            const phase = Math.min(1, (performance.now() - this.agentSince) / 1500);
-            const shift = (1-phase) * nw;
-            const color = ctx.createLinearGradient(nx-shift,ny,nx+nw+shift,ny+nh);
-            color.addColorStop(0, "#237775");
-            color.addColorStop(0.45, "#6057ae");
-            color.addColorStop(0.72, "#a44f7b");
-            color.addColorStop(1, "#ac7329");
-            ctx.fillStyle = color;
-          }
           ctx.fillRect(nx, ny, nw, nh);
 
           // 顶部柔和亮边 + 左侧 3.5px 鲜明起音标尺
@@ -1250,13 +1203,13 @@ export class PianoRollRenderer {
         }
 
         // 宽度足够时绘制高对比音名/鼓件标注
-        if (nw >= 26 && this.rowHeight >= 13) {
-          ctx.fillStyle = isSel ? SELECTION_PAPER : this.agentIds?.has(n.id) ? "#fff" : pal.label;
+        if (label) {
+          ctx.fillStyle = isAgent ? "#372574" : isSel ? "#692043" : pal.label;
           ctx.save();
           ctx.beginPath();
-          ctx.rect(nx + 5, ny, nw - 7, nh);
+          ctx.rect(nx + 5, ny, nw - 7 - labelInset, nh);
           ctx.clip();
-          ctx.fillText(pitchToLabel(n.pitch, activeTrack.is_drum), nx + 6, ny + nh * 0.52);
+          ctx.fillText(label, nx + 6, ny + nh * 0.52);
           ctx.restore();
         }
       }
@@ -1567,15 +1520,16 @@ export class PianoRollRenderer {
         const barH = Math.max(3, ratio * (H - 8));
         const isSel = this.selectedIds.has(n.id);
 
-        ctx.fillStyle = isSel ? SELECTION_INK : hexToRgba(pal.fill, 0.72);
+        const accent = isSel ? SELECTION_INK : this.agentIds.has(n.id) ? AGENT_INK : null;
+        ctx.fillStyle = accent || hexToRgba(pal.fill, 0.72);
         ctx.fillRect(nx - 2, H - barH, 5, barH);
 
-        ctx.fillStyle = isSel ? SELECTION_INK : pal.border;
+        ctx.fillStyle = accent || pal.border;
         ctx.beginPath();
         ctx.arc(nx + 0.5, H - barH, isSel ? 3.5 : 2.6, 0, Math.PI * 2);
         ctx.fill();
         if (isSel) {
-          ctx.strokeStyle = SELECTION_PAPER;
+          ctx.strokeStyle = "#FFFEF7";
           ctx.lineWidth = 1;
           ctx.stroke();
         }

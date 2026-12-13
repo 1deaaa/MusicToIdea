@@ -1309,7 +1309,7 @@ def _iter_muscriptor_events_guarded(
         return model._build_conditions(chunk_t, inst_group)[0]
 
     def _raw_token_stream():
-        if not use_prelude_forcing and batch_size > 1:
+        if not use_prelude_forcing:
             # 高速并发模式：仅将非静音块打包 batch_size 并发推理，按原时间顺序回流
             active_indices = [i for i, ok in enumerate(active_flags) if ok]
             chunk_tokens: Dict[int, List[int]] = {}
@@ -1609,6 +1609,25 @@ def transcribe_muscriptor(
             grouped[key].notes.append(
                 CanonicalNote(pitch=pitch, start=start_s, end=max(start_s + 0.08, capped_end), velocity=80)
             )
+
+        if prof_key == "wind":
+            from core.midi.wind_register import review_register
+
+            def listen(starts):
+                # 只重解越界乐句所在的窗，不增加并行批量和权重副本。
+                for k in sorted({int(t // 5) for t in starts}):
+                    region = slice(k * 80000, (k + 1) * 80000)
+                    for event in _iter_muscriptor_events_guarded(
+                        model, wave_for_model[region], wave_16k[region],
+                        instruments=instruments, use_prelude_forcing=False,
+                    ):
+                        if isinstance(event, NoteStartEvent) and event.instrument != "drums":
+                            yield (5 * k + float(event.start_time), int(event.pitch),
+                                   int(model._program_for_instrument(event.instrument)))
+
+            reassigned = review_register(grouped, listen)
+            if reassigned and log_cb:
+                log_cb(f"    [MuScriptor] 独立分窗复核越界管乐，调整 {reassigned} 个音的归属")
     finally:
         if model is not None:
             del model

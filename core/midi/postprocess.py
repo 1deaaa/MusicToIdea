@@ -1248,6 +1248,31 @@ def enforce_instrument_physical_ranges(
     return [sanitize_track_notes(tr) for tr in working if tr.notes]
 
 
+def separate_phrases(notes: Sequence[CanonicalNote]):
+    """按连续发声区间划分乐句，避免和弦内短音掩盖仍在持续的长音。"""
+    phrase = []
+    stop = 0.0
+    for note in sorted(notes, key=lambda n: n.start):
+        if phrase and note.start > stop + 1.4:
+            yield phrase
+            phrase = []
+        phrase.append(note)
+        stop = max(stop, note.end)
+    if phrase:
+        yield phrase
+
+
+def _recurring_lines(notes: Sequence[CanonicalNote]) -> bool:
+    """两次独立且有旋律变化的长乐句，不因全曲相对占比小就整轨归并。"""
+    count = 0
+    for line in separate_phrases(notes):
+        if len(line) >= 12 and len({m.pitch for m in line}) >= 3:
+            count += 1
+            if count >= 2:
+                return True
+    return False
+
+
 def _count_5s_islands(notes: Sequence[CanonicalNote]) -> Tuple[int, int, int]:
     """统计音符在 5 秒窗口上的覆盖度：(活跃窗数, 离散孤岛数, 最长连续窗数)。"""
     if not notes:
@@ -1577,7 +1602,7 @@ def consolidate_voice_leading_hops(
                     and mean_run <= 2.4
                     and max_run <= 4
                 )
-                if not (is_micro_frag or is_jitter_frag):
+                if not (is_micro_frag or is_jitter_frag) or _recurring_lines(sec_tr.notes):
                     continue
 
                 # 仅将可被同子家族主力轨物理容纳的音符归并过去（若像大管极低音超出高木管音域则保留，绝不硬塞越界音）

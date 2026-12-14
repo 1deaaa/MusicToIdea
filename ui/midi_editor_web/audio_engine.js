@@ -44,6 +44,7 @@ export class MidiAudioEngine {
     this._anchorCtxTime = 0.0;
     this._anchorSongTime = 0.0;
     this._lastOutputTime = 0;
+    this._displayClock = null;
     this._loopTails = [];
     this._lastScheduledSongTime = 0.0;
     this._schedulerTimer = null;
@@ -296,9 +297,30 @@ export class MidiAudioEngine {
     return this._lastOutputTime;
   }
 
-  getPlayheadTime() {
+  // 帧时间等间隔递增，但回调可能在帧内提前或迟到。只平滑两种时钟的偏差，
+  // 不对播放位置取移动平均，以免匀速播放也积累可见的滞后。
+  displayTime(frameMs) {
+    const output = this.outputTime();
+    if (!Number.isFinite(frameMs)) return output;
+    const last = this._displayClock;
+    const dt = last ? (frameMs - last.frameMs) / 1000 : 0;
+    let time = output;
+    if (last && dt >= 0 && dt < .15 && this.ctx.state === "running") {
+      const predicted = last.time + dt;
+      const error = output - predicted;
+      // 正常抖动限制在帧长的 5% 内校正，设备切换或长时间掉帧直接重新对齐。
+      if (Math.abs(error) < .04) {
+        const correction = error * (1 - Math.exp(-dt / .18));
+        time = Math.min(this.ctx.currentTime, predicted + Math.max(-dt*.05, Math.min(dt*.05, correction)));
+      }
+    }
+    this._displayClock = {frameMs, time};
+    return time;
+  }
+
+  getPlayheadTime(frameMs) {
     if (!this.isPlaying || !this.ctx) return this.playheadTime;
-    const now = this.outputTime();
+    const now = this.displayTime(frameMs);
     this._discardPlayedTails(now);
     const tail = this._loopTails[0];
     if (tail) return Math.min(tail.end, tail.song + Math.max(0, now - tail.start) * tail.rate);

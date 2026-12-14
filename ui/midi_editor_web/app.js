@@ -459,7 +459,7 @@ class ScoreEditorApp {
     this.roll.setCallbacks({
       getDocument: () => this.doc,
       getActiveTrackIndex: () => this.activeTrackIndex,
-      getPlayheadTime: () => this.audioEngine.getPlayheadTime(),
+      getPlayheadTime: frameMs => this.audioEngine.getPlayheadTime(frameMs),
       isPlaying: () => this.audioEngine.isPlaying,
       getLoopState: () => ({
         enabled: this.loopEnabled,

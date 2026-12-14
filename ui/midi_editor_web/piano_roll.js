@@ -984,9 +984,9 @@ export class PianoRollRenderer {
   }
 
   _startLoop() {
-    const tick = () => {
+    const tick = frameMs => {
       const playing = this.callbacks.isPlaying();
-      const playT = this.callbacks.getPlayheadTime();
+      const playT = this.callbacks.getPlayheadTime(frameMs);
       if (playing && this.followPlayhead) {
         const px = this.timeToX(playT);
         if (px > this._width - 48 || px < this.KEYS_WIDTH) {
@@ -1016,7 +1016,7 @@ export class PianoRollRenderer {
         this.callbacks.onViewChange?.(this.getHorizontalViewMetrics());
         this._cursorX = null;
       }
-      const x = Math.round(this.timeToX(playT));
+      const x = this.timeToX(playT);
       if (x !== this._cursorX) {
         this._cursorX = x;
         for (const cursor of this.cursors) {

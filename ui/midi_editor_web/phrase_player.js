@@ -64,7 +64,7 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     queue.sort((a,b) => a.start - b.start);
     let pos = 0;
     const start = ctx.currentTime - initial;
-    clock = () => Math.max(initial, (audio.outputTime?.() ?? ctx.currentTime) - start);
+    clock = frameMs => Math.max(initial, (audio.displayTime?.(frameMs) ?? ctx.currentTime) - start);
     function schedule() {
       if (audio.isPlaying) return;
       const now = ctx.currentTime - start + mix.start;
@@ -78,9 +78,9 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
         if (len > 0) trigger(n.i, n, start + at - mix.start, len, at);
       }
     }
-    function tick() {
+    function tick(frameMs) {
       if (audio.isPlaying) return pause();
-      draft.cursor = clock();
+      draft.cursor = clock(frameMs);
       if (draft.cursor >= length) {
         pause();
         draft.cursor = 0;

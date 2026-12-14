@@ -83,3 +83,43 @@ loop.ctx.currentTime = 6.02;
 loop._schedulerTick();
 loop.seek(1.5);
 near(loop.getPlayheadTime(),1.5);
+
+// 屏幕每 16 毫秒刷新，回调到达时间在帧内来回浮动，设备始终落后渲染 46 毫秒。
+const display = new MidiAudioEngine();
+display.isPlaying = true;
+display._anchorCtxTime = 0;
+display._anchorSongTime = 0;
+const hostClock = globalThis.performance;
+let now = 1000;
+Object.defineProperty(globalThis,"performance",{configurable:true,value:{now:()=>now}});
+try {
+  display.ctx = {
+    state:"running", get currentTime(){return now/1000;},
+    getOutputTimestamp:()=>({contextTime:(now-50)/1000,performanceTime:now-4})
+  };
+  let last;
+  for(let i=0;i<150;i++) {
+    const frame = 1000+i*16;
+    now = frame + (i%2 ? 15 : 1);
+    const shown = display.getPlayheadTime(frame);
+    if(i) near(shown-last,.016);
+    if(i>60) near(shown,(frame+8-46)/1000);
+    last = shown;
+  }
+  // 掉帧后直接对齐，160 Hz 下精细移动。中途定位不沿用上一段的谱面位置。
+  now = 4000;
+  near(display.getPlayheadTime(now),3.954);
+  display.bindCallbacks({getDocument:()=>({duration:180,tracks:[]})});
+  display.seek(80);
+  near(display.getPlayheadTime(now),80);
+  for(let i=1;i<=1600;i++) {
+    const frame = 4000+i*6.25;
+    now = frame + (i%2 ? 5 : 0);
+    const shown = display.getPlayheadTime(frame);
+    if(i>12) near(shown-last,.00625);
+    last = shown;
+  }
+  near(last,89.9445);
+} finally {
+  Object.defineProperty(globalThis,"performance",{configurable:true,value:hostClock});
+}

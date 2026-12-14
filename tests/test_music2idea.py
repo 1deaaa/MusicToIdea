@@ -95,12 +95,15 @@ def _create_fake_game_zip(path: Path) -> Path:
     return path
 
 
+SEPARATOR_YAML_IDS = tuple(mid for mid in MODEL_ORDER if MODEL_SPECS[mid].yaml_filename)
+
+
 class ModelCatalogTests(unittest.TestCase):
     """验证 SOTA 模型配置、完整性校验与工作流解锁门控。"""
 
     def test_bundled_yamls_exist_and_separator_named(self) -> None:
         models_dir = ROOT_DIR / "models"
-        for mid in MODEL_ORDER:
+        for mid in SEPARATOR_YAML_IDS:
             spec = MODEL_SPECS[mid]
             yaml_path = models_dir / spec.yaml_filename
             self.assertTrue(yaml_path.is_file(), f"缺少配置文件: {yaml_path}")
@@ -126,7 +129,7 @@ class ModelCatalogTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             mdir = Path(tmp) / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             # 无权重时所有 5 种模式均受限
@@ -141,7 +144,7 @@ class ModelCatalogTests(unittest.TestCase):
                 _create_fake_zip_ckpt(mdir / patched_k.filename)
                 self.assertEqual(
                     [m.model_id for m in get_missing_models_for_mode("lead_backing", mdir, False)],
-                    ["leap_xe"],
+                    ["subroformer_base"],
                 )
                 self.assertEqual(
                     get_missing_models_for_mode("lead_backing", mdir, True),
@@ -156,7 +159,7 @@ class ModelCatalogTests(unittest.TestCase):
         data = json.loads(models_json_path.read_text(encoding="utf-8"))
         roformer = data["roformer_download_list"]
         self.assertNotIn("Roformer Model: BS-Roformer-SW-Fixed", roformer)
-        for mid in MODEL_ORDER:
+        for mid in SEPARATOR_YAML_IDS:
             spec = MODEL_SPECS[mid]
             self.assertEqual(roformer.get(spec.registration_name), {spec.filename: spec.yaml_filename})
 
@@ -321,7 +324,8 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(cmd[1:3], ["-m", "core.separator_cli"])
         self.assertEqual(cmd[3], "歌曲.mp3")
 
-    def test_leap_preserves_song_name_when_separator_sanitizes_output(self) -> None:
+    @mock.patch("core.pipeline.vocal_separator_id", return_value="leap_xe")
+    def test_leap_preserves_song_name_when_separator_sanitizes_output(self, _variant) -> None:
         separator_script = """
 import json, re, sys
 from pathlib import Path
@@ -396,11 +400,11 @@ for stem, name in names.items():
                 self.assertFalse((out_dir / "demo" / "_tmp_stage").exists())
 
                 if strategy == "parallel":
-                    self.assertEqual(call_inputs, [("leap_xe", "demo.wav"), ("sw_fixed", "demo.wav")])
+                    self.assertEqual(call_inputs, [("subroformer_base", "demo.wav"), ("sw_fixed", "demo.wav")])
                 else:
                     self.assertEqual(
                         call_inputs,
-                        [("leap_xe", "demo.wav"), ("sw_fixed", "demo_(Instrumental).wav")],
+                        [("subroformer_base", "demo.wav"), ("sw_fixed", "demo_(Instrumental).wav")],
                     )
 
     def test_full_flagship_produces_9_stems_and_step_labels(self) -> None:
@@ -497,7 +501,7 @@ class PySide6UITests(unittest.TestCase):
             root = Path(tmp)
             mdir = root / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             hw = HardwareInfo(
@@ -513,7 +517,7 @@ class PySide6UITests(unittest.TestCase):
             try:
                 self.assertFalse(win.workspace_page.empty_model_banner.isHidden())
                 self.assertIsNone(win.workspace_page._selected_mode_id)
-                self.assertIn("0/5", win.header_model_pill.text())
+                self.assertIn("0/6", win.header_model_pill.text())
                 for card in win.workspace_page._mode_cards.values():
                     self.assertTrue(card.property("locked"))
             finally:
@@ -526,7 +530,7 @@ class PySide6UITests(unittest.TestCase):
             root = Path(tmp)
             mdir = root / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             # 仅就绪 sw_fixed
@@ -549,7 +553,7 @@ class PySide6UITests(unittest.TestCase):
                 try:
                     self.assertTrue(win.workspace_page.empty_model_banner.isHidden())
                     self.assertEqual(win.workspace_page._selected_mode_id, "six_stem_direct")
-                    self.assertIn("1/5", win.header_model_pill.text())
+                    self.assertIn("1/6", win.header_model_pill.text())
 
                     # 测试页面切换
                     win.switch_page(1)
@@ -571,7 +575,7 @@ class PySide6UITests(unittest.TestCase):
             root = Path(tmp)
             mdir = root / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             s1 = root / "song_one.wav"
@@ -685,7 +689,7 @@ class PySide6UITests(unittest.TestCase):
             mdir = root / "models"
             mdir.mkdir()
             patched = {}
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 spec = MODEL_SPECS[mid]
                 (mdir / spec.yaml_filename).write_text("training: {}\n", encoding="utf-8")
                 _create_fake_zip_ckpt(mdir / spec.filename)
@@ -726,7 +730,7 @@ class PySide6UITests(unittest.TestCase):
             root = Path(tmp)
             mdir = root / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             hw = HardwareInfo(
@@ -774,6 +778,12 @@ class PySide6UITests(unittest.TestCase):
                 self.assertIn("MuScriptor", wp.direct_sota_route_label.text())
                 self.assertIn("MIDI", wp.btn_start.text())
 
+                wp.direct_target_selector.set_current_value("dettato", emit=True, animate=False)
+                self.assertTrue(wp.chk_direct_keep_stems.isHidden())
+                self.assertTrue(wp.chk_direct_skip_sep.isHidden())
+                self.assertFalse(wp.chk_follow_beats.isChecked())
+                self.assertIn("速写", wp.direct_profile_title.text())
+
                 # 选择钢琴时因 transkun 随包内置应显示已就绪，且隐藏整曲分轨选项
                 wp.direct_target_selector.set_current_value("piano", emit=True, animate=False)
                 self.app.processEvents()
@@ -786,7 +796,9 @@ class PySide6UITests(unittest.TestCase):
                 self.app.processEvents()
                 mp = win.model_page
                 self.assertFalse(hasattr(mp, "license_banner"))
-                self.assertEqual(len(mp._group_cards), 13)  # 分离 5 张 + 转 MIDI 7 张 + 专业音源 1 张
+                self.assertEqual(len(mp._group_cards), 15)  # 分离 5 张 + 转 MIDI 9 张 + 专业音源 1 张
+                for stage in ("dettato_evidence", "dettato_grouper"):
+                    self.assertEqual(mp._group_cards[stage].active_model_id(), stage)
                 mus_card = mp._group_cards["muscriptor_group"]
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_medium")
                 mus_card.select_variant("muscriptor_large")
@@ -894,7 +906,7 @@ class MidiAndHardwareTests(unittest.TestCase):
             missing_auto_sota = get_missing_models_for_direct_midi("auto", mdir, skip_separation=False)
             self.assertEqual(
                 {m.model_id for m in missing_auto_sota},
-                {"leap_xe", "sw_fixed", "dettato_notes", "adtof_drums", "dettato_drums", "game_medium", "muscriptor_medium"},
+                {"subroformer_base", "sw_fixed", "dettato_notes", "adtof_drums", "dettato_drums", "game_medium", "muscriptor_medium"},
             )
             missing_auto_skip = get_missing_models_for_direct_midi("auto", mdir, skip_separation=True)
             self.assertEqual([m.model_id for m in missing_auto_skip], ["muscriptor_medium"])
@@ -1098,7 +1110,7 @@ class MidiAndHardwareTests(unittest.TestCase):
             ):
                 auto_res = runner.run_direct_midi_batch(auto_cfg, log_cb=lambda _m: None)
 
-            self.assertEqual(sep_models_called, ["leap_xe", "sw_fixed"])
+            self.assertEqual(sep_models_called, ["subroformer_base", "sw_fixed"])
             self.assertEqual(set(called_roles), {"vocals", "piano", "drums", "guitar", "bass", "other"})
             auto_names = {p.name for p in auto_res[0].generated_files}
             self.assertIn("track_(Full_Score_SOTA).mid", auto_names)
@@ -1791,7 +1803,7 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
             root = Path(tmp)
             mdir = root / "models"
             mdir.mkdir()
-            for mid in MODEL_ORDER:
+            for mid in SEPARATOR_YAML_IDS:
                 (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             hw = HardwareInfo(
@@ -2045,7 +2057,7 @@ class OtherRefinementTests(unittest.TestCase):
                 results = runner.run_batch(cfg, log_cb=lambda _m: None)
 
             # TTA 开启时 bowed_strings 和 wind_mega53 各调用 2 次（原图 + 翻转反相）
-            self.assertEqual([c[0] for c in calls], ["leap_xe", "sw_fixed", "bowed_strings", "bowed_strings", "wind_mega53", "wind_mega53"])
+            self.assertEqual([c[0] for c in calls], ["subroformer_base", "sw_fixed", "bowed_strings", "bowed_strings", "wind_mega53", "wind_mega53"])
             self.assertEqual(calls[2][1], "symphony_(Instrumental).wav")
             self.assertEqual(calls[2][2], "strings")
             self.assertEqual(calls[4][2], "wind")
@@ -2078,7 +2090,7 @@ class OtherRefinementTests(unittest.TestCase):
             ):
                 auto_res = runner.run_direct_midi_batch(auto_cfg, log_cb=lambda _m: None)
 
-            self.assertEqual([c[0] for c in calls], ["leap_xe", "sw_fixed", "bowed_strings", "wind_mega53"])
+            self.assertEqual([c[0] for c in calls], ["subroformer_base", "sw_fixed", "bowed_strings", "wind_mega53"])
             self.assertEqual(
                 set(called_midi_roles),
                 {"vocals", "piano", "drums", "guitar", "strings", "wind", "synth_misc"},

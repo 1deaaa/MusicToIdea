@@ -29,6 +29,8 @@ from core.model_catalog import (
     get_all_model_statuses,
     get_missing_models_for_direct_midi,
     get_missing_models_for_mode,
+    get_required_model_ids,
+    vocal_separator_id,
     get_model_capability_profile,
     get_model_status,
     load_preferred_variants,
@@ -350,7 +352,7 @@ def handle_models(ctx: CommandContext, args: argparse.Namespace) -> CommandResul
                 "title": wf.title,
                 "badge": wf.badge,
                 "description": wf.description,
-                "required_models": list(wf.required_models),
+                "required_models": list(get_required_model_ids(wid, models_dir=models_dir)),
                 "missing_models": miss_base,
                 "ready": len(miss_base) == 0,
                 "supports_refine_other": wid in OTHER_REFINE_SUPPORTED_MODES,
@@ -378,7 +380,10 @@ def handle_models(ctx: CommandContext, args: argparse.Namespace) -> CommandResul
                 "title": prof.title,
                 "subtitle": prof.subtitle,
                 "engine_label": prof.engine_label,
-                "recommended_models": list(prof.recommended_models),
+                "recommended_models": [
+                    vocal_separator_id(models_dir, for_midi=True) if mid == "leap_xe" else mid
+                    for mid in prof.recommended_models
+                ],
                 "missing_models": miss_t,
                 "ready": len(miss_t) == 0,
             }

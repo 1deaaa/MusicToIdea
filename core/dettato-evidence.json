@@ -1,0 +1,16 @@
+{
+ "name": "dettato-evidence",
+ "stage": "evidence",
+ "params": 4930929,
+ "model": {
+  "d": 192,
+  "layers": 9,
+  "heads": 6,
+  "ff_mult": 3,
+  "n_ev": 769
+ },
+ "keep_th": 0.4,
+ "insert_th": 0.6,
+ "window_s": 8.0,
+ "transcriber": "kobimusic/dettato"
+}

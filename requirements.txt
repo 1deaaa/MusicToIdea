@@ -8,6 +8,10 @@
 
 # 音频分离引擎（支持 depth=16 BS-RoFormer、custom_output_names 与最新架构）
 audio-separator==0.48.0
+# SubRoformer 的子带分析和重采样直接使用这些组件
+einops>=0.8
+librosa>=0.10
+soxr>=0.3
 
 # 新一代桌面界面框架（高 DPI、样式系统、动画引擎与原生拖放支持）
 PySide6==6.8.2

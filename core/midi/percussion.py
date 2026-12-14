@@ -43,6 +43,31 @@ def combine_kit(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -
     return sorted(result, key=lambda n: (n.start, n.pitch))
 
 
+def refine_hats(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -> list[CanonicalNote]:
+    """用细粒度鼓件恢复开镲与漏击。同一击有多个镲片标签时沿用原判。"""
+    hats = (42, 44, 46)
+    detected = sorted((n for n in candidates if n.pitch in hats), key=lambda n: n.start)
+    if len(detected) < 8:
+        return primary
+    times = [n.start for n in detected]
+    existing = sorted(n.start for n in primary if n.pitch in (*hats, 49, 51, 53, 57, 59))
+    result = list(primary)
+    for i, note in enumerate(primary):
+        if note.pitch != 42:
+            continue
+        a = bisect_left(times, note.start - 0.035)
+        b = bisect_left(times, note.start + 0.035)
+        if b == a + 1 and detected[a].pitch == 46:
+            result[i] = CanonicalNote(46, note.start, note.end, note.velocity)
+    for i, note in enumerate(detected):
+        if (i and times[i]-times[i-1] < 0.06) or (i+1<len(times) and times[i+1]-times[i] < 0.06):
+            continue
+        j = bisect_left(existing, note.start - 0.06)
+        if j == len(existing) or existing[j] > note.start + 0.06:
+            result.append(note)
+    return sorted(result, key=lambda n: (n.start, n.pitch))
+
+
 def kit_coverage(primary: list[CanonicalNote], hits: list[tuple[bool, float, int, float]]) -> float:
     """按击打时刻衡量五类鼓组的覆盖程度，同一击的多个别名只投一票。"""
     starts = sorted(n.start for n in primary)
@@ -110,7 +135,7 @@ def detect_percussion(
                 moved = sum(a.pitch != b.pitch for a, b in zip(primary, refined))
                 if moved:
                     log(f"    [打击乐] 将 {moved} 次连续镲片击打细分为叮叮镲或踩镲")
-            primary = refined
+            primary = refine_hats(refined, segment_kit) if probs["router"] < model.th_router else refined
             segment_kit = primary if covered else combine_kit(primary, segment_kit)
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"

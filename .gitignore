@@ -16,6 +16,7 @@ requirements_processed.txt
 *.wav
 *.flac
 models/midi/
+models/subroformer/
 models/soundfonts/
 models/.preferred_variants.json
 .bench-params/

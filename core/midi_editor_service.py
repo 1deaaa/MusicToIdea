@@ -360,6 +360,8 @@ def _friendly_midi_role_label(midi_path: Path) -> str:
     """将 MIDI 文件名转化为面向音乐创作者的简洁轨道标签。"""
     stem = midi_path.stem
     low = stem.lower()
+    if low.endswith("_(dettato)"):
+        return "整曲速写"
     if "full_score" in low or "full score" in low or "总谱" in stem:
         return "多轨总谱"
     if "piano" in low or "钢琴" in stem:

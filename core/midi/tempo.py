@@ -24,6 +24,7 @@ LogFn = Callable[[str], None]
 
 TEMPO_MODE_STEADY = "steady"
 TEMPO_MODE_DYNAMIC = "dynamic"
+TEMPO_MODE_FOLLOW = "follow"
 
 # 合法常规音乐主速度区间（用于折叠半拍/倍拍，如 40 BPM -> 80 BPM）
 _PREFERRED_BPM_MIN = 58.0
@@ -218,6 +219,48 @@ def _build_conservative_dynamic_tempo(
     return tuple(changes) if len(changes) >= 2 else ()
 
 
+def _follow_beats(beats: np.ndarray, bpm: float, bar: int, steady: bool) -> Tuple[Tuple[float, float], ...]:
+    """按小节实际跨度反算拍速，避免将局部中位数的误差累计至曲尾。"""
+    period = 60.0 / bpm
+    if steady:
+        # 恒速曲可能从弱起或留白开始。只修正首小节长度，不平移任何音符。
+        angle = np.angle(np.mean(np.exp(2j * np.pi * beats / period)))
+        phase = float(angle * period / (2 * np.pi))
+        if abs(phase) <= 0.05:
+            return ()
+        end = bar * period + phase
+        return ((0.0, 60.0 * bar / end), (end, bpm))
+    gaps = np.diff(beats)
+    # 只信任持续成组的拍点。突发密集误检、停顿和倍速段不作为锚点。
+    breaks = np.flatnonzero((gaps < period * 0.65) | (gaps > period * 1.5)) + 1
+    runs = [run for run in np.split(beats, breaks) if len(run) > bar]
+    if sum(len(run) for run in runs) < max(3 * bar, len(beats) * 0.5):
+        return ()
+    changes = []
+    last = 0.0
+    for run in runs:
+        local = float(np.median(np.diff(run[:bar + 1])))
+        # 在间隙内安排整数拍，使下一段重新对齐。开头不足半拍时跳过第一个锚点。
+        start = 0
+        while start < len(run) and run[start] - last < 0.75 * local:
+            start += 1
+        if start >= len(run) - 1:
+            continue
+        gap = float(run[start]) - last
+        count = max(1, round(gap / local))
+        changes.append((last, 60.0 * count / gap))
+        last = float(run[start])
+        while start < len(run) - 1:
+            stop = min(start + bar, len(run) - 1)
+            end = float(run[stop])
+            changes.append((last, 60.0 * (stop - start) / (end - last)))
+            last = end
+            start = stop
+    if any(not 20 <= value <= 300 for _, value in changes):
+        return ()
+    return tuple(changes)
+
+
 def estimate_master_tempo_from_beats(
     beats: Sequence[float],
     downbeats: Sequence[float] = (),
@@ -266,6 +309,13 @@ def estimate_master_tempo_from_beats(
     first_downbeat = float(db[0]) if db.size else float(b[0])
 
     mode = (tempo_mode or TEMPO_MODE_STEADY).lower()
+    if mode == TEMPO_MODE_FOLLOW and total_scale == 1:
+        changes = _follow_beats(b, final_bpm, beats_per_bar, inlier_ratio >= 0.72)
+        if changes:
+            return MasterTempoGrid(
+                bpm=final_bpm, beats_per_bar=beats_per_bar, first_downbeat=first_downbeat,
+                steady=False, tempo_changes=changes, inlier_ratio=inlier_ratio, source="beat_this_follow",
+            )
     if mode == TEMPO_MODE_DYNAMIC and inlier_ratio < 0.72:
         changes = _build_conservative_dynamic_tempo(b, final_bpm, beats_per_bar, total_scale)
         if changes:

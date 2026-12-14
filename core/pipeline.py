@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.midi.tempo import TEMPO_MODE_FOLLOW, TEMPO_MODE_STEADY
 from core.midi_pipeline import (
     PIANO_PEDAL_BAKE,
     MidiCancelledError,
@@ -41,6 +42,7 @@ from core.model_catalog import (
     get_model_status,
     recommend_game_model,
     recommend_muscriptor_variant,
+    vocal_separator_id,
 )
 
 
@@ -128,7 +130,7 @@ class SeparationConfig:
 class DirectMidiConfig:
     """一键转 MIDI 作业参数：全曲默认先高纯六轨分离再路由各轨 SOTA，单轨目标直通对应 SOTA。"""
 
-    target_profile: str  # "auto" | "piano" | "drums" | "vocals" | "guitar" | "bass" | "strings" | "wind"
+    target_profile: str  # "auto" | "dettato" | "piano" | "drums" | "vocals" | "guitar" | "bass" | "strings" | "wind"
     input_files: Tuple[Path, ...]
     output_dir: Path
     precision: str = "BF16"
@@ -143,6 +145,7 @@ class DirectMidiConfig:
     refine_other_stems: bool = False  # 全曲自动扒谱时是否先将 Other 细拆为弦乐/管乐/合成器
     other_refine_tta: bool = False
     symphonic_merge_bass: bool = False
+    follow_beats: bool = False  # 整曲转写时按实测拍点校准 DAW 网格
 
 
 @dataclass(frozen=True)
@@ -450,13 +453,15 @@ def estimate_peak_vram(
     if effective_sep_mode and effective_sep_mode in WORKFLOW_MODES:
         req_models = get_required_model_ids(
             effective_sep_mode,
+            models_dir=models_dir,
+            for_midi=is_auto_sota_pipe,
             skip_vocal_extract=(skip_vocal_extract if workflow_kind == "separate" else False),
             refine_other_stems=refine_other_stems,
         )
         ov_extra = 0.18 if overlap >= 8 else (0.06 if overlap >= 4 else 0.0)
         for mid in req_models:
             w_gb, native_dim_t, act_half_gb = SEPARATION_VRAM_PARAMS.get(mid, (0.5, 1101, 1.3))
-            eff_dim_t = segment_size_override if segment_size_override > 0 else native_dim_t
+            eff_dim_t = segment_size_override if segment_size_override > 0 and mid != "subroformer_base" else native_dim_t
             seg_ratio = min(1.35, max(0.32, eff_dim_t / float(native_dim_t)))
             prec_scale = 1.0 if is_half else 1.72
             est_m = cuda_ctx_gb + w_gb * (1.0 if is_half else 1.45) + act_half_gb * seg_ratio * prec_scale + ov_extra
@@ -478,6 +483,8 @@ def estimate_peak_vram(
             targets = midi_targets
         if "piano" in targets:
             midi_peak = max(midi_peak, cuda_ctx_gb + 1.15)
+        if "dettato" in targets and hw_info.supports_bf16:
+            midi_peak = max(midi_peak, cuda_ctx_gb + 2.0)
         if "drums" in targets:
             midi_peak = max(midi_peak, 0.35 if hw_info.onnx_cuda_available else 0.15)
         if any(t in targets for t in ("vocals", "lead_vocals", "backing_vocals")):
@@ -1085,6 +1092,26 @@ class SeparationRunner:
         target_dir.mkdir(parents=True, exist_ok=True)
         spec = MODEL_SPECS[model_id]
 
+        if model_id == "subroformer_base":
+            from core.subroformer import separate
+
+            try:
+                return separate(
+                    input_file, self.base_dir, get_model_status(model_id, self.models_dir).ckpt_path,
+                    target_dir, custom_output_names, overlap, use_autocast, self._check_cancelled, log_cb,
+                )
+            except SeparationCancelledError:
+                raise
+            except (RuntimeError, ImportError, ValueError, OSError) as exc:
+                if not get_model_status("leap_xe", self.models_dir).is_ready:
+                    raise
+                log_cb(f"    [人声] SubRoformer 推理失败，回退 Leap Xe：{exc}")
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            self._check_cancelled()
+            spec = MODEL_SPECS["leap_xe"]
+
         # 上游会清理自定义文件名。使用稳定的临时文件名识别音轨，再按原歌名交付。
         engine_names = {stem: f"stem-{index}" for index, stem in enumerate(custom_output_names, start=1)}
         with tempfile.TemporaryDirectory(prefix="_sep_", dir=target_dir) as temp_dir:
@@ -1253,7 +1280,7 @@ class SeparationRunner:
         lossless_stage: bool,
         log_cb: LogFn,
     ) -> Tuple[Path, Path, List[Path]]:
-        """执行 Leap Xe 人声/伴奏阶段，返回 (人声中间路径, 伴奏中间路径, 已导出最终文件列表)。"""
+        """执行人声与伴奏分离，返回中间轨及已导出的文件。"""
         ext = config.output_format.lower()
         stage_fmt = "WAV" if (lossless_stage and config.output_format == "MP3") else config.output_format
         names = {
@@ -1261,7 +1288,7 @@ class SeparationRunner:
             "other": f"{song_stem}_(Instrumental)",
         }
         out_map = self._run_model_step(
-            model_id="leap_xe",
+            model_id=vocal_separator_id(self.models_dir),
             input_file=input_file,
             target_dir=stage_dir,
             output_format=stage_fmt,
@@ -1274,7 +1301,7 @@ class SeparationRunner:
         )
         missing = [name for name in names.values() if name not in out_map]
         if missing:
-            raise FileNotFoundError(f"Leap Xe 未生成导出所需的音轨：{'、'.join(missing)}。")
+            raise FileNotFoundError(f"未生成人声分离所需的音轨：{'、'.join(missing)}。")
         voc_stage = out_map[names["vocals"]]
         inst_stage = out_map[names["other"]]
 
@@ -2113,7 +2140,7 @@ class SeparationRunner:
         track_done_cb: Optional[TrackDoneFn] = None,
     ) -> List[TrackResult]:
         """一键转 MIDI 引擎：
-        - target_profile=='auto' 且未跳过分轨（默认推荐）：先用 Leap Xe + SW-Fixed 做高纯六轨分离，
+        - target_profile=='auto' 且未跳过分轨（默认推荐）：先用人声模型与 SW-Fixed 做六轨分离，
           再将各轨分别路由至对应领域唯一最佳 SOTA（人声→GAME、钢琴→Transkun V2、鼓组→Dettato、吉他/贝斯/其他→MuScriptor），
           最后合成多轨对齐总谱 Full_Score_SOTA.mid；
         - 单乐器模式或勾选跳过分轨：直接调用对应 SOTA / 兜底模型转写。
@@ -2140,6 +2167,7 @@ class SeparationRunner:
         total = len(config.input_files)
         results: List[TrackResult] = []
         auto_sota_mode = (config.target_profile == "auto") and (not config.skip_separation)
+        tempo_mode = TEMPO_MODE_FOLLOW if config.follow_beats else TEMPO_MODE_STEADY
 
         if auto_sota_mode:
             auto_register_models(self.models_dir)
@@ -2158,7 +2186,9 @@ class SeparationRunner:
                     "    路由规则：人声→GAME v1.0.3 · 钢琴→Transkun V2 · 鼓组→Dettato / ADTOF · 吉他/贝斯/其他→MuScriptor"
                 )
         else:
-            mode_note = "全曲跳过分轨·MuScriptor 兜底直出" if config.target_profile == "auto" else f"单轨专精直转({config.target_profile})"
+            mode_note = {"auto": "整曲直转 · MuScriptor", "dettato": "整曲速写 · Dettato"}.get(
+                config.target_profile, f"单轨专精直转({config.target_profile})"
+            )
             log_cb(
                 f"开始执行转 MIDI 扒谱 | 模式：{mode_note} | "
                 f"精度：{config.precision} | 共 {total} 个音频文件"
@@ -2199,10 +2229,10 @@ class SeparationRunner:
                         )
 
                 try:
-                    # 第 1 步：Leap Xe 提取纯净人声（并保留总伴奏用于满血细拆）
-                    _emit_auto_step(1, "第 1 步：Leap Xe 提取高纯度人声与伴奏")
+                    # 两个模型分别读取原曲，伴奏仅作为可选交付文件。
+                    _emit_auto_step(1, "第 1 步：提取人声与伴奏")
                     leap_out = self._run_model_step(
-                        model_id="leap_xe",
+                        model_id=vocal_separator_id(self.models_dir, for_midi=True),
                         input_file=input_path,
                         target_dir=stems_dir,
                         output_format="WAV",
@@ -2311,6 +2341,7 @@ class SeparationRunner:
                     master_tempo = estimate_audio_master_tempo(
                         input_path,
                         reference=reference,
+                        tempo_mode=tempo_mode,
                         models_dir=self.models_dir,
                         base_dir=self.base_dir,
                         log_cb=log_cb,
@@ -2382,6 +2413,7 @@ class SeparationRunner:
                 try:
                     master_tempo = estimate_audio_master_tempo(
                         input_path,
+                        tempo_mode=tempo_mode,
                         models_dir=self.models_dir,
                         base_dir=self.base_dir,
                         log_cb=log_cb,

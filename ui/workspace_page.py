@@ -351,9 +351,9 @@ class WorkspacePage(QWidget):
         eb_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         eb_layout.addWidget(eb_label, stretch=1)
 
-        btn_quick_vocal = EngravedInkButton("下载人声分离 (255MB)", hero=False)
+        btn_quick_vocal = EngravedInkButton("下载人声分离 (198 MB)", hero=False)
         btn_quick_vocal.clicked.connect(
-            lambda: self.request_download_models.emit(["leap_xe"], "vocal_inst")
+            lambda: self.request_download_models.emit(["subroformer_base"], "vocal_inst")
         )
         eb_layout.addWidget(btn_quick_vocal)
 
@@ -469,11 +469,12 @@ class WorkspacePage(QWidget):
         dm_layout = QVBoxLayout(self.direct_midi_container)
         dm_layout.setContentsMargins(0, 0, 0, 0)
         dm_layout.setSpacing(7)
-        dm_layout.addLayout(build_folio_header("1. 选择扒谱乐器", "整首歌曲自动分轨转谱"))
+        dm_layout.addLayout(build_folio_header("1. 选择扒谱方式", "整曲或单乐器"))
 
         self.direct_target_selector = SlidingSegmentedControl(
             [
                 ("auto", "整曲"),
+                ("dettato", "速写"),
                 ("piano", "钢琴"),
                 ("drums", "鼓组"),
                 ("vocals", "人声"),
@@ -508,7 +509,7 @@ class WorkspacePage(QWidget):
         self.direct_profile_desc.setWordWrap(True)
         dm_layout.addWidget(self.direct_profile_desc)
 
-        self.chk_direct_refine_other = QCheckBox("同步细拆弓弦乐与管乐后再扒谱（交响/全曲风更精准）")
+        self.chk_direct_refine_other = QCheckBox("将其他声部分成弓弦乐、管乐与杂项后再扒谱")
         self.chk_direct_refine_other.setChecked(False)
         self.chk_direct_refine_other.setFont(resolve_serif_font(9.0))
         self.chk_direct_refine_other.toggled.connect(self._on_direct_refine_other_toggled)
@@ -518,6 +519,10 @@ class WorkspacePage(QWidget):
         self.chk_direct_keep_stems.setChecked(False)
         self.chk_direct_keep_stems.setFont(resolve_serif_font(9.0))
         dm_layout.addWidget(self.chk_direct_keep_stems)
+        self.chk_follow_beats = QCheckBox("跟随原曲拍点调整 MIDI 速度网格")
+        self.chk_follow_beats.setFont(resolve_serif_font(9.0))
+        self.chk_follow_beats.setToolTip("适合变速演奏或开头有留白的录音。保留音符的原始秒数，拍点不足时使用恒速。")
+        dm_layout.addWidget(self.chk_follow_beats)
 
         self.direct_midi_container.setVisible(False)
         mc_layout.addWidget(self.direct_midi_container)
@@ -720,7 +725,7 @@ class WorkspacePage(QWidget):
             compact=True,
         )
         self.six_stem_selector.setToolTip(
-            "高纯并行（推荐）：Leap Xe + SW-Fixed 并行取优；\n"
+            "高纯并行（推荐）：人声模型与 SW-Fixed 分别读取原曲。\n"
             "先去人声：先剥离人声再拆纯伴奏乐器，减少人声漏串；\n"
             "单模型快拆：仅运行 SW-Fixed 单模型直接输出六轨，耗时更短。"
         )
@@ -1267,6 +1272,7 @@ class WorkspacePage(QWidget):
         prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
         is_auto = self._direct_midi_profile == "auto"
         skip_sep = self.chk_direct_skip_sep.isChecked() if is_auto else False
+        self.chk_direct_skip_sep.setVisible(is_auto)
         refine_other = self.chk_direct_refine_other.isChecked() if (is_auto and not skip_sep) else False
         self.chk_direct_refine_other.setVisible(is_auto and not skip_sep)
         self.chk_direct_keep_stems.setVisible(is_auto and not skip_sep)
@@ -1291,7 +1297,10 @@ class WorkspacePage(QWidget):
             recommended_variant=self.hw_info.recommended_muscriptor_variant,
         )
         route_text = " · ".join(f"{'✓' if ok else '○'}{stem}({model_name})" for stem, model_name, ok in route_rows)
-        self.direct_sota_route_label.setText(f"当前扒谱引擎状态：{route_text}")
+        self.direct_sota_route_label.setText(
+            "速写使用 Dettato 的音符、修复、分组与鼓组模型。"
+            if self._direct_midi_profile == "dettato" else f"当前扒谱引擎状态：{route_text}"
+        )
 
         missing = get_missing_models_for_direct_midi(
             self._direct_midi_profile,
@@ -1777,6 +1786,7 @@ class WorkspacePage(QWidget):
                 piano_pedal_mode=self._piano_pedal_mode,
                 skip_separation=skip_sep,
                 keep_separated_stems=self.chk_direct_keep_stems.isChecked(),
+                follow_beats=self.chk_follow_beats.isChecked(),
                 overlap=self._overlap,
                 segment_size_override=self._segment_size_override,
                 use_autocast=(self._precision in ("BF16", "FP16")) and self.hw_info.cuda_available,

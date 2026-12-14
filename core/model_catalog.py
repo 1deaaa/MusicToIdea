@@ -173,6 +173,7 @@ RECOMMENDED_MIDI_PACK: Tuple[str, ...] = (
 
 # 各分离模型的 (权重GB, 原生dim_t, 原生半精度激活GB) 估算参数（供显存预估与模型目录共用）
 SEPARATION_VRAM_PARAMS: Dict[str, Tuple[float, int, float]] = {
+    "subroformer_base": (0.4, 1101, 0.9),
     "leap_xe": (0.45, 1876, 1.55),
     "sw_fixed": (0.78, 1101, 1.45),
     "karaoke_anvuew": (0.38, 1251, 1.15),
@@ -215,6 +216,16 @@ def recommend_game_model(vram_gb: Optional[float]) -> str:
 
 # 各模型实证效果、硬件资源与配置需求清单（严格依据项目 benchmark 与推理管线）
 MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "subroformer_base": {
+        "effect_summary": "48 kHz 四轨模型的人声输出，伴奏由原声减去人声得到。",
+        "vram_half_gb": 1.6, "vram_fp32_gb": 2.5, "supports_cpu": True,
+        "dependencies": "PyTorch、einops、librosa、soxr、safetensors",
+        "min_ram_gb": 4.0,
+        "audio_requirements": "单声道或立体声，导出 44.1 kHz，模型内部使用 48 kHz。",
+        "config_tips": "固定双声道、单窗口推理，分段大小设置仅作用于其他分离器。",
+        "recommended_precision": "优先 CUDA BF16，其他设备使用 FP32",
+        "segment_tip": "固定 2 秒窗口，默认重叠 4 倍。",
+    },
     "leap_xe": {
         "effect_summary": "MVSEP 公开基准：Vocals SDR 11.79 dB (SI-SDR 11.43 dB)、Instrumental SDR 18.10 dB (SI-SDR 18.01 dB)；高频人声保留完整、伴奏泄漏极低。",
         "vram_half_gb": 2.5,
@@ -239,7 +250,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "supports_cpu": True,
         "recommended_precision": "BF16 / FP16（无 CUDA 时自动回退 CPU FP32）",
         "segment_tip": "默认原生窗（dim_t=1101）；≤6 GB 显存可设 segment_size=512（半精度约 2.0 GB）；默认 overlap=4。",
-        "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式；若需高精度人声建议与 Leap Xe 混合协同。",
+        "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式，可搭配独立人声模型。",
         "dependencies": "audio-separator==0.48.0 + BS-Rofo-SW-Fixed-roformer.yaml",
         "config_tips": "全曲六轨分离与「全曲一键转 MIDI」的核心前置分轨模型；分轨后各乐器再路由至对应专精转谱引擎。",
     },
@@ -253,7 +264,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "supports_cpu": True,
         "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
         "segment_tip": "默认原生窗（dim_t=1251）；默认 overlap=4；显存紧张可设 segment_size=512。",
-        "audio_requirements": "输入既可为完整歌曲（需配合 Leap Xe 提取人声），也可为已分离的纯人声（可勾选跳过伴奏提取）。",
+        "audio_requirements": "输入既可为完整歌曲（先提取人声），也可为已分离的纯人声（可勾选跳过伴奏提取）。",
         "dependencies": "audio-separator==0.48.0 + karaoke_bs_roformer_anvuew_config.yaml",
         "config_tips": "主唱干声直接交给 OpenVPI GAME 转主旋律 MIDI，可大幅减少和声叠音导致的重音干扰。",
     },
@@ -482,7 +493,55 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "交响/影视配乐与高写实听感首选，建议 16 GB 以上内存设备使用。",
     },
 }
+
+DETTATO_STAGES = ("dettato_notes", "dettato_evidence", "dettato_grouper", "dettato_drums")
+for _stage in ("dettato_evidence", "dettato_grouper"):
+    MODEL_CAPABILITY_PROFILES[_stage] = {
+        "effect_summary": "整曲速写专用，配合音符与鼓组模型使用。",
+        "supports_cpu": True, "dependencies": "dettato==2.0.1 + safetensors",
+        "config_tips": "长曲会将中间特征转存到系统内存。显存不足时回退 CPU。",
+        "recommended_precision": "支持 BF16 的 CUDA 设备或 CPU",
+    }
+
+
+def _dettato_stage(stage: str, title: str, revision: str, size: int, digest: str) -> ModelSpec:
+    name = f"dettato-{stage}"
+    repo = f"kobimusic/{name}"
+    url = f"{repo}/resolve/{revision}/model.safetensors"
+    label = f"Dettato {stage.title()}"
+    config = Path(__file__).with_name(f"{name}.json").read_text(encoding="utf-8")
+    return ModelSpec(
+        model_id=f"dettato_{stage}", short_name=label, display_name=f"{title} · {label}",
+        role_summary=title, filename=f"{name}.safetensors", yaml_filename="",
+        registration_name=label, size_bytes=size, min_size_bytes=size, metrics_badge="整曲速写",
+        cn_urls=(f"https://hf-mirror.com/{url}",), global_urls=(f"https://huggingface.co/{url}",),
+        upstream_repo=repo, sha256=digest, category=CATEGORY_MIDI, model_format="safetensors",
+        relative_subdir=f"midi/{name}", license_id="Apache-2.0", license_notice="Dettato · Apache-2.0",
+        track_role=title, usage_hint="选择「速写」时使用，不影响默认分轨流程。",
+        companion_files=(("config.json", (), (), config),),
+    )
+
+
 MODEL_SPECS: Dict[str, ModelSpec] = {
+    "subroformer_base": ModelSpec(
+        model_id="subroformer_base",
+        short_name="SubRoformer Base",
+        display_name="人声与伴奏 · SubRoformer Base",
+        role_summary="分离人声并保留原曲残差作为伴奏，可用于整曲自动转谱。",
+        filename="subroformer_base_4stem_1400000_ema_fp16.safetensors",
+        yaml_filename="", registration_name="SubRoformer Base",
+        size_bytes=207349744, min_size_bytes=207349744,
+        metrics_badge="人声 SDR 12.00 dB · 本机 44 段",
+        cn_urls=("https://hf-mirror.com/archimickey/SubRoformer/resolve/52aec5eb034f06b897421de603b09622d83a9548/checkpoints/subroformer_base_4stem_1400000_ema_fp16.safetensors",),
+        global_urls=("https://huggingface.co/archimickey/SubRoformer/resolve/52aec5eb034f06b897421de603b09622d83a9548/checkpoints/subroformer_base_4stem_1400000_ema_fp16.safetensors",),
+        upstream_repo="archimickey/SubRoformer",
+        sha256="1cdcafa9fd84a0a78df71b159c8896040a57d1ab5d6c783154c078952521ad0b",
+        relative_subdir="subroformer", model_format="safetensors",
+        license_id="MIT", license_notice="MIT · Copyright (c) 2026 ArchiMickey",
+        track_role="人声与伴奏",
+        usage_hint="独立分离优先 SubRoformer，自动扒谱优先已装的 Leap Xe。手动指定默认型号对两者都生效。",
+        companion_files=(("config.json", (), (), (Path(__file__).parent / "vendor/subroformer/base.json").read_text(encoding="utf-8")),),
+    ),
     # ==================== I. 音频分离模型 ====================
     "leap_xe": ModelSpec(
         model_id="leap_xe",
@@ -648,6 +707,14 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         track_role="钢琴轨唯一最佳 SOTA",
         usage_hint="专精钢琴（含复调和弦、动态力度与 CC64 延音踏板）；另有纯 ONNX 参考源 TuesdayCrowd/transkun-onnx (MIT)。",
         bundled_package_file=("transkun", "pretrained/2.0.pt"),
+    ),
+    "dettato_evidence": _dettato_stage(
+        "evidence", "整曲音符修复", "5633f28ee330a48bc31bdd3f9f98bb1a71206141", 19_731_388,
+        "25f06767a6ad72a9d409701b11ae500bd54622b3d7ddde8dd51152a148a3833a",
+    ),
+    "dettato_grouper": _dettato_stage(
+        "grouper", "整曲声部归属", "5a94cea2329f53228d7bcf1fd6a9f8d9778cc75b", 11_603_972,
+        "4d46f18dc59201d4392b5ee31a3e0640ea89268cf1fa7b8b087dcd910193e07c",
     ),
     "dettato_notes": ModelSpec(
         model_id="dettato_notes",
@@ -1041,6 +1108,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
 }
 
 SEPARATION_MODEL_ORDER: Tuple[str, ...] = (
+    "subroformer_base",
     "leap_xe",
     "sw_fixed",
     "karaoke_anvuew",
@@ -1052,8 +1120,7 @@ OTHER_REFINE_SUPPORTED_MODES: Tuple[str, ...] = ("six_stem_hybrid", "six_stem_di
 MIDI_MODEL_ORDER: Tuple[str, ...] = (
     "transkun_v2",
     "adtof_drums",
-    "dettato_drums",
-    "dettato_notes",
+    *DETTATO_STAGES,
     "game_small",
     "game_medium",
     "game_large",
@@ -1076,10 +1143,11 @@ ALL_ASSET_ORDER: Tuple[str, ...] = ALL_MODEL_ORDER + SOUNDFONT_MODEL_ORDER
 SEPARATION_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
     ModelCardGroup(
         group_id="leap_xe",
-        title="人声与伴奏分离模型 (Leap Xe)",
+        title="人声与伴奏分离模型",
         category=CATEGORY_SEPARATION,
-        variant_ids=("leap_xe",),
-        default_variant_id="leap_xe",
+        variant_ids=("subroformer_base", "leap_xe"),
+        variant_labels=(("subroformer_base", "SubRoformer"), ("leap_xe", "Leap Xe")),
+        default_variant_id="subroformer_base",
     ),
     ModelCardGroup(
         group_id="sw_fixed",
@@ -1112,6 +1180,8 @@ SEPARATION_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
 )
 
 MIDI_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
+    *(ModelCardGroup(mid, MODEL_SPECS[mid].display_name, CATEGORY_MIDI, (mid,), default_variant_id=mid)
+      for mid in ("dettato_evidence", "dettato_grouper")),
     ModelCardGroup(
         group_id="transkun_v2",
         title="钢琴专精转 MIDI 模型 (Transkun V2)",
@@ -1343,6 +1413,11 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         subtitle="自动先拆出人声、钢琴、鼓、吉他与贝斯，各自转成 MIDI 并合成多轨总谱",
         engine_label="自动分轨 + 多专精引擎（Transkun / Dettato / GAME / MuScriptor）",
         recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", "muscriptor_medium"),
+    ),
+    "dettato": MidiTargetSpec(
+        target_id="dettato", title="整曲速写 · Dettato",
+        subtitle="直接生成多轨 MIDI 草稿，不导出分轨音频。请复核乐器归属，低于 40 kHz 的录音会跳过鼓组。",
+        engine_label="Dettato", recommended_models=DETTATO_STAGES,
     ),
     "piano": MidiTargetSpec(
         target_id="piano",
@@ -1949,16 +2024,29 @@ def get_best_available_muscriptor_model(
     return None
 
 
+def vocal_separator_id(models_dir: str | Path, *, for_midi: bool = False) -> str:
+    """优先尊重下载馆选择，已安装的旧模型可独立完成作业。"""
+    group = find_group_for_model("subroformer_base")
+    if for_midi and load_preferred_variants(models_dir).get(group.group_id) not in group.variant_ids:
+        if get_model_status("leap_xe", models_dir).is_ready:
+            return "leap_xe"
+    return resolve_effective_default_variant(models_dir, group) or group.default_variant_id
+
+
 def get_required_model_ids(
     mode_id: str,
     skip_vocal_extract: bool = False,
     refine_other_stems: bool = False,
+    models_dir: str | Path | None = None,
+    for_midi: bool = False,
 ) -> Tuple[str, ...]:
     """根据工作流模式、纯人声开关与 Other 轨细拆开关计算实际需要的分离模型 ID 列表。"""
     if mode_id == "lead_backing" and skip_vocal_extract:
         base: Tuple[str, ...] = ("karaoke_anvuew",)
     else:
         base = WORKFLOW_MODES[mode_id].required_models
+    if models_dir is not None and "leap_xe" in base:
+        base = tuple(vocal_separator_id(models_dir, for_midi=for_midi) if mid == "leap_xe" else mid for mid in base)
     if refine_other_stems and mode_id in OTHER_REFINE_SUPPORTED_MODES:
         extra = tuple(mid for mid in OTHER_REFINE_MODEL_IDS if mid not in base)
         return base + extra
@@ -1983,6 +2071,7 @@ def get_missing_models_for_mode(
     """返回指定分离工作流在当前环境下尚未就绪的模型清单。"""
     required_ids = get_required_model_ids(
         mode_id,
+        models_dir=models_dir,
         skip_vocal_extract=skip_vocal_extract,
         refine_other_stems=refine_other_stems,
     )
@@ -2058,6 +2147,8 @@ def get_missing_models_for_direct_midi(
     - 仅单模型兜底或单乐器单轨模式：仅检查目标对应的 SOTA 模型。
     """
     profile = (target_profile or "auto").lower()
+    if profile == "dettato":
+        return [MODEL_SPECS[mid] for mid in DETTATO_STAGES if not get_model_status(mid, models_dir).is_ready]
     if profile == "auto" and not skip_separation:
         missing_specs: List[ModelSpec] = []
         seen = set()
@@ -2286,6 +2377,7 @@ def resolve_model_target_spec(
         req_ids = list(
             get_required_model_ids(
                 sep_key,
+                models_dir=models_dir,
                 skip_vocal_extract=skip_vocal_extract,
                 refine_other_stems=refine_other_stems,
             )
@@ -2322,8 +2414,10 @@ def resolve_model_target_spec(
         game_id = game.spec.model_id if game else recommend_game_model(vram_gb)
         if midi_key == "auto":
             req_ids = list(
-                get_required_model_ids("six_stem_hybrid", refine_other_stems=refine_other_stems)
+                get_required_model_ids("six_stem_hybrid", refine_other_stems=refine_other_stems, models_dir=models_dir, for_midi=True)
             ) + ["transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", game_id, eff_mus]
+        elif midi_key == "dettato":
+            req_ids = list(DETTATO_STAGES)
         elif midi_key == "piano":
             req_ids = ["transkun_v2"]
         elif midi_key == "drums":

@@ -541,7 +541,8 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             mdir = root / "models"
             mdir.mkdir()
             for mid in MODEL_ORDER:
-                (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
+                if MODEL_SPECS[mid].requires_yaml:
+                    (mdir / MODEL_SPECS[mid].yaml_filename).write_text("training: {}\n", encoding="utf-8")
 
             # 1) 全量目录查询（无需打开钢琴窗即可离线运行）
             r_all = run_cli(["models", "--models-dir", str(mdir), "--no-hw"], repo_root=root)
@@ -560,7 +561,7 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
             self.assertTrue(r_sep.ok, r_sep.error)
             self.assertEqual(
                 {m["model_id"] for m in r_sep.data["models"]},
-                {"leap_xe", "sw_fixed", "bowed_strings", "wind_mega53"},
+                {"subroformer_base", "sw_fixed", "bowed_strings", "wind_mega53"},
             )
 
             low_hw = HardwareInfo(
@@ -619,9 +620,16 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 def iter_content(self, chunk_size: int = 1024):
                     yield self._payload
 
+            import hashlib
+            from dataclasses import replace
+            import numpy as np
+            from safetensors.numpy import save
+
+            weights = save({"weight": np.zeros(128, dtype=np.float32)})
             patched_specs = {
-                "leap_xe": MODEL_SPECS["leap_xe"].__class__(
-                    **{**MODEL_SPECS["leap_xe"].__dict__, "size_bytes": len(ckpt_bytes), "min_size_bytes": 100}
+                "subroformer_base": replace(
+                    MODEL_SPECS["subroformer_base"], size_bytes=len(weights), min_size_bytes=100,
+                    sha256=hashlib.sha256(weights).hexdigest(),
                 ),
                 "sw_fixed": MODEL_SPECS["sw_fixed"].__class__(
                     **{**MODEL_SPECS["sw_fixed"].__dict__, "size_bytes": len(ckpt_bytes), "min_size_bytes": 100}
@@ -632,7 +640,9 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 mock.patch.dict("core.downloader.MODEL_SPECS", patched_specs),
                 mock.patch.dict("core.m2i.commands.models_cmd.MODEL_SPECS", patched_specs),
                 mock.patch("core.downloader._head_latency", return_value=0.1),
-                mock.patch("core.downloader.requests.get", side_effect=lambda *a, **kw: FakeStreamResp(ckpt_bytes)),
+                mock.patch("core.downloader.requests.get", side_effect=lambda url, **kw: FakeStreamResp(
+                    weights if "safetensors" in url else ckpt_bytes
+                )),
                 mock.patch("core.downloader.auto_register_models"),
             ):
                 r_dl = run_cli(
@@ -640,9 +650,10 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                     repo_root=root,
                 )
                 self.assertTrue(r_dl.ok, r_dl.error)
-                self.assertEqual({x["model_id"] for x in r_dl.data["downloaded"]}, {"leap_xe", "sw_fixed"})
+                self.assertEqual({x["model_id"] for x in r_dl.data["downloaded"]}, {"subroformer_base", "sw_fixed"})
                 self.assertTrue(r_dl.data["target_resolution"]["ready"])
-                self.assertTrue((mdir / patched_specs["leap_xe"].filename).is_file())
+                self.assertTrue((mdir / "subroformer" / patched_specs["subroformer_base"].filename).is_file())
+                self.assertTrue((mdir / "subroformer" / "config.json").is_file())
                 self.assertTrue((mdir / patched_specs["sw_fixed"].filename).is_file())
 
             # 5) 多规格模型下载后 --set-default 自动更新工作默认偏好

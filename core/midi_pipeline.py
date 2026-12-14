@@ -310,6 +310,8 @@ def estimate_audio_master_tempo(
 ) -> MasterTempoGrid:
     """对输入音频执行一次鲁棒全局主节拍估计，供整首曲目所有轨道与合并总谱共享。"""
     if _has_local_beat_this_ckpt(models_dir) is None:
+        if log_cb:
+            log_cb("    [节拍] 缺少 Beat This!，将使用 120 BPM 导出并保留音符原始时刻。")
         return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
     try:
         wave_16k = reference.channels[0] if reference else load_audio_resampled(
@@ -875,6 +877,7 @@ def transcribe_vocals_game(
     d3pm_steps: int = 8,
     track_name: str = "Vocals (GAME)",
     choir_weights: Optional[Path] = None,
+    mix_reference: Optional[MixReference] = None,
     tempo_grid: Optional[MasterTempoGrid] = None,
     tempo_mode: str = TEMPO_MODE_STEADY,
     log_cb: Optional[LogFn] = None,
@@ -1029,12 +1032,15 @@ def transcribe_vocals_game(
     # 先完成 GAME 推理并释放 ONNX 会话，再启动独立复音检测。
     del enc, seg, est, dur2bd, bd2dur
     if choir_weights is not None:
-        from core.midi.choir import resolve_vocal_phrases
+        from core.midi.choir import audible_candidates, resolve_vocal_phrases
         from core.midi.mix_evidence import detect_notes
 
         mono = vocal_track.notes
         wave_16k = soxr.resample(wave, sr, 16000) if sr != 16000 else wave
-        vocal_track.notes = resolve_vocal_phrases(mono, detect_notes(wave_16k, choir_weights))
+        candidates = detect_notes(wave_16k, choir_weights)
+        if len(mono) < 2 and mix_reference is not None:
+            candidates = audible_candidates(candidates, wave_16k, mix_reference.channels[0])
+        vocal_track.notes = resolve_vocal_phrases(mono, candidates)
         if vocal_track.notes != mono:
             vocal_track.name = "Vocals (GAME + Dettato)"
             vocal_track.source_engine = "game+dettato"
@@ -1726,6 +1732,23 @@ def transcribe_muscriptor(
         if moved and log_cb:
             log_cb(f"    [MuScriptor] 错位复听调整了 {moved} 个管乐音符的归属")
 
+    # 拨弦分轨在归轨与去重完成后再校准释放时间，避免旧的延音规则二次覆盖。
+    if prof_low in ("guitar", "bass") and cleaned_tracks and is_cuda and torch.cuda.is_bf16_supported():
+        from core.midi.mix_evidence import detect_candidates
+        from core.midi.plucked import align_offsets
+
+        evidence = get_model_status("dettato_notes", models_dir)
+        if evidence.is_ready:
+            try:
+                cleaned_tracks, count = align_offsets(
+                    cleaned_tracks, detect_candidates(wave_16k, evidence.ckpt_path)
+                )
+                if log_cb:
+                    log_cb(f"    [Dettato] {prof_low} 分轨校准 {count} 个音尾")
+            except (OSError, ImportError, RuntimeError, ValueError) as exc:
+                if log_cb:
+                    log_cb(f"    [Dettato] 保留原有拨弦音尾：{exc}")
+
     if recover_velocity and cleaned_tracks:
         drum_part = [
             estimate_harmonic_velocities(tr, wave_16k, 16000) if tr.is_drum else tr
@@ -1924,6 +1947,12 @@ def transcribe_stem_to_midi(
     """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""
     role = stem_role.lower()
 
+    if role == "dettato":
+        from core.midi.dettato import transcribe_mix
+
+        tracks = transcribe_mix(audio_path, models_dir, log_cb or (lambda _: None))
+        return export_canonical_tracks_to_midi(tracks, out_midi_path, tempo_grid=tempo_grid)
+
     if role == "piano":
         return transcribe_piano_transkun(
             audio_path,
@@ -2007,6 +2036,7 @@ def transcribe_stem_to_midi(
                 language=game_language,
                 track_name=track_title,
                 choir_weights=choir_weights,
+                mix_reference=reference_mix_path if isinstance(reference_mix_path, MixReference) else None,
                 tempo_grid=tempo_grid,
                 tempo_mode=tempo_mode,
                 log_cb=log_cb,

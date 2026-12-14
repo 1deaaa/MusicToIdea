@@ -3,10 +3,26 @@
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
 
+import numpy as np
+
 from .schema import CanonicalNote
 
 
 VOCAL_ROLES = frozenset({"vocals", "lead_vocals", "backing_vocals"})
+
+
+def audible_candidates(candidates, vocal, mix):
+    """在 16 kHz 同步信号上排除比原曲低 40 dB 以上的残余起音。"""
+    for note in candidates:
+        start = max(0, round(note.start * 16000))
+        end = min(len(vocal), len(mix), start + 1600)
+        if end <= start:
+            yield note
+            continue
+        voice = vocal[start:end]
+        reference = mix[start:end]
+        if np.dot(voice, voice) >= 1e-4 * np.dot(reference, reference):
+            yield note
 
 
 def vocal_onset_groups(notes: Iterable[CanonicalNote]) -> list[list[CanonicalNote]]:

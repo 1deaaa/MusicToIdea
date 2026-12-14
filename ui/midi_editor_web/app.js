@@ -449,6 +449,8 @@ class ScoreEditorApp {
       getDocument: () => this.review.playback(this.doc),
       onPlaybackStop: () => this._syncPlayButton(false),
       onStatusChange: (state, label) => {
+        this.el.selectSf.disabled = this.audioEngine.sfLoading;
+        this._syncPlayButton(this.audioEngine.isPlaying);
         this.el.sfDot.className = `sf-dot ${state}`;
         this.el.sfDot.title = label;
         this.setStatus(`音源状态：${label}`);
@@ -1804,13 +1806,14 @@ class ScoreEditorApp {
   }
 
   async togglePlay() {
+    if (this.audioEngine.sfLoading) return;
     this.phraseDesk?.pause();
     if (this.audioEngine.isPlaying) {
       this.audioEngine.pause();
       this._syncPlayButton(false);
     } else {
       await this.audioEngine.play();
-      this._syncPlayButton(true);
+      this._syncPlayButton(this.audioEngine.isPlaying);
     }
   }
 
@@ -1820,8 +1823,13 @@ class ScoreEditorApp {
   }
 
   _syncPlayButton(playing) {
-    this.el.btnPlay.classList.toggle("playing", playing);
-    this.el.btnPlay.textContent = playing ? "⏸ 暂停" : "▶ 试听";
+    const button = this.el.btnPlay;
+    const loading = this.audioEngine.sfLoading;
+    button.disabled = loading;
+    button.setAttribute("aria-busy", String(loading));
+    button.classList.toggle("playing", playing && !loading);
+    button.title = loading ? "正在加载音源，请稍候" : "播放 / 暂停 (Space)";
+    button.textContent = loading ? "加载中" : playing ? "⏸ 暂停" : "▶ 试听";
     this._syncFollowButton(this.roll?.followPlayhead ?? true);
   }
 

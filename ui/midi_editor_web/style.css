@@ -265,6 +265,34 @@ html, body {
   min-width: 74px;
 }
 
+.btn-play[aria-busy="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding-inline: 8px;
+  background: var(--brass-soft);
+  color: var(--brass-note);
+  border-color: var(--barline);
+  opacity: 1;
+  cursor: progress;
+}
+
+.btn-play[aria-busy="true"]::before {
+  content: "";
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--barline);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: soundfont-spin .8s linear infinite;
+}
+
+@keyframes soundfont-spin {
+  to { transform: rotate(1turn); }
+}
+
 .btn-play.playing {
   background: var(--brass-note);
   border-color: #5D4927;

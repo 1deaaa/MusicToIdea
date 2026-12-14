@@ -17,6 +17,7 @@ export class MidiAudioEngine {
     this.synth = null;
     this.synthReady = false;
     this.sfLoaded = false;
+    this.sfLoading = false;
     this.activeSoundFontId = "";
     this.activeSoundFontLabel = "内置基础音色";
     this._workletLoaded = false;
@@ -145,6 +146,7 @@ export class MidiAudioEngine {
   }
 
   async loadSoundFont(sfMeta) {
+    if (this.sfLoading) return false;
     if (!sfMeta || !sfMeta.url) {
       this.sfLoaded = false;
       this.activeSoundFontId = "";
@@ -153,15 +155,16 @@ export class MidiAudioEngine {
       return false;
     }
 
+    this.pause();
+    this.sfLoading = true;
     this._onStatusChange("loading", `加载 ${sfMeta.label || sfMeta.filename}…`);
-    const ok = await this.ensureSynth();
-    if (!ok || !this.synth) {
-      this.sfLoaded = false;
-      this._onStatusChange("fallback", "AudioWorklet 不可用（已启用基础合成）");
-      return false;
-    }
-
+    let fallback = "音源加载失败，已回退基础合成";
     try {
+      if (!await this.ensureSynth() || !this.synth) {
+        fallback = "AudioWorklet 不可用（已启用基础合成）";
+        this.sfLoaded = false;
+        return false;
+      }
       const resp = await fetch(sfMeta.url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const arrayBuf = await resp.arrayBuffer();
@@ -173,13 +176,18 @@ export class MidiAudioEngine {
       this._channelPrograms.clear();
       this._channelMuted.clear();
       this._channelVolumes.clear();
-      this._onStatusChange("ready", this.activeSoundFontLabel);
       return true;
     } catch (err) {
       console.error("[AudioEngine] 加载 SoundFont 失败:", err);
       this.sfLoaded = false;
-      this._onStatusChange("fallback", `音源加载失败，已回退基础合成`);
       return false;
+    } finally {
+      this.sfLoading = false;
+      if (!this.sfLoaded) {
+        this.activeSoundFontId = "";
+        this.activeSoundFontLabel = "内置基础音色";
+      }
+      this._onStatusChange(this.sfLoaded ? "ready" : "fallback", this.sfLoaded ? this.activeSoundFontLabel : fallback);
     }
   }
 
@@ -597,10 +605,12 @@ export class MidiAudioEngine {
   }
 
   async play(startFromSec = null) {
+    if (this.sfLoading) return;
     const ctx = await this.ensureContext();
     if (this.ctx.state === "suspended") {
       await this.ctx.resume();
     }
+    if (this.sfLoading) return;
     const startT = startFromSec !== null ? Math.max(0, startFromSec) : this.playheadTime;
     this.isPlaying = true;
     this._reanchorPlayback(startT);

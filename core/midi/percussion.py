@@ -8,6 +8,7 @@ from typing import Callable
 import numpy as np
 import torch
 
+from .cymbals import refine_cymbals
 from .schema import CanonicalNote, CanonicalTrack
 
 
@@ -65,6 +66,7 @@ def detect_percussion(
     """读取项目权重，不调用在线模型加载接口。长录音用重叠上下文限制注意力内存。"""
     from dettato.drums import DrumTranscriber
     from dettato.drums.features import SR, features
+    from dettato.drums.infer import FPS, KEYS
     from safetensors.torch import load_file
 
     kit = CanonicalTrack("Drums (Dettato)", is_drum=True, role="drums", source_engine="dettato")
@@ -103,6 +105,12 @@ def detect_percussion(
             else:
                 segment_kit.append(CanonicalNote(key, t, t + 0.1, velocity))
         if use_kit:
+            refined = refine_cymbals(primary, segment, probs["kit"], probs["drum"], KEYS, FPS)
+            if log:
+                moved = sum(a.pitch != b.pitch for a, b in zip(primary, refined))
+                if moved:
+                    log(f"    [打击乐] 将 {moved} 次连续镲片击打细分为叮叮镲或踩镲")
+            primary = refined
             segment_kit = primary if covered else combine_kit(primary, segment_kit)
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"

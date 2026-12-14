@@ -120,6 +120,33 @@ try {
     last = shown;
   }
   near(last,89.9445);
+
+  // 个别输出时间戳暂时跑到渲染头，随后设备回报恢复。画面不应先冲再停。
+  const steady = display.ctx.getOutputTimestamp;
+  for (let i = 1; i <= 48; i++) {
+    now += 6.25;
+    display.ctx.getOutputTimestamp = i % 16 === 1
+      ? () => ({contextTime:now/1000, performanceTime:now}) : steady;
+    const shown = display.getPlayheadTime(now);
+    near(shown-last,.00625);
+    last = shown;
+  }
+  near(last,90.242);
+
+  // 设备持续增加 60 毫秒延迟时，画面只能减速校准，不能后退或长期失去同步。
+  display.ctx.getOutputTimestamp = () => ({contextTime:(now-110)/1000, performanceTime:now-4});
+  for (let i = 0; i < 240; i++) {
+    now += 6.25;
+    const shown = display.getPlayheadTime(now);
+    assert.ok(shown > last && shown-last <= .00751);
+    last = shown;
+  }
+  near(last,91.682);
+
+  // KA13 回报的输出采样点偶尔比查询时刻晚几毫秒，需要向前换算到当前时刻。
+  now += 500;
+  display.ctx.getOutputTimestamp = () => ({contextTime:(now-38)/1000, performanceTime:now+8});
+  near(display.getPlayheadTime(now),92.242);
 } finally {
   Object.defineProperty(globalThis,"performance",{configurable:true,value:hostClock});
 }

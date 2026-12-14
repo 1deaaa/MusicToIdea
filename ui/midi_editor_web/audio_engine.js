@@ -288,41 +288,51 @@ export class MidiAudioEngine {
   }
 
   // 仅供显示、暂停定位使用。声卡输出与提前生成音频的 currentTime 属于两个位置。
-  outputTime() {
+  _readOutputTime() {
     const ctx = this.ctx;
     const render = ctx.currentTime;
     const stamp = ctx.getOutputTimestamp?.();
     const age = stamp ? (performance.now() - stamp.performanceTime) / 1000 : NaN;
     let time;
+    // Qt 在部分设备上返回即将输出的采样点。允许短距离反推，避免在两套延迟估计间跳动。
     if (ctx.state === "running" && stamp?.contextTime > 0 && stamp.performanceTime > 0 &&
-        age >= 0 && age < .25 && stamp.contextTime <= render) {
+        age >= -.02 && age < .25 && stamp.contextTime <= render) {
       time = stamp.contextTime + age;
     } else {
       time = render - (ctx.baseLatency || 0) - (ctx.outputLatency || 0);
     }
-    // 驱动更新时间戳时偶有小幅回跳，设备切换或上下文重建则服从新时钟上限。
-    this._lastOutputTime = Math.min(render, Math.max(this._lastOutputTime, time));
+    return Math.min(render, Math.max(0, time));
+  }
+
+  outputTime() {
+    // 暂停、定位和循环边界按设备实际位置处理。
+    const time = this._readOutputTime();
+    this._lastOutputTime = Math.min(this.ctx.currentTime, Math.max(this._lastOutputTime, time));
     return this._lastOutputTime;
   }
 
   // 帧时间等间隔递增，但回调可能在帧内提前或迟到。只平滑两种时钟的偏差，
   // 不对播放位置取移动平均，以免匀速播放也积累可见的滞后。
   displayTime(frameMs) {
-    const output = this.outputTime();
-    if (!Number.isFinite(frameMs)) return output;
+    if (!Number.isFinite(frameMs)) return this.outputTime();
+    const output = this._readOutputTime();
     const last = this._displayClock;
     const dt = last ? (frameMs - last.frameMs) / 1000 : 0;
+    const offset = output - frameMs / 1000;
     let time = output;
-    if (last && dt >= 0 && dt < .15 && this.ctx.state === "running") {
+    const continuous = last && dt >= 0 && dt < .15 && this.ctx.state === "running";
+    if (continuous) {
+      // 取三帧时钟偏差的中位数，单次异常采样不参与校准，也不会锁住后续帧。
+      const a = last.offset, b = last.previous;
+      const median = Math.max(Math.min(a, b), Math.min(offset, Math.max(a, b)));
       const predicted = last.time + dt;
-      const error = output - predicted;
-      // 正常抖动限制在帧长的 5% 内校正，设备切换或长时间掉帧直接重新对齐。
-      if (Math.abs(error) < .04) {
-        const correction = error * (1 - Math.exp(-dt / .18));
-        time = Math.min(this.ctx.currentTime, predicted + Math.max(-dt*.05, Math.min(dt*.05, correction)));
-      }
+      const error = frameMs / 1000 + median - predicted;
+      // 设备延迟持续变化时加快收敛，仍然限制单帧速度，不直接跳到设备位置。
+      const limit = dt * (Math.abs(error) > .02 ? .2 : .05);
+      const correction = error * (1 - Math.exp(-dt / .18));
+      time = Math.min(this.ctx.currentTime, predicted + Math.max(-limit, Math.min(limit, correction)));
     }
-    this._displayClock = {frameMs, time};
+    this._displayClock = {frameMs, time, offset, previous:continuous ? last.offset : offset};
     return time;
   }
 

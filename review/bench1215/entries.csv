@@ -1,0 +1,29 @@
+﻿编号,提交名,SDR,提交条件摘录,来源
+10846,"BS-Roformer Leap Xe by unwa (vocals), overlap 2",instrum: 18.0995; vocals: 11.7920,"Vocal model: unwa BS-Roformer Leap Xe (bs_leap_xe_voc.ckpt + leap_xe_config_voc.yaml, huggingface.co/pcunwa/BS-Roformer-Leap, folder Xe).…",https://mvsep.com/quality_checker/entry/10846
+11330,"MVSep Ensemble (vocals, instrum) (2026.11.20)",instrum: 18.7900; vocals: 12.4823,BSRoformer 124 bands and SubRoformer,https://mvsep.com/quality_checker/entry/11330
+10197,"BS Roformer 124 bands (2026.07.10, MVSep.com)",instrum: 18.6414; vocals: 12.3339,New vocals BS Roformer model with 124 bands,https://mvsep.com/quality_checker/entry/10197
+11329,"MVSep SubRoformer (vocals, instrumental)",instrum: 18.5409; vocals: 12.2332,"MVSep SubRoformer (vocals, instrumental) Inference chunk: 20 seconds",https://mvsep.com/quality_checker/entry/11329
+11422,"AE VocSep Phase 3 (Neural ERB Meta-Blender, 8-Model Public Ensemble)",instrum: 18.3537; vocals: 12.0463,"Time-frequency 48-ERB-band Dual-Head Neural Meta-Blender (pure-simplex, trained on unseen MoisesDB + 2026…",https://mvsep.com/quality_checker/entry/11422
+11136,7 model ensemble (ugamii) + github link,instrum: 18.2830; vocals: 11.9755,"https://github.com/ugamii/ugamii-vocal-ensemble bs roformer: leap xe, leap v1, resurrection 2, resurrection 1, anvuew…",https://mvsep.com/quality_checker/entry/11136
+11437,8 model ensemble - experimental (ugamii),instrum: 18.2974; vocals: 11.9900,https://github.com/ugamii/ugamii-vocal-ensemble (Experimental build - will be merged into GitHub once verified.) Models…,https://mvsep.com/quality_checker/entry/11437
+11465,"Leap Xe + SubRoformer Base, adaptive vocal blend v1",vocals: 11.9018,Vocals-only ensemble of BS-Roformer Leap Xe (overlap 4) and SubRoformer Base (2-second…,https://mvsep.com/quality_checker/entry/11465
+10847,"BS-RoFormer SW (6 stems), fp16, overlap 2",instrum: 17.5740; vocals: 11.2666; bass: 14.5643; drums: 14.0422; other: 8.6576,"BS-RoFormer SW (huggingface.co/enerjazzer/BS-ROFO-SW-Fixed, BS-Rofo-SW-Fixed.ckpt + .yaml), 4/6-stem preset runs it: fp16 autocast,…",https://mvsep.com/quality_checker/entry/10847
+11473,"MVSep SC-Former (4 stems, 2026.12.14)",instrum: 17.8476; vocals: 11.5402; bass: 15.5010; drums: 14.7440; other: 9.1230,"SC-Former Medium, 4 stems: bass, drums, vocals, other",https://mvsep.com/quality_checker/entry/11473
+11453,Tiramisu (4 stem),instrum: 18.2118; vocals: 11.9043; bass: 15.2157; drums: 14.7725; other: 9.5219,Left in the fridge overnight.,https://mvsep.com/quality_checker/entry/11453
+11432,disband.io,instrum: 18.0782; vocals: 11.7707; bass: 14.8046; drums: 14.3603; other: 9.0526,disband.io,https://mvsep.com/quality_checker/entry/11432
+10913,MLSLABS WCJ V2,instrum: 17.7038; vocals: 11.3963; bass: 14.8164; drums: 14.2893; other: 8.8537,mlslabs wuchengjia,https://mvsep.com/quality_checker/entry/10913
+10674,"Quatra - BS-RoFormer SW (MLX, 13.35 s / 75 % overlap / TTA)",instrum: 17.6734; vocals: 11.3659; bass: 14.7406; drums: 14.2026; other: 8.8068,"Apple Silicon MLX port of BS-RoFormer SW. Reference chunk 13.35 s, 75…",https://mvsep.com/quality_checker/entry/10674
+11292,Satolep SW-MLX O4 fp16 exact residual,instrum: 17.6520; vocals: 11.3446; bass: 14.6792; drums: 14.1276; other: 8.7263,"BS-RoFormer SW reimplemented in MLX Swift (Satolep). Overlap 4, fp16 on Apple…",https://mvsep.com/quality_checker/entry/11292
+11293,Satolep SW-MLX O4 TTA fp16 exact residual,instrum: 17.6708; vocals: 11.3633; bass: 14.6923; drums: 14.1492; other: 8.7476,BS-RoFormer SW reimplemented in MLX Swift (Satolep). Overlap 4 with TTA x3…,https://mvsep.com/quality_checker/entry/11293
+11420,disband.io,guitar: 9.1555; other: 16.1262,disband.io,https://mvsep.com/quality_checker/entry/11420
+9245,BS Roformer SW (UVR5.6),guitar: 9.0120; other: 15.9828,BS Roformer SW for UVR5.6 (max overlap),https://mvsep.com/quality_checker/entry/9245
+11256,Satolep SW-MLX O4 TTA fp16 exact residual,guitar: 9.1224; other: 16.0931,"BS-RoFormer SW (6 stems) ported to MLX Swift, Apple GPU fp16 (STFT/iSTFT…",https://mvsep.com/quality_checker/entry/11256
+11421,disband.io,piano: 7.9321; other: 20.2120,disband.io,https://mvsep.com/quality_checker/entry/11421
+9578,BS Roformer SW (UVR5.6),piano: 7.8031; other: 19.5824,BS Roformer SW for UVR5.6 (max overlap),https://mvsep.com/quality_checker/entry/9578
+9007,MVSep Strings BSRoformer (2025.09),strings: 5.4176; other: 16.3721,MVSep Strings BSRoformer (2025.09),https://mvsep.com/quality_checker/entry/9007
+10610,gilliaan_bsroformer_bowedstrings_v2,strings: 4.6863; other: 15.6039,OG config: Overlap 4,https://mvsep.com/quality_checker/entry/10610
+8933,MVSep Wind BS Roformer (2025.08),wind: 9.8225; other: 19.1965,MVSep Wind BS Roformer (2025.08),https://mvsep.com/quality_checker/entry/8933
+10701,bs_mega_53stem_wind_mvsep.ckpt,wind: 8.6291; other: 18.0031,https://huggingface.co/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/main/v1/bs_mega_53stem_wind_mvsep.ckpt,https://mvsep.com/quality_checker/entry/10701
+9570,Mel-RoFormer (Karaoke / Duet),lead: 11.0848; back: 7.1379; back-instrum: 16.4711,Trained in 2026/01 by Play da Segunda,https://mvsep.com/quality_checker/entry/9570
+8375,Bass Ensemble (SCNet XL + BS Roformer SW),bass: 14.8705,Bass Ensemble (SCNet XL + BS Roformer SW),https://mvsep.com/quality_checker/entry/8375
+8376,Drums Ensemble (MelBand + SCNet XL + BS Roformer SW),drums: 14.3505,Drums Ensemble (MelBand + SCNet XL + BS Roformer SW),https://mvsep.com/quality_checker/entry/8376

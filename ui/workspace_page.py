@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import traceback
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Qt, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -107,7 +108,7 @@ class _SeparationWorker(QObject):
 
     log_line = Signal(str)
     progress_changed = Signal(object)  # BatchProgress
-    track_completed = Signal(object)  # Path
+    track_completed = Signal(object)  # TrackResult
     finished = Signal(bool, str, list)  # (ok, summary, results)
 
     def __init__(self, runner: SeparationRunner, config: SeparationConfig) -> None:
@@ -121,7 +122,7 @@ class _SeparationWorker(QObject):
                 self.config,
                 log_cb=lambda msg: self.log_line.emit(msg),
                 progress_cb=lambda prog: self.progress_changed.emit(prog),
-                track_done_cb=lambda path: self.track_completed.emit(path),
+                track_done_cb=lambda result: self.track_completed.emit(result),
             )
             total_files = sum(len(r.generated_files) for r in results)
             midi_count = sum(
@@ -142,7 +143,7 @@ class _DirectMidiWorker(QObject):
 
     log_line = Signal(str)
     progress_changed = Signal(object)  # BatchProgress
-    track_completed = Signal(object)  # Path
+    track_completed = Signal(object)  # TrackResult
     finished = Signal(bool, str, list)  # (ok, summary, results)
 
     def __init__(self, runner: SeparationRunner, config: DirectMidiConfig) -> None:
@@ -156,7 +157,7 @@ class _DirectMidiWorker(QObject):
                 self.config,
                 log_cb=lambda msg: self.log_line.emit(msg),
                 progress_cb=lambda prog: self.progress_changed.emit(prog),
-                track_done_cb=lambda path: self.track_completed.emit(path),
+                track_done_cb=lambda result: self.track_completed.emit(result),
             )
             total_midis = sum(
                 1 for r in results for p in r.generated_files if Path(p).suffix.lower() in (".mid", ".midi")
@@ -168,6 +169,16 @@ class _DirectMidiWorker(QObject):
         except Exception as exc:
             summary = _log_worker_error(self.log_line.emit, exc)
             self.finished.emit(False, summary, [])
+
+
+def _format_folder_mtime(folder: Path) -> Tuple[str, str]:
+    """读取文件夹修改时间，返回 (展示文本, 悬停完整时间)。"""
+    try:
+        mtime = folder.stat().st_mtime
+    except OSError:
+        return "", ""
+    dt = datetime.fromtimestamp(mtime)
+    return dt.strftime("%Y-%m-%d %H:%M"), dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
 class _OutputResultCard(QFrame):
@@ -246,6 +257,19 @@ class _OutputResultCard(QFrame):
                 pills_flow.addWidget(btn)
             lay.addWidget(pills_wrap)
 
+        # 右下角：文件夹修改时间
+        folder_time_short, folder_time_full = _format_folder_mtime(entry.folder_path)
+        if folder_time_short:
+            bottom = QHBoxLayout()
+            bottom.setContentsMargins(0, 0, 0, 0)
+            bottom.addStretch()
+            self.time_label = QLabel(folder_time_short)
+            self.time_label.setObjectName("FaintHint")
+            self.time_label.setFont(resolve_serif_font(8.0))
+            self.time_label.setToolTip(f"文件夹修改时间：{folder_time_full}")
+            bottom.addWidget(self.time_label)
+            lay.addLayout(bottom)
+
 
 class WorkspacePage(QWidget):
     """分轨与扒谱主工作台：左侧三步走极简配置 + 右侧曲单/执行/成果快捷预览区。"""
@@ -296,6 +320,9 @@ class WorkspacePage(QWidget):
         self._is_running = False
 
         self._build_ui()
+        self._copy_log_reset_timer = QTimer(self)
+        self._copy_log_reset_timer.setSingleShot(True)
+        self._copy_log_reset_timer.timeout.connect(lambda: self.btn_copy_log.setText("复制日志"))
         self.refresh_model_readiness(auto_pick_if_needed=True, animate_context=False)
         self.refresh_output_workspace()
 
@@ -932,6 +959,13 @@ class WorkspacePage(QWidget):
         self.btn_refresh_results.clicked.connect(self.refresh_output_workspace)
         shelf_top.addWidget(self.btn_refresh_results)
 
+        self.btn_copy_log = QPushButton("复制日志")
+        self.btn_copy_log.setObjectName("SecondaryButton")
+        self.btn_copy_log.setStyleSheet("padding: 2px 9px; font-size: 11px;")
+        self.btn_copy_log.clicked.connect(self._copy_logs)
+        self.btn_copy_log.setVisible(False)
+        shelf_top.addWidget(self.btn_copy_log)
+
         self.btn_clear_log = QPushButton("清空日志")
         self.btn_clear_log.setObjectName("SecondaryButton")
         self.btn_clear_log.setStyleSheet("padding: 2px 9px; font-size: 11px;")
@@ -999,7 +1033,24 @@ class WorkspacePage(QWidget):
         is_res = str(tab_id) == "results"
         self.bottom_stack.setCurrentIndex(0 if is_res else 1)
         self.btn_refresh_results.setVisible(is_res)
+        self.btn_copy_log.setVisible(not is_res)
         self.btn_clear_log.setVisible(not is_res)
+
+    def _copy_logs(self) -> None:
+        """将当前运行日志全文复制到系统剪贴板，并在按钮上给出短暂反馈。"""
+        if self.btn_copy_log.minimumWidth() == 0 and self.btn_copy_log.width() > 0:
+            # 锁定原宽度，避免切换提示文案时引起右侧“清空日志”按钮左右跳动
+            self.btn_copy_log.setMinimumWidth(self.btn_copy_log.width())
+        text = self.log_console.toPlainText()
+        if not text:
+            self.btn_copy_log.setText("暂无日志")
+            self._copy_log_reset_timer.start(1500)
+            return
+        clipboard = QGuiApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text)
+        self.btn_copy_log.setText("已复制")
+        self._copy_log_reset_timer.start(1500)
 
     def _on_output_dir_edited(self) -> None:
         out_str = self.output_dir_edit.text().strip()
@@ -1603,8 +1654,9 @@ class WorkspacePage(QWidget):
         self._queued_files.clear()
         self._render_queue()
 
-    def _on_track_completed(self, finished_path: object) -> None:
-        target = Path(str(finished_path)).resolve()
+    def _on_track_completed(self, track_result: object) -> None:
+        src_file = getattr(track_result, "input_file", track_result)
+        target = Path(str(src_file)).resolve()
         matched_row = next(
             (idx for idx, p in enumerate(self._queued_files) if p.resolve() == target),
             -1,
@@ -1614,6 +1666,11 @@ class WorkspacePage(QWidget):
             self._queued_files.pop(matched_row)
             self._render_queue()
             self.append_log(f"[完成] 《{target.name}》处理完成，已自动移出曲目单")
+
+        if hasattr(track_result, "generated_files"):
+            latest_midi_entry = self._record_batch_outputs([track_result], clear_previous_fresh=False)
+            if latest_midi_entry is not None:
+                self._show_quick_preview_banner(latest_midi_entry)
 
     def _render_queue(self) -> None:
         self.queue_list.clear()
@@ -1831,6 +1888,10 @@ class WorkspacePage(QWidget):
         self.status_pct_label.setText("0%")
         self.status_label.setText(initial_status)
         self.quick_preview_banner.setVisible(False)
+        if any(old.is_fresh for old in self._session_outputs):
+            for old in self._session_outputs:
+                old.is_fresh = False
+            self.refresh_output_workspace()
         self._set_running_state(True)
         self._thread.start()
 
@@ -1848,11 +1909,30 @@ class WorkspacePage(QWidget):
             f"[{prog.track_index}/{prog.total_tracks}] {prog.track_name} · {prog.stage_title}"
         )
 
-    def _record_batch_outputs(self, results: list) -> Optional[WorkspaceOutputEntry]:
+    def _show_quick_preview_banner(self, entry: WorkspaceOutputEntry) -> None:
+        """更新快捷预览横幅，提示刚产出 MIDI 的曲目。"""
+        if entry.primary_midi is None:
+            return
+        self._last_midi_path = entry.primary_midi
+        self._last_midi_ref_audio = entry.reference_audio
+        self.quick_preview_label.setText(
+            f"✓ 《{entry.song_title}》已转出 MIDI 乐谱，可立即试听与快速修音"
+        )
+        if not self.quick_preview_banner.isVisible():
+            self.quick_preview_banner.setVisible(True)
+            fade_in_widget(self.quick_preview_banner, duration=200)
+
+    def _record_batch_outputs(
+        self,
+        results: list,
+        *,
+        clear_previous_fresh: bool = True,
+    ) -> Optional[WorkspaceOutputEntry]:
         """将刚完成的作业结果整理为成果卡片并置顶显示。"""
-        # 取消旧条目的“刚完成”高亮
-        for old in self._session_outputs:
-            old.is_fresh = False
+        if clear_previous_fresh:
+            # 取消旧条目的“刚完成”高亮
+            for old in self._session_outputs:
+                old.is_fresh = False
 
         latest_with_midi: Optional[WorkspaceOutputEntry] = None
         for item in results or []:
@@ -1869,7 +1949,11 @@ class WorkspacePage(QWidget):
             ref_audio = Path(src_in) if src_in and Path(src_in).is_file() else (
                 find_matching_reference_audio(primary_midi) if primary_midi else None
             )
-            out_folder = Path(getattr(item, "output_dir", gen[0].parent))
+            out_folder = Path(
+                getattr(item, "track_output_dir", None)
+                or getattr(item, "output_dir", None)
+                or gen[0].parent
+            )
             song_title = Path(src_in).stem if src_in else out_folder.name
 
             entry = WorkspaceOutputEntry(
@@ -1903,13 +1987,7 @@ class WorkspacePage(QWidget):
             latest_midi_entry = self._record_batch_outputs(results)
             self.right_bottom_tabs.set_current_value("results", emit=True, animate=True)
             if latest_midi_entry is not None and latest_midi_entry.primary_midi is not None:
-                self._last_midi_path = latest_midi_entry.primary_midi
-                self._last_midi_ref_audio = latest_midi_entry.reference_audio
-                self.quick_preview_label.setText(
-                    f"✓ 《{latest_midi_entry.song_title}》已转出 MIDI 乐谱，可立即试听与快速修音"
-                )
-                self.quick_preview_banner.setVisible(True)
-                fade_in_widget(self.quick_preview_banner, duration=200)
+                self._show_quick_preview_banner(latest_midi_entry)
             else:
                 self.quick_preview_banner.setVisible(False)
                 QMessageBox.information(self, "处理完成", summary)

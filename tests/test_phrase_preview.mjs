@@ -96,3 +96,18 @@ const quick = phrasePlayer(app,()=>short,()=>{});
 await quick.play();
 quick.pause();
 assert.deepEqual(times.map(t=>Math.round(1000*t)),[0,50]);
+
+// 画面先到尾部时不能提前停止合成器。
+let paintFrame;
+globalThis.requestAnimationFrame = fn => { paintFrame = fn; return 1; };
+app.audioEngine.displayTime = t => clock.currentTime + (Number.isFinite(t) ? .03 : 0);
+b.cursor = .75;
+await player.play();
+clock.currentTime += .23;
+paintFrame(1000);
+assert.equal(b.cursor, 1);
+assert.equal(player.playing, true);
+clock.currentTime += .03;
+paintFrame(1030);
+assert.equal(player.playing, false);
+assert.equal(b.cursor, 0);

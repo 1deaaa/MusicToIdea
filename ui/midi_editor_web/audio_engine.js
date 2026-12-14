@@ -46,6 +46,7 @@ export class MidiAudioEngine {
     this._anchorSongTime = 0.0;
     this._lastOutputTime = 0;
     this._displayClock = null;
+    this._framePeriod = 1 / 60;
     this._loopTails = [];
     this._lastScheduledSongTime = 0.0;
     this._schedulerTimer = null;
@@ -169,7 +170,7 @@ export class MidiAudioEngine {
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const arrayBuf = await resp.arrayBuffer();
       this.synth.stopAll(true);
-      await this.synth.soundBankManager.addSoundBank(arrayBuf, "main");
+      await this._installSoundBank(arrayBuf);
       this.sfLoaded = true;
       this.activeSoundFontId = sfMeta.id || sfMeta.filename;
       this.activeSoundFontLabel = sfMeta.label || sfMeta.filename;
@@ -188,6 +189,20 @@ export class MidiAudioEngine {
         this.activeSoundFontLabel = "内置基础音色";
       }
       this._onStatusChange(this.sfLoaded ? "ready" : "fallback", this.sfLoaded ? this.activeSoundFontLabel : fallback);
+    }
+  }
+
+  async _installSoundBank(buffer) {
+    // 大音源在 Worklet 线程解析，实时渲染期间阻塞会让 Qt 的输出时间戳持续错位。
+    const ctx = this.ctx;
+    const running = ctx.state === "running";
+    if (running) await ctx.suspend();
+    try {
+      await this.synth.soundBankManager.addSoundBank(buffer, "main");
+    } finally {
+      this._displayClock = null;
+      this._lastOutputTime = 0;
+      if (running && ctx.state === "suspended") await ctx.resume();
     }
   }
 
@@ -293,13 +308,15 @@ export class MidiAudioEngine {
     const render = ctx.currentTime;
     const stamp = ctx.getOutputTimestamp?.();
     const age = stamp ? (performance.now() - stamp.performanceTime) / 1000 : NaN;
-    let time;
+    const latency = (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+    let time = render - latency;
     // Qt 在部分设备上返回即将输出的采样点。允许短距离反推，避免在两套延迟估计间跳动。
     if (ctx.state === "running" && stamp?.contextTime > 0 && stamp.performanceTime > 0 &&
         age >= -.02 && age < .25 && stamp.contextTime <= render) {
-      time = stamp.contextTime + age;
-    } else {
-      time = render - (ctx.baseLatency || 0) - (ctx.outputLatency || 0);
+      const sample = stamp.contextTime + age;
+      // 时间戳可能持续更新但基准已错位。允许一个缓冲周期的抖动，避免错误基准长期生效。
+      const tolerance = Math.max(.015, ctx.baseLatency || 0, latency * .25);
+      if (!ctx.outputLatency || Math.abs(time - sample) <= tolerance) time = sample;
     }
     return Math.min(render, Math.max(0, time));
   }
@@ -333,16 +350,24 @@ export class MidiAudioEngine {
       time = Math.min(this.ctx.currentTime, predicted + Math.max(-limit, Math.min(limit, correction)));
     }
     this._displayClock = {frameMs, time, offset, previous:continuous ? last.offset : offset};
-    return time;
+    if (this.ctx.state !== "running") return time;
+    // Qt 窗口在 60 Hz 下读回的画面滞后约 30–42 毫秒，按约两帧预测。
+    // 只预测显示位置，绝不把提前量写回时钟。长帧不参与刷新周期估计。
+    if (continuous && dt >= .003 && dt <= .020) {
+      this._framePeriod += (dt - this._framePeriod) * .06;
+    }
+    return time + Math.min(.036, this._framePeriod * 2.2);
   }
 
   getPlayheadTime(frameMs) {
     if (!this.isPlaying || !this.ctx) return this.playheadTime;
     const now = this.displayTime(frameMs);
-    this._discardPlayedTails(now);
-    const tail = this._loopTails[0];
+    // 视觉预判跨过循环边界时，仍保留设备正在播放的尾段供暂停定位。
+    if (!Number.isFinite(frameMs)) this._discardPlayedTails(now);
+    const tail = this._loopTails.find(part => now < part.until);
     if (tail) return Math.min(tail.end, tail.song + Math.max(0, now - tail.start) * tail.rate);
-    return this._songAt(now);
+    const song = this._songAt(now);
+    return this._loopEnabled && Number.isFinite(frameMs) ? Math.min(song, this._loopEnd) : song;
   }
 
   _discardPlayedTails(now) {

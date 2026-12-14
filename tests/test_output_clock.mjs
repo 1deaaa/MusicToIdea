@@ -35,6 +35,17 @@ audio.pause();
 ctx.currentTime += 1;
 near(audio.getPlayheadTime(),4.1725);
 
+// 大音源解析后，时间戳仍在逐帧更新，却比音频渲染位置落后约 680 毫秒。
+const stale = new MidiAudioEngine();
+stale.ctx = {state:"running", currentTime:50.05, baseLatency:.01, outputLatency:.04,
+  getOutputTimestamp:()=>({contextTime:49.37,performanceTime:performance.now()})};
+near(stale.outputTime(),50);
+// 有设备延迟报告支持的高延迟输出仍要按真实采样时刻跟随。
+stale.ctx.currentTime = 51.05;
+stale.ctx.outputLatency = .35;
+stale.ctx.getOutputTimestamp = () => ({contextTime:50.71,performanceTime:performance.now()});
+near(stale.outputTime(),50.71);
+
 // 在 Node 中加载与 Qt 相同的处理器，模拟暂停前已经入队的未来音符。
 globalThis.currentTime = 1;
 globalThis.sampleRate = 48000;
@@ -67,7 +78,7 @@ near(events[0].when,2.012);
 
 // 渲染已回到循环开头时，设备仍在播放上一轮的末尾。
 const loop = new MidiAudioEngine();
-loop.ctx = {currentTime:5, baseLatency:.01, outputLatency:.04};
+loop.ctx = {currentTime:5, baseLatency:.01, outputLatency:.04, state:"running"};
 loop.bindCallbacks({getDocument:()=>({duration:10,tracks:[]})});
 loop.isPlaying = true;
 loop._anchorCtxTime = 4;
@@ -76,6 +87,8 @@ loop.setLoop(true,1,2);
 loop._schedulerTick();
 near(loop.getPlayheadTime(),1.95);
 loop.ctx.currentTime = 5.055;
+// 画面预判下一轮时，不得把暂停和定位也带到下一轮。
+near(loop.getPlayheadTime(1000),1.029);
 near(loop.getPlayheadTime(),2);
 loop.ctx.currentTime = 5.08;
 near(loop.getPlayheadTime(),1.018);
@@ -103,12 +116,14 @@ try {
     now = frame + (i%2 ? 15 : 1);
     const shown = display.getPlayheadTime(frame);
     if(i) near(shown-last,.016);
-    if(i>60) near(shown,(frame+8-46)/1000);
+    // 16 毫秒一帧时，按约 35 毫秒的窗口呈现时间校准。
+    if(i>60) near(shown,(frame+8-46+35)/1000);
     last = shown;
   }
   // 掉帧后直接对齐，160 Hz 下精细移动。中途定位不沿用上一段的谱面位置。
   now = 4000;
-  near(display.getPlayheadTime(now),3.954);
+  near(display.getPlayheadTime(now),3.989);
+  near(display.getPlayheadTime(),3.954);
   display.bindCallbacks({getDocument:()=>({duration:180,tracks:[]})});
   display.seek(80);
   near(display.getPlayheadTime(now),80);
@@ -119,7 +134,8 @@ try {
     if(i>12) near(shown-last,.00625);
     last = shown;
   }
-  near(last,89.9445);
+  // 160 Hz 下画面提前量缩短到约 14 毫秒。
+  near(last,89.95825);
 
   // 个别输出时间戳暂时跑到渲染头，随后设备回报恢复。画面不应先冲再停。
   const steady = display.ctx.getOutputTimestamp;
@@ -131,7 +147,7 @@ try {
     near(shown-last,.00625);
     last = shown;
   }
-  near(last,90.242);
+  near(last,90.25575);
 
   // 设备持续增加 60 毫秒延迟时，画面只能减速校准，不能后退或长期失去同步。
   display.ctx.getOutputTimestamp = () => ({contextTime:(now-110)/1000, performanceTime:now-4});
@@ -141,12 +157,19 @@ try {
     assert.ok(shown > last && shown-last <= .00751);
     last = shown;
   }
-  near(last,91.682);
+  near(last,91.69575);
 
   // KA13 回报的输出采样点偶尔比查询时刻晚几毫秒，需要向前换算到当前时刻。
   now += 500;
   display.ctx.getOutputTimestamp = () => ({contextTime:(now-38)/1000, performanceTime:now+8});
-  near(display.getPlayheadTime(now),92.242);
+  near(display.getPlayheadTime(now),92.25575);
+  near(display.getPlayheadTime(),92.242);
+  display.setPlaybackRate(.5);
+  now += 500;
+  near(display.getPlayheadTime(now) - display.getPlayheadTime(),.006875);
+  const audible = display.getPlayheadTime();
+  display.pause();
+  near(display.getPlayheadTime(now),audible);
 } finally {
   Object.defineProperty(globalThis,"performance",{configurable:true,value:hostClock});
 }

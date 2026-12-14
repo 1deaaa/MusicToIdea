@@ -80,8 +80,9 @@ export function phrasePlayer(app, current, paint, mode = () => "solo") {
     }
     function tick(frameMs) {
       if (audio.isPlaying) return pause();
-      draft.cursor = clock(frameMs);
-      if (draft.cursor >= length) {
+      draft.cursor = Math.min(length, clock(frameMs));
+      // 画面可以提前到终点，声音仍需完整播完最后一击。
+      if (draft.cursor >= length && clock() >= length) {
         pause();
         draft.cursor = 0;
         paint(false);

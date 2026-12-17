@@ -20,7 +20,7 @@ export function mixTracks(app, draft, original) {
     const shift = start - draft.origin;
     const notes = draft.notes.map(n => ({...n,start:n.start+shift,end:n.end+shift}));
     mix.push({...expression(draft.params,shift),program:replace ? draft.track.program : program, is_drum, notes,
-      volume:replace ? draft.track.volume : 100});
+      pan:replace ? draft.track.pan : 0, volume:replace ? draft.track.volume : 100});
   }
   return {tracks:mix, start};
 }

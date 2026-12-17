@@ -1793,6 +1793,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.ownership import resolve_brass
     from core.midi.held import HeldReview
+    from core.midi.residual_piano import review_piano
     from core.midi.recovery import recover_missing
     from core.midi.review import ReviewedScore
     from core.midi.stereo import stereo_candidates
@@ -1888,6 +1889,12 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 records["held"] = parked
                 if log_cb:
                     log_cb(f"    [MIDI] 证据较弱或疑似加倍的短音 {len(parked)} 个已静默保留，可在钢琴窗恢复原轨")
+        if stereo and not ensemble and paths.get("piano") and paths.get("other"):
+            tracks, residual = review_piano(tracks, mix, side_hits)
+            if residual:
+                records.setdefault("held", []).extend(residual)
+                if log_cb:
+                    log_cb(f"    [MIDI] 其他伴奏里有 {len(residual)} 个钢琴音在原曲中没找到对应起音，已暂存，可试听恢复。")
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

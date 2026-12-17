@@ -1,7 +1,9 @@
+import { Mixer } from "./mixer.js";
 import { timeline } from "./meter.js";
 import { bindReview } from "./review.js";
 import { expression } from "./automation.js";
 import { showPhrase } from "./phrase_preview.js";
+import { hydrateIcons, iconHtml, setIconButton } from "./icons.js";
 /**
  * Music2Idea · 校谱试听台主控逻辑与 PySide6 QWebChannel / m2i 双向桥接
  */
@@ -152,6 +154,7 @@ class ScoreEditorApp {
     this._trackGlowLevels = [];
     this._meterRafId = 0;
     this._bindDomRefs();
+    hydrateIcons(document);
     this._initInstrumentModal();
 
     this.roll = new PianoRollRenderer({
@@ -163,6 +166,7 @@ class ScoreEditorApp {
 
     this._wireCallbacks();
     this._bindControls();
+    this.mixer = new Mixer(this, TRACK_COLORS);
     this._bindHorizontalScrollbar();
     this._bindKeyboard();
     this._startClockTicker();
@@ -378,10 +382,10 @@ class ScoreEditorApp {
       const btn = document.createElement("button");
       btn.className = `inst-option ${isCurrent ? "current" : ""}`;
       btn.title = `${item.name} (${item.en})`;
-      btn.innerHTML = `<span class="inst-opt-name">${escapeHtml(item.name)}</span><span class="inst-opt-aud" title="试听此音色">▶</span>`;
+      btn.innerHTML = `<span class="inst-opt-name">${escapeHtml(item.name)}</span><span class="inst-opt-aud" title="试听此音色">${iconHtml("play", "ui-ico-xs")}</span>`;
 
       btn.addEventListener("click", (e) => {
-        if (e.target.classList.contains("inst-opt-aud")) {
+        if (e.target.closest(".inst-opt-aud")) {
           e.stopPropagation();
           this.audioEngine.auditionNote(item.isDrum ? 38 : 60, 102, item.program, item.isDrum, 0.42);
           return;
@@ -761,6 +765,7 @@ class ScoreEditorApp {
 
     this.el.sliderMidiVol.addEventListener("input", () => {
       this.audioEngine.setMixer({ midiVolume: Number(this.el.sliderMidiVol.value) / 100 });
+      this._scheduleUiContextSync();
     });
 
     this.el.sliderAudioVol.addEventListener("input", () => {
@@ -773,14 +778,8 @@ class ScoreEditorApp {
     // 一键重置全部静音与独奏
     this.el.btnResetMs.addEventListener("click", () => {
       if (!this.doc || !Array.isArray(this.doc.tracks)) return;
-      for (const tr of this.doc.tracks) {
-        tr.muted = false;
-        tr.solo = false;
-      }
-      this.review.refresh();
-      this.audioEngine.syncTrackMuteSolo({ force: true });
-      this._renderTrackList();
-      this.roll.requestRender();
+      if (this.doc.tracks.length) this.mixer.run("apply",
+        this.doc.tracks.map((_,track) => ({track,muted:false,solo:false})));
       this.showToast("已恢复全部乐器轨发声");
     });
 
@@ -817,6 +816,8 @@ class ScoreEditorApp {
 
   _bindKeyboard() {
     window.addEventListener("keydown", (e) => {
+      if (e.code === "F3") { e.preventDefault(); this.mixer.open(this.mixer.panel.hidden); return; }
+      if (e.code === "Escape" && !this.mixer.panel.hidden) { this.mixer.open(false); return; }
       const tag = (e.target?.tagName || "").toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
 
@@ -954,7 +955,12 @@ class ScoreEditorApp {
 
   _syncMaximizeButton(active) {
     this.isMaximized = Boolean(active);
-    this.el.btnMaximize.textContent = this.isMaximized ? "❐ 还原" : "⛶ 最大化";
+    setIconButton(
+      this.el.btnMaximize,
+      this.isMaximized ? "restore" : "maximize",
+      this.isMaximized ? "还原" : "最大化",
+      { extraClass: "ui-ico-sm" }
+    );
     this.el.btnMaximize.classList.toggle("btn-ink", this.isMaximized);
     this.el.btnMaximize.classList.toggle("btn-secondary", !this.isMaximized);
   }
@@ -965,12 +971,13 @@ class ScoreEditorApp {
       b.classList.toggle("active", b.dataset.listen === clean);
     });
     this.audioEngine.setMixer({ listenMode: clean });
+    this._scheduleUiContextSync();
   }
 
   _updateAudioBindingUi() {
     if (this.audioBound && this.audioMeta) {
       const shortName = this.audioMeta.name.length > 16 ? `${this.audioMeta.name.slice(0, 15)}…` : this.audioMeta.name;
-      this.el.btnBindAudio.textContent = `♪ ${shortName}`;
+      setIconButton(this.el.btnBindAudio, "note", shortName, { extraClass: "ui-ico-xs" });
       this.el.btnBindAudio.title = `已绑定对照原声：${this.audioMeta.path}\n点击可更换其他音频，切至「MIDI + 原声」即可边听原声边修音`;
       this.el.audioVolWrap.classList.remove("hidden");
     } else {
@@ -990,6 +997,7 @@ class ScoreEditorApp {
     this._scoreId = data.score_id;
     this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
+    this.mixer.reset();
     this.roll.agentIds.clear();
     this.review.refresh(true);
     this.audioMeta = data.audio || null;
@@ -1034,6 +1042,7 @@ class ScoreEditorApp {
     this._updateCountsUi();
     this._updateUndoRedoButtons();
     this.audioEngine.syncTrackMuteSolo({ force: true });
+    this._scheduleUiContextSync(true);
     // 默认聚焦第一条未静音的主奏轨，若存在智能静音的辅助轨给予温和提示
     const firstActiveIdx = (this.doc?.tracks || []).findIndex((t) => !t.muted);
     if (firstActiveIdx > 0) {
@@ -1154,7 +1163,8 @@ class ScoreEditorApp {
     this.nextNoteId = Math.max(this.nextNoteId, maxId);
   }
 
-  _renderTrackList() {
+  _renderTrackList({keepMixer = false} = {}) {
+    if (!keepMixer) this.mixer?.render();
     const container = this.el.trackList;
     const prevScrollTop = container.scrollTop;
     container.innerHTML = "";
@@ -1224,10 +1234,10 @@ class ScoreEditorApp {
           ${auxBadgeHtml}
           ${volChipHtml}
           <span class="track-count">${tr.notes.length}</span>
-          <button class="track-del-btn" data-act="delete" title="删除此乐器轨 (可 Ctrl+Z 撤销)">×</button>
+          <button class="track-del-btn" data-act="delete" title="删除此乐器轨 (可 Ctrl+Z 撤销)">${iconHtml("close", "ui-ico-xs")}</button>
         </div>
         <div class="track-bottom">
-          <button class="track-inst-pill" data-act="pick-inst" title="点击切换此轨乐器音色">${escapeHtml(programShortName(tr.program, tr.is_drum))} ▾</button>
+          <button class="track-inst-pill" data-act="pick-inst" title="点击切换此轨乐器音色"><span>${escapeHtml(programShortName(tr.program, tr.is_drum))}</span>${iconHtml("chevron_down", "ui-ico-xs")}</button>
           <div class="track-ms">
             <button class="ms-btn ${tr.muted ? "muted" : ""}" data-act="mute" title="静音此轨">M</button>
             <button class="ms-btn ${tr.solo ? "solo" : ""}" data-act="solo" title="独奏此轨">S</button>
@@ -1241,32 +1251,12 @@ class ScoreEditorApp {
       const volValEl = item.querySelector(".track-vol-val");
       const volLblEl = item.querySelector(".track-vol-lbl");
       if (volSlider) {
-        const applyVol = (nextVal) => {
-          const clean = Math.max(0, Math.min(150, Math.round(Number(nextVal) || 0)));
-          tr.volume = clean;
-          volSlider.value = String(clean);
-          if (volValEl) volValEl.textContent = `${clean}%`;
-          this.audioEngine.syncTrackVolume(idx);
-        };
-        volSlider.addEventListener("pointerdown", (e) => e.stopPropagation());
-        volSlider.addEventListener("click", (e) => e.stopPropagation());
-        volSlider.addEventListener("input", (e) => {
-          e.stopPropagation();
-          applyVol(e.target.value);
-        });
-        volSlider.addEventListener("dblclick", (e) => {
-          e.stopPropagation();
-          applyVol(100);
-          this.showToast(`「${tr.name}」音量已重置为 100%`);
-        });
-        if (volLblEl) {
-          volLblEl.addEventListener("click", (e) => e.stopPropagation());
-          volLblEl.addEventListener("dblclick", (e) => {
-            e.stopPropagation();
-            applyVol(100);
-            this.showToast(`「${tr.name}」音量已重置为 100%`);
-          });
+        this.mixer.bind(volSlider,idx,"volume",v => { volValEl.textContent = v+"%"; });
+        for (const target of [volSlider,volLblEl]) {
+          if (!target) continue;
+          target.onclick = target.onpointerdown = e => e.stopPropagation();
         }
+        if (volLblEl) volLblEl.ondblclick = volSlider.ondblclick;
       }
 
       const glowEl = item.querySelector(".track-play-glow");
@@ -1283,7 +1273,7 @@ class ScoreEditorApp {
       });
 
       item.addEventListener("click", (ev) => {
-        const act = ev.target?.dataset?.act;
+        const act = ev.target?.closest?.("[data-act]")?.dataset?.act;
         if (act === "delete") {
           ev.stopPropagation();
           this.deleteTrack(idx);
@@ -1296,24 +1286,10 @@ class ScoreEditorApp {
           this.openInstrumentPicker("change", idx);
           return;
         }
-        if (act === "mute") {
+        if (act === "mute" || act === "solo") {
           ev.stopPropagation();
-          tr.muted = !tr.muted;
-          if (tr.muted) tr.solo = false;
-          this.review.refresh();
-          this.audioEngine.syncTrackMuteSolo();
-          this._renderTrackList();
-          this.roll.requestRender();
-          return;
-        }
-        if (act === "solo") {
-          ev.stopPropagation();
-          tr.solo = !tr.solo;
-          if (tr.solo) tr.muted = false;
-          this.review.refresh();
-          this.audioEngine.syncTrackMuteSolo();
-          this._renderTrackList();
-          this.roll.requestRender();
+          const key = act === "mute" ? "muted" : "solo";
+          this.mixer.run("apply",[{track:idx,[key]:!tr[key]}]);
           return;
         }
         if (act === "vol-row" || act === "vol-slider" || act === "vol-reset") {
@@ -1829,7 +1805,17 @@ class ScoreEditorApp {
     button.setAttribute("aria-busy", String(loading));
     button.classList.toggle("playing", playing && !loading);
     button.title = loading ? "正在加载音源，请稍候" : "播放 / 暂停 (Space)";
-    button.textContent = loading ? "加载中" : playing ? "⏸ 暂停" : "▶ 试听";
+    const modeKey = loading ? "loading" : playing ? "pause" : "play";
+    if (button.dataset.playMode !== modeKey) {
+      button.dataset.playMode = modeKey;
+      if (loading) {
+        button.textContent = "加载中";
+      } else {
+        setIconButton(button, playing ? "pause" : "play", playing ? "暂停" : "试听", {
+          extraClass: "ui-ico-sm",
+        });
+      }
+    }
     this._syncFollowButton(this.roll?.followPlayhead ?? true);
   }
 
@@ -1937,10 +1923,18 @@ class ScoreEditorApp {
 
   undo() {
     if (this.undoStack.length === 0 || !this.doc) return;
+    if (this.undoStack.at(-1)?.mix) {
+      this.redoStack.push(this.mixer.snapshot());
+      this.mixer.restore(this.undoStack.pop());
+      this._updateUndoRedoButtons();
+      return;
+    }
     this.redoStack.push(this._captureSnapshot());
     const prev = JSON.parse(this.undoStack.pop());
     this.doc.tempo_grid = prev.tempo_grid;
     this.doc.tracks = prev.tracks;
+    this.mixer.changed();
+    this.audioEngine.syncTrackMuteSolo({force:true});
     if (prev.held) this.doc.review.held = prev.held;
     this._recalcDuration();
     this.activeTrackIndex = Math.min(prev.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
@@ -1959,10 +1953,18 @@ class ScoreEditorApp {
 
   redo() {
     if (this.redoStack.length === 0 || !this.doc) return;
+    if (this.redoStack.at(-1)?.mix) {
+      this.undoStack.push(this.mixer.snapshot());
+      this.mixer.restore(this.redoStack.pop());
+      this._updateUndoRedoButtons();
+      return;
+    }
     this.undoStack.push(this._captureSnapshot());
     const next = JSON.parse(this.redoStack.pop());
     this.doc.tempo_grid = next.tempo_grid;
     this.doc.tracks = next.tracks;
+    this.mixer.changed();
+    this.audioEngine.syncTrackMuteSolo({force:true});
     if (next.held) this.doc.review.held = next.held;
     this._recalcDuration();
     this.activeTrackIndex = Math.min(next.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
@@ -1998,6 +2000,7 @@ class ScoreEditorApp {
   _markDirty(dirty) {
     if (dirty && this.doc) {
       this.doc.edit_version = crypto.randomUUID();
+      this.mixer.invalidate();
       this.review.refresh();
       this._scheduleUiContextSync(true);
     }
@@ -2049,7 +2052,7 @@ class ScoreEditorApp {
       this.el.btnReveal.disabled = false;
       this._markDirty(false);
       this.setStatus(`已保存至 ${res.file_name} (${res.saved_at})`);
-      this.showToast(`✓ 已保存 ${res.file_name}`);
+      this.showToast(`已保存 ${res.file_name}`, "check");
       return true;
     } catch (err) {
       this.showToast(`保存失败：${err.message}`);
@@ -2091,6 +2094,7 @@ class ScoreEditorApp {
           }
         }
       }
+      this.mixer.meter(now,this._trackGlowLevels);
       this._meterRafId = requestAnimationFrame(step);
     };
     this._meterRafId = requestAnimationFrame(step);
@@ -2127,6 +2131,7 @@ class ScoreEditorApp {
     if (includeDocument && this.doc) {
       payload.document = this.doc;
     }
+    if (this.doc) payload.mixer = this.mixer.report();
     return payload;
   }
 
@@ -2205,6 +2210,7 @@ class ScoreEditorApp {
       return;
     }
 
+    if (action === "mix") return this.mixer.remote(params);
     if (action === "restore_held") return this.review.held.remote(params, true);
     if (action === "preview_held") return this.review.held.remote(params);
     if (action === "focus_range") {
@@ -2354,8 +2360,12 @@ class ScoreEditorApp {
         name: String(rt.name || `Track ${idx + 1}`),
         program: Math.max(0, Math.min(127, Math.round(Number(rt.program || 0)))),
         is_drum: !!rt.is_drum,
-        muted: !!rt.muted,
-        solo: false,
+        // 全谱精修按原轨顺序重建，保留正在对比的混音设置。
+        muted: this.doc.tracks[idx]?.muted ?? !!rt.muted,
+        solo: this.doc.tracks[idx]?.solo ?? false,
+        volume: this.doc.tracks[idx]?.volume ?? 100,
+        pan: this.doc.tracks[idx]?.pan ?? 0,
+        mixRef: this.doc.tracks[idx]?.mixRef,
         is_aux: !!rt.is_aux,
         aux_reason: String(rt.aux_reason || ""),
         role: String(rt.role || (rt.is_drum ? "drums" : "other")),
@@ -2387,9 +2397,13 @@ class ScoreEditorApp {
     }
   }
 
-  showToast(text) {
+  showToast(text, iconName = "") {
     const el = this.el.toast;
-    el.textContent = text;
+    if (iconName) {
+      setIconButton(el, iconName, text, { extraClass: "ui-ico-sm" });
+    } else {
+      el.textContent = text;
+    }
     el.classList.remove("hidden");
     requestAnimationFrame(() => el.classList.add("visible"));
     clearTimeout(this._toastTimer);

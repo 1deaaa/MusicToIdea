@@ -193,7 +193,9 @@ def held_review(score, args):
             dict(
                 row,
                 reason_text=(
-                    "疑似高音加倍，管乐分轨较弱，其他声部已有同音"
+                    "其他伴奏里的钢琴音，原曲前后 100 毫秒内没有检测到同音高起音"
+                    if row.get("reason") == "other_piano"
+                    else "疑似高音加倍，管乐分轨较弱，其他声部已有同音"
                     if row.get("reason") == "upper_double"
                     else "原曲和分轨均弱"
                 ),
@@ -231,8 +233,9 @@ def held_review(score, args):
         lines.append(f"文档版本 {score.document_version}")
     for r in page:
         status = "需重新定位" if r["conflict"] else f"轨 {r['track']}"
+        evidence = "" if r.get("reason") == "other_piano" else f" 证据 {r['mix']:.4f}/{r['stem']:.4f}"
         lines.append(
-            f"{r['id']} {r['position']} {r['source']}（{status}）{r['name']} {r['start']:.3f}–{r['end']:.3f}s 力度 {r['velocity']} 证据 {r['mix']:.4f}/{r['stem']:.4f} · {r['reason_text']}"
+            f"{r['id']} {r['position']} {r['source']}（{status}）{r['name']} {r['start']:.3f}–{r['end']:.3f}s 力度 {r['velocity']}{evidence} · {r['reason_text']}"
         )
     if args.preview or args.restore:
         if not score.live_client or not page:

@@ -559,6 +559,7 @@ class MidiEditorSessionState:
         self._score_id = secrets.token_hex(12)
         self._drafts = []
         self._selection_snapshots.clear()
+        self._ui_context.pop("mixer", None)
         self._ui_context.update(
             selected_note_ids=[], active_track_index=0, previews=[], playhead_sec=0.0,
             loop={"enabled": False, "start": 0.0, "end": 0.0},
@@ -649,6 +650,8 @@ class MidiEditorSessionState:
             # 若前端附带未保存的最新文档副本，同步更新内存文档以便 m2i 实时读取未落盘修改
             if isinstance(payload.get("document"), dict) and "tracks" in payload["document"]:
                 self._document = payload["document"]
+            if isinstance(payload.get("mixer"), dict):
+                self._ui_context["mixer"] = payload["mixer"]
             self._ui_context["updated_at"] = round(time.time(), 3)
             snap = self._build_ui_context_view_locked()
 
@@ -719,6 +722,7 @@ class MidiEditorSessionState:
             "active_track_index": int(base.get("active_track_index") or 0),
             "selected_note_ids": list(base.get("selected_note_ids") or []),
             "previews": list(base.get("previews") or []),
+            "mixer": base.get("mixer"),
             "playhead_sec": float(base.get("playhead_sec") or 0.0),
             "loop": dict(base.get("loop") or {"enabled": False, "start": 0.0, "end": 0.0}),
             "snapshot_id": snapshot_id if (snapshot_id and snapshot_id in self._selection_snapshots) else None,

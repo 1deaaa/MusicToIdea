@@ -23,4 +23,9 @@ models/.preferred_variants.json
 .music2idea/
 projects/
 launcher/
+# 研究笔记、评测脚本和结果表随仓库保存，下载的论文留在本地。
+/review/agent-mixing/papers/
+/models/*.pt
+/models/*.pth
+/models/*.onnx
 docs/promo

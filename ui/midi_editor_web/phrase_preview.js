@@ -1,6 +1,7 @@
 import { savedPhrases, createPhrase, canReplace, replaceSelection, duration, changeNotes, undoPhrase, clamp } from "./phrase_state.js";
 import { phrasePlayer } from "./phrase_player.js";
 import { bindPhraseRoll, pitchName } from "./phrase_roll.js";
+import { hydrateIcons, setIconButton } from "./icons.js";
 
 // 一份文档共用一个预览台。新到的方案排在末尾，不覆盖当前试听与编辑。
 export function showPhrase(app, params, restore = null) {
@@ -31,10 +32,10 @@ function createDesk(app) {
   card.setAttribute("aria-label", "乐句预览");
   card.tabIndex = -1;
   card.innerHTML = `
-    <header><b>✦ AI 乐句</b><span></span><output aria-label="当前时间与总时长"></output>
-      <button data-id="fold" title="收起预览，保留草稿" aria-label="收起或展开">−</button>
-      <button data-id="fit" title="放大或还原窗口" aria-label="放大或还原窗口">⛶</button>
-      <button data-id="close" aria-label="关闭当前方案" title="移除当前方案及其本地草稿">×</button>
+    <header><b><span class="ui-ico ui-ico-sm" data-ico="sparkle"></span><span>AI 乐句</span></b><span></span><output aria-label="当前时间与总时长"></output>
+      <button data-id="fold" title="收起预览，保留草稿" aria-label="收起或展开"><span class="ui-ico ui-ico-sm" data-ico="minus"></span></button>
+      <button data-id="fit" title="放大或还原窗口" aria-label="放大或还原窗口"><span class="ui-ico ui-ico-sm" data-ico="maximize"></span></button>
+      <button data-id="close" aria-label="关闭当前方案" title="移除当前方案及其本地草稿"><span class="ui-ico ui-ico-sm" data-ico="close"></span></button>
     </header>
     <nav aria-label="切换方案"></nav>
     <div class="phrase-sheet"><canvas tabindex="0" aria-label="拖动播放线或时间尺定位，双击空白加音，拖音符改位置，拖右端调长度"></canvas><i></i></div>
@@ -44,15 +45,16 @@ function createDesk(app) {
       <button data-id="up" title="升高半音">+1</button>
       <label>力度 <input type="number" min="1" max="127" aria-label="音符力度"></label>
       <button data-id="remove">删除</button>
-      <button data-id="undo" title="撤销草稿修改">↶</button>
-      <button data-id="redo" title="重做草稿修改">↷</button>
+      <button data-id="undo" title="撤销草稿修改"><span class="ui-ico ui-ico-sm" data-ico="undo"></span></button>
+      <button data-id="redo" title="重做草稿修改"><span class="ui-ico ui-ico-sm" data-ico="redo"></span></button>
     </div>
-    <footer><button data-id="play">▶ 试听</button><select aria-label="试听方式" title="单听候选、带伴奏合奏，或对照同一段原谱">
+    <footer><button data-id="play"><span class="ui-ico ui-ico-sm" data-ico="play"></span><span>试听</span></button><select aria-label="试听方式" title="单听候选、带伴奏合奏，或对照同一段原谱">
         <option value="solo">单听</option><option value="mix">合奏</option><option value="original">原谱</option>
       </select><small></small><button data-id="replace">替换选区</button>
       <button data-id="add">加入新轨</button></footer>
     <div class="phrase-grip" title="拖动调整窗口大小"></div>`;
   document.body.append(card);
+  hydrateIcons(card);
   const el = sel => card.querySelector(sel);
   const btn = key => el('[data-id="'+key+'"]');
   const velocity = el('[type="number"]');
@@ -74,8 +76,12 @@ function createDesk(app) {
     const d = current();
     if (!d) return;
     const len = duration(d);
-    const label = playing ? "Ⅱ 暂停" : "▶ 试听";
-    if (btn("play").textContent !== label) btn("play").textContent = label;
+    const playBtn = btn("play");
+    const modeKey = playing ? "pause" : "play";
+    if (playBtn.dataset.playMode !== modeKey) {
+      playBtn.dataset.playMode = modeKey;
+      setIconButton(playBtn, modeKey, playing ? "暂停" : "试听", { extraClass: "ui-ico-sm" });
+    }
     const text = fmt(d.cursor)+" / "+fmt(len);
     if (el("output").textContent !== text) el("output").textContent = text;
     el(".phrase-sheet i").style.transform = "translateX("+((el("canvas").clientWidth-51)*d.cursor/len)+"px)";
@@ -100,7 +106,14 @@ function createDesk(app) {
     const d = current();
     if (!d) return;
     const ref = !!d.params.reference;
-    el("header b").textContent = d.restore ? "暂存原音" : ref ? "补音参考" : "✦ AI 乐句";
+    const titleEl = el("header b");
+    if (d.restore) {
+      titleEl.textContent = "暂存原音";
+    } else if (ref) {
+      titleEl.textContent = "补音参考";
+    } else {
+      setIconButton(titleEl, "sparkle", "AI 乐句", { extraClass: "ui-ico-sm" });
+    }
     el("header span").textContent = d.params.name+" · "+d.notes.length+" 音 · "+d.origin.toFixed(2)+" 秒起";
     if (d.params.pitch_bends?.length) el("header span").textContent += " · 弯音";
     if (d.params.control_changes?.length) el("header span").textContent += " · CC";
@@ -109,7 +122,12 @@ function createDesk(app) {
     nav.replaceChildren();
     drafts.forEach((row,i) => {
       const tab = document.createElement("button");
-      tab.textContent = (i+1)+"  "+row.params.name+(row.edited ? " •" : "");
+      tab.textContent = (i+1)+"  "+row.params.name;
+      if (row.edited) {
+        const dot = document.createElement("span");
+        dot.className = "phrase-edited-dot";
+        tab.append(dot);
+      }
       tab.title = row.params.name;
       tab.setAttribute("aria-pressed",String(i===active));
       tab.onclick = () => select(i);
@@ -259,15 +277,17 @@ function createDesk(app) {
       const {x,y,w,h}=saved;
       saved=null;
       card.style.width=w+"px"; card.style.height=h+"px"; position(x,y);
+      setIconButton(btn("fit"), "maximize", "", { extraClass: "ui-ico-sm" });
     } else {
       saved={x:card.offsetLeft,y:card.offsetTop,w:card.offsetWidth,h:card.offsetHeight};
       fit();
+      setIconButton(btn("fit"), "restore", "", { extraClass: "ui-ico-sm" });
     }
   }
   function fold(value) {
     if (value) player.pause();
     card.classList.toggle("folded",value);
-    btn("fold").textContent = value ? "＋" : "−";
+    setIconButton(btn("fold"), value ? "plus" : "minus", "", { extraClass: "ui-ico-sm" });
     btn("fold").title = value ? "展开乐句预览" : "收起预览，保留草稿";
     fit();
     app._scheduleUiContextSync(false);

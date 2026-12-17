@@ -60,9 +60,12 @@ def _valid(row, kind):
             integer("program", 0)
             and isinstance(row.get("source"), str)
             and 0 < len(row["source"]) <= 256
-            and number("mix", 0, 1)
-            and number("stem", 0, 1)
-            and ("reason" not in row or row["reason"] == "upper_double")
+            and (
+                (row.get("reason") == "other_piano" and row["program"] == 0
+                 and "mix" in row and row["mix"] is None and "stem" in row and row["stem"] is None)
+                or (number("mix", 0, 1) and number("stem", 0, 1)
+                    and ("reason" not in row or row["reason"] == "upper_double"))
+            )
         )
     if kind == "notes":
         return type(row.get("octave")) is bool
@@ -87,7 +90,7 @@ def pack_review(review):
             if not _valid(r, kind):
                 continue
             values = [r[k] for k in fields]
-            # 旧暂存记录保持原格式，只有额外的高音加倍记录带原因。
+            # 旧暂存记录保持原格式，有明确来源的暂存音另带原因。
             if kind == "held" and "reason" in r:
                 values.append(r["reason"])
             rows.append(values)

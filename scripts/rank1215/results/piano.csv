@@ -1,0 +1,13 @@
+﻿曲号,模型,参考,输出,起音命中,带尾命中,力度MAE,秒,GiB
+Track01916,builtin,231,99,41,11,23.0,6.516,0.92
+Track01917,builtin,210,211,210,74,5.7,3.235,0.92
+Track01940,builtin,284,396,282,147,16.8,3.172,0.92
+Track01968,builtin,87,120,87,13,54.9,3.266,0.92
+Track01916,checkpointMSimpler,231,201,48,18,28.8,3.14,0.79
+Track01917,checkpointMSimpler,210,211,210,72,4.2,3.266,0.79
+Track01940,checkpointMSimpler,284,551,281,110,17.5,3.265,0.79
+Track01968,checkpointMSimpler,87,144,87,18,53.5,3.188,0.79
+Track01916,checkpointMSimplerAug,231,98,41,12,21.7,3.282,0.92
+Track01917,checkpointMSimplerAug,210,212,210,74,5.5,3.25,0.92
+Track01940,checkpointMSimplerAug,284,408,281,136,16.1,3.187,0.92
+Track01968,checkpointMSimplerAug,87,110,86,16,55.1,3.422,0.92

@@ -517,7 +517,7 @@ class PySide6UITests(unittest.TestCase):
             try:
                 self.assertFalse(win.workspace_page.empty_model_banner.isHidden())
                 self.assertIsNone(win.workspace_page._selected_mode_id)
-                self.assertIn("0/6", win.header_model_pill.text())
+                self.assertIn("按需下载", win.header_model_pill.text())
                 for card in win.workspace_page._mode_cards.values():
                     self.assertTrue(card.property("locked"))
             finally:
@@ -553,7 +553,7 @@ class PySide6UITests(unittest.TestCase):
                 try:
                     self.assertTrue(win.workspace_page.empty_model_banner.isHidden())
                     self.assertEqual(win.workspace_page._selected_mode_id, "six_stem_direct")
-                    self.assertIn("1/6", win.header_model_pill.text())
+                    self.assertIn("分离", win.header_model_pill.text())
 
                     # 测试页面切换
                     win.switch_page(1)
@@ -778,9 +778,9 @@ class PySide6UITests(unittest.TestCase):
                 self.assertIn("MuScriptor", wp.direct_sota_route_label.text())
                 self.assertIn("MIDI", wp.btn_start.text())
 
-                wp.direct_target_selector.set_current_value("dettato", emit=True, animate=False)
+                wp.song_method_selector.set_current_value("dettato", emit=True, animate=False)
                 self.assertTrue(wp.chk_direct_keep_stems.isHidden())
-                self.assertTrue(wp.chk_direct_skip_sep.isHidden())
+                self.assertIn("尾音", wp.direct_profile_desc.text())
                 self.assertFalse(wp.chk_follow_beats.isChecked())
                 self.assertIn("速写", wp.direct_profile_title.text())
 
@@ -805,11 +805,11 @@ class PySide6UITests(unittest.TestCase):
                 self.assertEqual(mus_card.active_model_id(), "muscriptor_large")
                 self.assertEqual(mus_card.spec.model_id, "muscriptor_large")
 
-                mp.category_selector.set_current_value("midi", emit=True, animate=False)
+                mp.advanced_filter.set_current_value("midi", emit=True, animate=False)
                 self.app.processEvents()
                 self.assertTrue(mp.sep_section.isHidden())
                 self.assertFalse(mp.midi_section.isHidden())
-                self.assertTrue(MODEL_SPECS["sw_fixed"].is_non_commercial)
+                self.assertTrue(MODEL_SPECS["sw_fixed"].license_unconfirmed)
                 self.assertTrue(MODEL_SPECS["adtof_drums"].is_non_commercial)
                 self.assertTrue(MODEL_SPECS["muscriptor_medium"].is_non_commercial)
             finally:
@@ -854,7 +854,7 @@ class MidiAndHardwareTests(unittest.TestCase):
     def test_midi_catalog_licenses_and_validators(self) -> None:
         self.assertEqual(MODEL_ORDER, SEPARATION_MODEL_ORDER)
         self.assertEqual(set(ALL_MODEL_ORDER), set(SEPARATION_MODEL_ORDER) | set(MIDI_MODEL_ORDER))
-        self.assertTrue(MODEL_SPECS["sw_fixed"].is_non_commercial)
+        self.assertTrue(MODEL_SPECS["sw_fixed"].license_unconfirmed)
         self.assertTrue(MODEL_SPECS["adtof_drums"].is_non_commercial)
         for v in ("muscriptor_small", "muscriptor_medium", "muscriptor_large"):
             self.assertTrue(MODEL_SPECS[v].is_non_commercial)
@@ -1825,7 +1825,7 @@ class MidiEditorAndSoundFontTests(unittest.TestCase):
 
                 # 引擎与音源页签支持筛选至 MIDI 音源分区
                 win.switch_page(win.TAB_MODELS)
-                win.model_page.category_selector.set_current_value("soundfont", emit=True, animate=False)
+                win.model_page.advanced_filter.set_current_value("soundfont", emit=True, animate=False)
                 app.processEvents()
                 self.assertTrue(win.model_page.sep_section.isHidden())
                 self.assertTrue(win.model_page.midi_section.isHidden())

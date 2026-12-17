@@ -131,6 +131,9 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
         const option = new Option(label(rows[0]) + " · " + rows.length + " 音", key);
         const doubles = rows.filter(n => n.reason === "upper_double").length;
         option.title = "原轨 " + rows[0].source + (doubles ? "，含 " + doubles + " 个疑似高音加倍" : "");
+        if (rows.some(n => n.reason === "other_piano")) {
+          option.title += "，其他伴奏里的这些钢琴音在原曲中没有检测到对应起音，可以先试听再恢复";
+        }
         select.add(option);
       }
       if (groups.has(prev)) select.value = prev;

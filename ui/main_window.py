@@ -27,9 +27,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.model_catalog import MIDI_MODEL_ORDER, MODEL_ORDER, get_all_model_statuses
 from core.pipeline import HardwareInfo
 from ui.ai_guide import GuideDialog, practice_score
+from ui.icons import SvgIconLabel
 from ui.midi_editor_page import MidiEditorPage
 from ui.model_manager_page import ModelManagerPage
 from ui.theme import PALETTE, resolve_serif_font
@@ -140,7 +140,7 @@ class _StampTrayWidget(QWidget):
         painter.fillRect(self.rect(), QColor(249, 245, 234, 242))
 
 
-class _ClickablePillLabel(QLabel):
+class _ClickablePillLabel(SvgIconLabel):
     """支持点击跳转的顶部状态轻签（保留 QLabel 外观与 QSS 兼容）。"""
 
     clicked = Signal()
@@ -308,7 +308,13 @@ class MainWindow(QMainWindow):
             base_dir=self.base_dir,
             models_dir=self.models_dir,
         )
-        self.model_page = ModelManagerPage(models_dir=self.models_dir)
+        self.model_page = ModelManagerPage(
+            models_dir=self.models_dir,
+            vram_gb=self.hw_info.vram_gb,
+            recommended_variant=self.hw_info.recommended_muscriptor_variant,
+        )
+        self.model_page.set_variant(str(self.workspace_page.muscriptor_selector.current_value()))
+        self.workspace_page.variant_changed.connect(self._on_variant_changed)
 
         self.midi_editor_page.practice.reopen.connect(self.show_ai_guide)
         self.stack.addWidget(self.workspace_page)
@@ -324,6 +330,7 @@ class MainWindow(QMainWindow):
         self.workspace_page.activity_changed.connect(self._on_sep_activity)
 
         self.model_page.models_changed.connect(self._on_models_changed)
+        self.model_page.task_selected.connect(self._open_ready_task)
         self.model_page.mode_unlocked_requested.connect(self._on_mode_unlocked)
         self.model_page.log_message.connect(self.workspace_page.append_log)
         self.model_page.activity_changed.connect(self._on_dl_activity)
@@ -431,7 +438,7 @@ class MainWindow(QMainWindow):
     def _on_request_download_soundfont(self, model_id: str) -> None:
         """从编曲台跳转至「组件下载」的 MIDI 音源分区并定位对应音源。"""
         self.switch_page(self.TAB_MODELS)
-        self.model_page.category_selector.set_current_value("soundfont", emit=True, animate=True)
+        self.model_page.advanced_filter.set_current_value("soundfont", emit=True, animate=True)
         if model_id in self.model_page._cards:
             self.model_page._cards[model_id].select_variant(model_id)
 
@@ -442,6 +449,13 @@ class MainWindow(QMainWindow):
     def _on_request_download_models(self, model_ids: List[str], unlock_mode_id: str) -> None:
         self.switch_page(self.TAB_MODELS)
         self.model_page.start_download_queue(model_ids, unlock_mode_id=unlock_mode_id)
+
+    def _open_ready_task(self, task: str) -> None:
+        if self.workspace_page.is_running():
+            QMessageBox.information(self, "正在处理歌曲", "请等当前歌曲处理完成后再切换。")
+            return
+        self.workspace_page.select_download_task(task)
+        self.switch_page(self.TAB_WORKSPACE)
 
     def _on_models_changed(self) -> None:
         self.workspace_page.refresh_model_readiness(auto_pick_if_needed=False)
@@ -486,22 +500,24 @@ class MainWindow(QMainWindow):
             "所需模型已全部下载并校验通过，已自动切回工作台并选中对应工作模式。",
         )
 
+    def _on_variant_changed(self, variant: str) -> None:
+        self.model_page.set_variant(variant)
+        self._refresh_header_model_badge()
+
     def _refresh_header_model_badge(self) -> None:
-        statuses = get_all_model_statuses(self.models_dir, include_midi=True)
-        ready_count = sum(1 for mid in MODEL_ORDER if statuses[mid].is_ready)
-        total = len(MODEL_ORDER)
-        midi_ready = sum(1 for mid in MIDI_MODEL_ORDER if statuses[mid].is_ready)
-        midi_total = len(MIDI_MODEL_ORDER)
-        if ready_count == total:
-            self.header_model_pill.setText(f"✓ 分离 {ready_count}/{total} · 扒谱 {midi_ready}/{midi_total}")
-            self.header_model_pill.setObjectName("BadgeReady")
-        else:
-            self.header_model_pill.setText(f"✕ 分离 {ready_count}/{total} · 扒谱 {midi_ready}/{midi_total}")
-            self.header_model_pill.setObjectName("BadgeMissing")
-        self.header_model_pill.setToolTip(
-            f"分轨组件已就绪 {ready_count}/{total} · 扒谱组件已就绪 {midi_ready}/{midi_total}\n"
-            "点击前往「组件下载」查看或补充组件\n" + self._format_hw_tooltip()
-        )
+        ready = self.model_page.task_ready
+        labels = []
+        if ready("vocal_inst") or ready("six_stem_direct"):
+            labels.append("分离")
+        if ready("auto"):
+            labels.append("分轨转谱")
+        if ready("dettato"):
+            labels.append("速写")
+        pill = self.header_model_pill
+        pill.set_leading_icon("check" if labels else None, PALETTE["ink_body"], size=11, gap=4)
+        pill.setText(" · ".join(labels) + "可用" if labels else "按需下载")
+        pill.setObjectName("BadgeReady" if labels else "BadgeMissing")
+        pill.setToolTip("查看可用功能或按用途下载组件\n" + self._format_hw_tooltip())
         repolish(self.header_model_pill)
         self.header_model_pill.adjustSize()
         self._adapt_header()

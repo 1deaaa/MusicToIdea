@@ -1,0 +1,222 @@
+"""覆盖按用途补齐组件、返回工作台和整曲两种听法。"""
+
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, mock
+
+from PySide6.QtWidgets import QApplication, QPushButton
+
+from core import model_catalog as catalog
+from core.downloader import DownloadProgress
+from core.model_tasks import download_size
+from core.pipeline import HardwareInfo
+from ui.main_window import MainWindow
+from ui.widgets import MissingModelsDialog
+
+
+class ModelTaskTests(TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        hw = HardwareInfo(
+            True,
+            "Test",
+            16,
+            8,
+            True,
+            False,
+            "Test",
+            recommended_muscriptor_variant="large",
+            recommended_preset="max_perf",
+        )
+        self.win = MainWindow(base_dir=root, models_dir=root / "models", hw_info=hw)
+        self.addCleanup(self.win.close)
+        self.mp = self.win.model_page
+        self.wp = self.win.workspace_page
+
+    def install(self, *ids):
+        original = catalog.get_model_status
+
+        def status(model_id, models_dir):
+            st = original(model_id, models_dir)
+            return replace(st, ckpt_valid=True, ckpt_exists=True, yaml_exists=True) if model_id in ids else st
+
+        self.enterContext(mock.patch.object(catalog, "get_model_status", status))
+        self.mp.refresh_all_statuses()
+
+    def test_download_only_selected_task(self):
+        self.assertEqual(self.mp.category_selector.current_value(), "tasks")
+        with mock.patch.object(self.mp, "start_download_queue") as start:
+            self.mp.tasks.buttons["dettato"].click()
+            start.assert_called_once_with(list(catalog.DETTATO_STAGES))
+        self.wp.select_download_task("auto")
+        self.assertEqual(self.wp._direct_missing(), self.mp._plans["auto"])
+        ids = [m.model_id for m in self.mp._plans["auto"]]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertEqual(len({"leap_xe", "subroformer_base"}.intersection(ids)), 1)
+
+    def test_return_to_song(self):
+        self.install(*catalog.DETTATO_STAGES)
+        self.mp.tasks.buttons["dettato"].click()
+        self.assertEqual(self.wp._direct_midi_profile, "dettato")
+        self.assertFalse(self.wp.is_running())
+        self.assertEqual(self.wp._direct_missing(), [])
+        self.wp._restore_direct_profile("piano")
+        self.assertTrue(self.wp.song_method_selector.isHidden())
+        self.wp.direct_target_selector.set_current_value("auto", emit=True)
+        self.assertEqual(self.wp._direct_midi_profile, "dettato")
+        self.wp.chk_follow_beats.setChecked(True)
+        self.assertEqual([m.model_id for m in self.wp._direct_missing()], ["beat_this"])
+
+    def test_quick_six_stem(self):
+        self.install("sw_fixed")
+        self.wp.select_download_task("dettato")
+        btn = self.mp.tasks.buttons["six_stem_hybrid"]
+        self.assertIn("快速", btn.text())
+        btn.click()
+        self.assertEqual(self.wp._selected_mode_id, "six_stem_direct")
+        self.assertEqual(self.wp.workflow_kind_selector.current_value(), "separate")
+        self.assertFalse(self.mp.tasks.notices["six_stem_hybrid"].isHidden())
+
+    def test_reset_vocal(self):
+        self.install("leap_xe", "subroformer_base")
+        self.mp._on_set_default_variant("leap_xe", "subroformer_base")
+        self.assertEqual(catalog.load_preferred_variants(self.mp.models_dir)["leap_xe"], "subroformer_base")
+        self.mp._on_set_default_variant("leap_xe", "")
+        self.assertNotIn("leap_xe", catalog.load_preferred_variants(self.mp.models_dir))
+
+    def test_details_and_resume(self):
+        spec = catalog.MODEL_SPECS["sw_fixed"]
+        self.assertEqual(download_size([spec], {"sw_fixed": spec.size_bytes - 1024**2}), "1 MB")
+        dialog = MissingModelsDialog(mode_spec=None, missing_models=[spec])
+        self.addCleanup(dialog.close)
+        toggle = next(btn for btn in dialog.findChildren(QPushButton) if "查看下载明细" in btn.text())
+        toggle.click()
+        self.assertIn("收起", toggle.text())
+        toggle.click()
+        self.assertIn("查看", toggle.text())
+
+    def test_queue_pause(self):
+        self.mp._queue_ids = list(catalog.DETTATO_STAGES)
+        self.mp._is_busy = True
+        mid = self.mp._queue_ids[1]
+        self.mp._on_progress_changed(DownloadProgress(mid, "test", 5, 10, 1024, 1, "", "下载中"))
+        self.assertFalse(self.mp.queue_panel.isHidden())
+        self.assertIn("2/4", self.mp.queue_label.text())
+        self.assertIn("50%", self.mp.queue_label.text())
+        self.assertFalse(self.mp.tasks.buttons["auto"].isEnabled())
+        self.mp.queue_pause.click()
+        self.assertTrue(self.mp._cancel_event.is_set())
+        self.assertFalse(self.mp.queue_pause.isEnabled())
+        self.mp._is_busy = False
+
+    def install_small_pack(self):
+        base = [
+            m.model_id for m in self.mp._plans["auto"] if not m.model_id.startswith(("game_", "muscriptor_"))
+        ]
+        self.install(*base, "game_small", "muscriptor_small")
+
+    def test_optional_upgrade_and_auto_selection(self):
+        self.install_small_pack()
+        tasks = self.mp.tasks
+        self.assertFalse(tasks.upgrade_box.isHidden())
+        self.assertIn("去使用", tasks.buttons["auto"].text())
+        with mock.patch.object(self.mp, "start_download_queue") as start:
+            tasks.upgrade_buttons["muscriptor_group"].click()
+            start.assert_called_once_with(["muscriptor_large"])
+            start.reset_mock()
+            tasks.upgrade_buttons["game_group"].click()
+            start.assert_called_once_with(["game_large"])
+        self.install("muscriptor_large", "game_large")
+        self.assertTrue(tasks.upgrade_box.isHidden())
+        self.assertEqual(
+            catalog.get_best_available_muscriptor_model(
+                self.mp.models_dir, recommended_variant="large"
+            ).spec.model_id,
+            "muscriptor_large",
+        )
+        self.assertEqual(
+            catalog.get_best_available_game_model(self.mp.models_dir, vram_gb=16).spec.model_id, "game_large"
+        )
+        self.assertEqual(
+            catalog.get_best_available_game_model(
+                self.mp.models_dir, vram_gb=16, free_vram_gb=3
+            ).spec.model_id,
+            "game_small",
+        )
+
+    def test_no_upgrade_for_manual_choices_or_incomplete_pack(self):
+        self.install("muscriptor_small", "game_small")
+        self.assertTrue(self.mp.tasks.upgrade_box.isHidden())
+        self.install_small_pack()
+        self.mp.set_variant("small")
+        self.assertEqual(set(self.mp._upgrades), {"game_group"})
+        self.mp._on_set_default_variant("game_group", "game_small")
+        self.assertTrue(self.mp.tasks.upgrade_box.isHidden())
+        self.mp.set_variant("auto")
+        self.mp._on_set_default_variant("muscriptor_group", "muscriptor_small")
+        self.assertTrue(self.mp.tasks.upgrade_box.isHidden())
+
+    def test_upgrade_for_different_cards(self):
+        self.install_small_pack()
+        for gb, expected in [
+            (None, set()),
+            (4, set()),
+            (6, {"muscriptor_medium", "game_medium"}),
+            (8, {"muscriptor_medium", "game_large"}),
+        ]:
+            with self.subTest(gb=gb):
+                self.mp._vram_gb = gb
+                self.mp._recommended_variant = catalog.recommend_muscriptor_variant(gb or 0, "FP16")
+                self.mp.refresh_all_statuses()
+                self.assertEqual({m.model_id for m in self.mp._upgrades.values()}, expected)
+
+    def test_adaptive_card_grid_columns_and_models_dir_hint(self):
+        self.win.show()
+        self.win.stack.setCurrentIndex(self.win.TAB_MODELS)
+        self.mp.category_selector.set_current_value("all", emit=True, animate=False)
+
+        # 窄窗口（低于两张 640px 卡片所需宽度）时应回退单列
+        self.win.resize(1160, 820)
+        self.app.processEvents()
+        self.mp.cards_scroll.sync_content_width()
+        self.app.processEvents()
+        c_left = self.mp._group_cards["leap_xe"]
+        c_right = self.mp._group_cards["sw_fixed"]
+        self.assertEqual(c_left.x(), 0)
+        self.assertEqual(c_right.x(), 0)
+        self.assertGreater(c_right.y(), c_left.y())
+
+        # 宽屏窗口（满足两张 640px 卡片宽度）时应最多排两列且同行等高，单卡分区占满整行
+        self.win.resize(1460, 900)
+        self.app.processEvents()
+        self.mp.cards_scroll.sync_content_width()
+        self.app.processEvents()
+        self.assertEqual(c_left.y(), c_right.y())
+        self.assertGreater(c_right.x(), c_left.x())
+        self.assertEqual(c_left.height(), c_right.height())
+        sf_card = self.mp._group_cards["soundfont_group"]
+        self.assertEqual(sf_card.width(), self.mp.soundfont_section.width())
+
+        # 非内置模型卡片不再显示指定子目录路径，统一提示放入 models/ 目录
+        self.assertIn("models/", self.mp._group_cards["dettato_evidence"].meta_label.text())
+        self.assertNotIn("models/midi/", self.mp._group_cards["dettato_evidence"].meta_label.text())
+        self.assertNotIn("models/subroformer/", c_left.meta_label.text())
+
+    def test_weight_licenses_follow_selected_separator(self):
+        self.install_small_pack()
+        self.assertEqual(catalog.MODEL_SPECS["karaoke_anvuew"].license_id, "GPL-3.0")
+        self.assertTrue(catalog.MODEL_SPECS["wind_mega53"].license_unconfirmed)
+        self.assertIn("许可待确认", self.mp.tasks.notices["six_stem_hybrid"].text())
+        self.assertIn("仅限非商用", self.mp.tasks.notices["auto"].text())
+        self.install("subroformer_base", "leap_xe")
+        self.assertTrue(self.mp.tasks.notices["vocal_inst"].isHidden())
+        self.assertIn("Leap Xe", self.mp.tasks.notices["auto"].toolTip())
+        self.mp._on_set_default_variant("leap_xe", "leap_xe")
+        self.assertIn("许可待确认", self.mp.tasks.notices["vocal_inst"].text())

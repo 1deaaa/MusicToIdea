@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import struct
 import zipfile
 from dataclasses import dataclass
@@ -95,6 +94,11 @@ class ModelSpec:
         if mb >= 1024.0:
             return f"{self.size_bytes / (1024 ** 3):.2f} GB"
         return f"{mb:.1f} MB"
+
+    @property
+    def license_unconfirmed(self) -> bool:
+        """权重页面未明示许可时，不能沿用训练代码的许可。"""
+        return self.license_id == "unknown"
 
     @property
     def requires_yaml(self) -> bool:
@@ -269,7 +273,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "主唱干声直接交给 OpenVPI GAME 转主旋律 MIDI，可大幅减少和声叠音导致的重音干扰。",
     },
     "bowed_strings": {
-        "effect_summary": "MVSEP BowedStrings 开源 #1（4.70 dB），Fullness 丰满度领先；专精提取小提琴、中提琴、大提琴、低音提琴与弦乐齐奏。",
+        "effect_summary": "MVSEP 弓弦专项 #10610 为 4.69 dB，专精提取小提琴、中提琴、大提琴、低音提琴与弦乐齐奏。",
         "vram_half_gb": 2.2,
         "vram_fp32_gb": 3.4,
         "cpu_ram_gb": 2.2,
@@ -283,7 +287,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "交响乐、影视配乐与含弦乐编曲的流行歌推荐下载；若曲目纯电子无弦乐，投影门控会自动无损归还 Synth/Misc。",
     },
     "wind_mega53": {
-        "effect_summary": "MVSEP Wind 盲测开源 #1（8.63 dB，总榜第 2），体积仅 74 MB；专精提取铜管与木管总轨。",
+        "effect_summary": "MVSEP 管乐专项 #10701 为 8.63 dB，体积仅 74 MB；专精提取铜管与木管总轨。",
         "vram_half_gb": 1.8,
         "vram_fp32_gb": 2.6,
         "cpu_ram_gb": 1.8,
@@ -297,7 +301,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "适合管弦乐、放克铜管、爵士萨克斯/长笛/单簧管等管乐丰富的曲目；需与「细拆 Other 轨」搭配启用。",
     },
     "transkun_v2": {
-        "effect_summary": "MAESTRO v3 Note Onset F1 98.32%、Note+Offset F1 93.49%、Note+Offset+Vel F1 92.96%；叠加本工程声学协同管线后，8 曲实测 CQT 0.8679 / Chroma 0.9822 / Env 0.8936 / 力度相关 0.819，单曲耗时 10–16s。",
+        "effect_summary": "内置版分别识别离键与踏板，可在钢琴窗保留踏板或直接延长音符。叠加本工程声学协同管线后，8 曲实测 CQT 0.8679 / Chroma 0.9822 / Env 0.8936 / 力度相关 0.819，单曲耗时 10–16s。",
         "vram_half_gb": 1.6,
         "vram_fp32_gb": 1.6,
         "cpu_ram_gb": 1.6,
@@ -381,7 +385,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "日常流行/ACG/民谣人声主旋律扒谱均衡推荐。",
     },
     "game_large": {
-        "effect_summary": "OpenVPI GAME v1.0.3 旗舰版（344.9 MB），对滑音、倚音、装饰音与颤音边界刻画最细，人声扒谱精度最高。",
+        "effect_summary": "OpenVPI GAME v1.0.3 大型版（344.9 MB），适合转音、倚音较多的歌声。",
         "vram_half_gb": GAME_VRAM_GB["game_large"],
         "vram_fp32_gb": GAME_VRAM_GB["game_large"],
         "cpu_ram_gb": 0.6,
@@ -423,7 +427,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "config_tips": "8 GB 显存显卡黄金推荐（与 6 轨分轨同开也不易爆显存）。",
     },
     "muscriptor_large": {
-        "effect_summary": "MuScriptor 1.4B 旗舰版：372 曲 D_Test 上 Multi F1 47.8–48.2（约 2.2× 于 YourMT3+ 21.9）、Onset F1 60.4、Frame F1 72.4；对复音扫弦与复杂管弦编曲捕捉最强。",
+        "effect_summary": "MuScriptor 1.4B 旗舰版：372 曲 D_Test 上 Multi F1 47.8–48.2（约 2.2× 于 YourMT3+ 21.9）、Onset F1 60.4、Frame F1 72.4；可处理复音扫弦及管弦编曲。",
         "vram_half_gb": MUSCRIPTOR_VRAM_GB["large"][0],
         "vram_fp32_gb": MUSCRIPTOR_VRAM_GB["large"][1],
         "cpu_ram_gb": 8.8,
@@ -517,7 +521,7 @@ def _dettato_stage(stage: str, title: str, revision: str, size: int, digest: str
         cn_urls=(f"https://hf-mirror.com/{url}",), global_urls=(f"https://huggingface.co/{url}",),
         upstream_repo=repo, sha256=digest, category=CATEGORY_MIDI, model_format="safetensors",
         relative_subdir=f"midi/{name}", license_id="Apache-2.0", license_notice="Dettato · Apache-2.0",
-        track_role=title, usage_hint="选择「速写」时使用，不影响默认分轨流程。",
+        track_role=title, usage_hint="选择「整曲速写」时使用，不影响默认分轨流程。",
         companion_files=(("config.json", (), (), config),),
     )
 
@@ -553,7 +557,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Roformer-Leap-Xe-Vocals",
         size_bytes=267_796_851,
         min_size_bytes=240_000_000,
-        metrics_badge="人声/伴奏 · 开源最强",
+        metrics_badge="人声与伴奏 · 分轨转谱优先",
         cn_urls=(
             "https://hf-mirror.com/pcunwa/BS-Roformer-Leap/resolve/main/Xe/bs_leap_xe_voc.ckpt",
         ),
@@ -564,11 +568,10 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         default_overlap=2,
         category=CATEGORY_SEPARATION,
         model_format="ckpt",
-        license_id="MIT",
-        is_non_commercial=False,
-        license_notice="开源协议：MIT（来源 pcunwa/BS-Roformer-Leap，仅供个人学习与研究交流）。",
-        track_role="人声 / 伴奏 · SOTA",
-        usage_hint="提取干声或消音伴奏首选，适合与 SW-Fixed 混合协同。",
+        license_id="unknown",
+        license_notice="Leap Xe 权重页未标明许可，发布或商用前请向作者确认。",
+        track_role="人声 / 伴奏",
+        usage_hint="分轨转谱时优先使用已安装的这个版本，也可单独分离人声。",
     ),
     "sw_fixed": ModelSpec(
         model_id="sw_fixed",
@@ -580,7 +583,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Rofo-SW-Fixed",
         size_bytes=699_412_152,
         min_size_bytes=600_000_000,
-        metrics_badge="6 轨乐器 · 开源最强",
+        metrics_badge="分离人声和五类伴奏",
         cn_urls=(
             "https://hf-mirror.com/FractalSurfer/BS-RoFormer-SW-6stem/resolve/main/BS-Rofo-SW-Fixed.ckpt",
             "https://hf-mirror.com/enerjazzer/BS-ROFO-SW-Fixed/resolve/main/BS-Rofo-SW-Fixed.ckpt",
@@ -593,10 +596,9 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         default_overlap=4,
         category=CATEGORY_SEPARATION,
         model_format="ckpt",
-        license_id="CC BY-NC-SA 4.0",
-        is_non_commercial=True,
-        license_notice="权重协议 CC BY-NC-SA 4.0：禁止售卖模型权重或打包为商业收费软件/付费服务（详阅 README）。",
-        track_role="6 轨全乐器 · 开源最强",
+        license_id="unknown",
+        license_notice="SW-Fixed 上游和镜像均标为许可未知，发布或商用前请向作者确认。",
+        track_role="6 轨全乐器",
         usage_hint="分轨后可直接对接 Transkun（钢琴）/ ADTOF（鼓组）/ GAME（人声）/ MuScriptor（吉他·贝斯）扒谱。",
     ),
     "karaoke_anvuew": ModelSpec(
@@ -609,7 +611,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Roformer-Karaoke-Anvuew",
         size_bytes=204_486_925,
         min_size_bytes=180_000_000,
-        metrics_badge="主唱/和声 · 开源最强",
+        metrics_badge="分开主唱与和声",
         cn_urls=(
             "https://hf-mirror.com/anvuew/karaoke_bs_roformer/resolve/main/karaoke_bs_roformer_anvuew.ckpt",
         ),
@@ -620,23 +622,22 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         default_overlap=4,
         category=CATEGORY_SEPARATION,
         model_format="ckpt",
-        license_id="MIT",
-        is_non_commercial=False,
-        license_notice="开源协议：MIT（来源 anvuew/karaoke_bs_roformer）。",
-        track_role="主唱 / 和声 · SOTA",
+        license_id="GPL-3.0",
+        license_notice="Anvuew 模型卡标明 GPL-3.0，分发前请查看原作者条款。",
+        track_role="主唱 / 和声",
         usage_hint="主唱干声可直接交给 GAME 精扒主旋律 MIDI，大幅降低和声叠音干扰。",
     ),
     "bowed_strings": ModelSpec(
         model_id="bowed_strings",
         short_name="Bowed Strings V2",
         display_name="弓弦乐专精分离模型 (Bowed Strings V2)",
-        role_summary="专精提取小提琴、中提琴、大提琴、低音提琴及弦乐齐奏，Fullness 丰满度领先闭源榜首。",
+        role_summary="专精提取小提琴、中提琴、大提琴、低音提琴及弦乐齐奏，适合听弦乐的齐奏与铺底。",
         filename="gilliaan_bsroformer_bowedstrings_v2.ckpt",
         yaml_filename="gilliaan_bsroformer_bowedstrings_v2.yaml",
         registration_name="Roformer Model: BS-Roformer-BowedStrings-V2",
         size_bytes=303_413_749,
         min_size_bytes=260_000_000,
-        metrics_badge="弓弦乐 · 开源 #1 (4.70 dB)",
+        metrics_badge="弓弦乐 (4.70 dB)",
         cn_urls=(
             "https://hf-mirror.com/gilliaan/Stem-Separation-Models/resolve/main/BowedStrings/BandSplitRoformer/gilliaan_bsroformer_bowedstrings_v2.ckpt",
             "https://hf-mirror.com/noblebarkrr/mvsepless_resources/resolve/main/bs_roformer/bs_bowed_str2_gilliaaan.ckpt",
@@ -652,7 +653,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="CC BY-NC-SA 4.0",
         is_non_commercial=True,
         license_notice="权重协议 CC BY-NC-SA 4.0（来源 gilliaan/Stem-Separation-Models）：禁止售卖模型权重或打包为商业收费服务。",
-        track_role="弓弦乐总轨 · 开源 SOTA",
+        track_role="弓弦乐总轨",
         usage_hint="配合「细拆其他轨」功能，从伴奏中拆出独立的弦乐音轨并生成更干净的弦乐 MIDI，适合交响、配乐与流行曲。",
     ),
     "wind_mega53": ModelSpec(
@@ -665,7 +666,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="Roformer Model: BS-Roformer-Wind-Mega53",
         size_bytes=77_616_219,
         min_size_bytes=65_000_000,
-        metrics_badge="管乐(铜/木管) · 开源 #1 (8.63 dB)",
+        metrics_badge="管乐(铜/木管) (8.63 dB)",
         cn_urls=(
             "https://hf-mirror.com/noblebarkrr/BS-Roformer-MVSep-Mega-53-stems/resolve/main/v1/bs_mega_53stem_wind_mvsep.ckpt",
         ),
@@ -676,24 +677,23 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         default_overlap=4,
         category=CATEGORY_SEPARATION,
         model_format="ckpt",
-        license_id="MIT",
-        is_non_commercial=False,
-        license_notice="源自 ZFTurbo/Music-Source-Separation-Training (MIT) 开源 Mega-53 模型的单目标管乐裁剪权重。",
-        track_role="管乐总轨（铜管+木管）· 开源 SOTA",
-        usage_hint="MVSEP Wind 盲测榜开源第 1（总榜第 2），与弓弦乐模型协同将 Other 细分为弦乐、管乐与合成器/杂项。",
+        license_id="unknown",
+        license_notice="单轨管乐权重页面未标明许可，发布或商用前请向作者确认。",
+        track_role="管乐总轨（铜管+木管）",
+        usage_hint="与弓弦乐模型配合，把其他伴奏里的弦乐和管乐分开。",
     ),
     # ==================== II. 转 MIDI 乐谱模型 ====================
     "transkun_v2": ModelSpec(
         model_id="transkun_v2",
         short_name="Transkun V2",
         display_name="钢琴专精转 MIDI 模型 (Transkun V2)",
-        role_summary="钢琴轨唯一最佳 SOTA。Neural Semi-CRF 事件级钢琴扒谱模型，MAESTRO Note w/ Offset F1 达 98.32%–98.40%，保留力度与延音踏板。",
+        role_summary="钢琴转谱，记录每次触键的力度和离键时间，可以单独保留延音踏板。",
         filename="transkun_2.0.pt",
         yaml_filename="",
         registration_name="Transkun V2 Piano",
         size_bytes=59_140_000,
         min_size_bytes=45_000_000,
-        metrics_badge="钢琴轨最佳 SOTA (随包内置)",
+        metrics_badge="钢琴转谱 (随包内置)",
         cn_urls=(),
         global_urls=(),
         upstream_repo="Yujia-Yan/Transkun (PyPI transkun==2.0.1)",
@@ -704,7 +704,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="MIT",
         is_non_commercial=False,
         license_notice="开源协议：MIT（已随 transkun==2.0.1 内置 2.0.pt 与 2.0.conf，开箱即用无需额外下载）。",
-        track_role="钢琴轨唯一最佳 SOTA",
+        track_role="钢琴转谱",
         usage_hint="专精钢琴（含复调和弦、动态力度与 CC64 延音踏板）；另有纯 ONNX 参考源 TuesdayCrowd/transkun-onnx (MIT)。",
         bundled_package_file=("transkun", "pretrained/2.0.pt"),
     ),
@@ -796,13 +796,13 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         model_id="game_small",
         short_name="GAME Small",
         display_name="人声转 MIDI 模型 · 轻量版 (OpenVPI GAME v1.0.3 Small)",
-        role_summary="人声轨最佳 SOTA 序列（轻量版）。针对人声演唱特化的音高与音符边界模型（支持中/粤/日/英），ONNX 推理绕开旧版 NumPy 冲突。",
+        role_summary="歌声转谱 序列（轻量版）。针对人声演唱特化的音高与音符边界模型（支持中/粤/日/英），ONNX 推理绕开旧版 NumPy 冲突。",
         filename="GAME-1.0.3-small-onnx.zip",
         yaml_filename="",
         registration_name="OpenVPI GAME v1.0.3 Small",
         size_bytes=45_676_364,
         min_size_bytes=35_000_000,
-        metrics_badge="人声轨最佳 SOTA · 轻量",
+        metrics_badge="歌声转谱 · 轻量",
         cn_urls=(
             "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-small-onnx.zip",
             "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-small-onnx.zip",
@@ -818,7 +818,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="MIT",
         is_non_commercial=False,
         license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
-        track_role="人声 / 主唱 / 和声最佳 SOTA（轻量）",
+        track_role="人声 / 主唱 / 和声转谱（轻量）",
         usage_hint="体积仅 43.6 MB，适合快速提取人声旋律 MIDI 与测试验证。",
         required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
     ),
@@ -826,13 +826,13 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         model_id="game_medium",
         short_name="GAME Medium",
         display_name="人声转 MIDI 模型 · 均衡版 (OpenVPI GAME v1.0.3 Medium)",
-        role_summary="人声轨最佳 SOTA 均衡推荐。D3PM 扩散边界切分与真假音音高稳定度更高。",
+        role_summary="歌声转谱 均衡推荐。D3PM 扩散边界切分与真假音音高稳定度更高。",
         filename="GAME-1.0.3-medium-onnx.zip",
         yaml_filename="",
         registration_name="OpenVPI GAME v1.0.3 Medium",
         size_bytes=179_775_226,
         min_size_bytes=140_000_000,
-        metrics_badge="人声轨最佳 SOTA · 均衡推荐",
+        metrics_badge="歌声转谱 · 均衡推荐",
         cn_urls=(
             "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-medium-onnx.zip",
             "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-medium-onnx.zip",
@@ -848,7 +848,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="MIT",
         is_non_commercial=False,
         license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
-        track_role="人声 / 主唱 / 和声最佳 SOTA（均衡）",
+        track_role="人声 / 主唱 / 和声转谱（均衡）",
         usage_hint="推荐日常流行/ACG/民谣人声主旋律扒谱使用，精度与耗时均衡。",
         required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
     ),
@@ -862,7 +862,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="OpenVPI GAME v1.0.3 Large",
         size_bytes=361_619_205,
         min_size_bytes=300_000_000,
-        metrics_badge="人声轨最佳 SOTA · 旗舰",
+        metrics_badge="歌声转谱 · 旗舰",
         cn_urls=(
             "https://gh-proxy.com/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip",
             "https://ghproxy.net/https://github.com/openvpi/GAME/releases/download/v1.0.3/GAME-1.0.3-large-onnx.zip",
@@ -878,7 +878,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         license_id="MIT",
         is_non_commercial=False,
         license_notice="开源协议：MIT（来源 openvpi/GAME，纯 ONNX 免登录直下）。",
-        track_role="人声 / 主唱 / 和声最佳 SOTA（最高精度）",
+        track_role="人声 / 主唱 / 和声转谱（最高精度）",
         usage_hint="旗舰人声扒谱精度；配合 Karaoke Anvuew 主唱干声效果最佳。",
         required_archive_files=("config.json", "encoder.onnx", "segmenter.onnx", "estimator.onnx", "dur2bd.onnx", "bd2dur.onnx"),
     ),
@@ -892,7 +892,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="MuScriptor Small",
         size_bytes=411_888_600,
         min_size_bytes=380_000_000,
-        metrics_badge="吉他/贝斯/其他最佳 · 低显存",
+        metrics_badge="吉他/贝斯/其他 · 低显存",
         cn_urls=(
             "https://hf-mirror.com/cocktailpeanut/muscriptor-small/resolve/main/model.safetensors",
         ),
@@ -922,13 +922,13 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         model_id="muscriptor_medium",
         short_name="MuScriptor Medium",
         display_name="吉他/贝斯/多乐器转 MIDI · Medium (307M)",
-        role_summary="吉他、贝斯及弦乐/合成器等其他乐器最佳 SOTA 均衡档位，支持 36 类乐器条件锁定。",
+        role_summary="吉他、贝斯及弦乐/合成器等其他乐器的均衡档位，支持 36 类乐器条件锁定。",
         filename="model.safetensors",
         yaml_filename="",
         registration_name="MuScriptor Medium",
         size_bytes=1_228_144_472,
         min_size_bytes=1_100_000_000,
-        metrics_badge="吉他/贝斯/其他最佳 · 均衡推荐",
+        metrics_badge="吉他/贝斯/其他 · 均衡推荐",
         cn_urls=(
             "https://hf-mirror.com/cocktailpeanut/muscriptor-medium/resolve/main/model.safetensors",
         ),
@@ -964,7 +964,7 @@ MODEL_SPECS: Dict[str, ModelSpec] = {
         registration_name="MuScriptor Large",
         size_bytes=5_465_642_136,
         min_size_bytes=5_000_000_000,
-        metrics_badge="吉他/贝斯/其他最佳 · 1.4B 旗舰",
+        metrics_badge="吉他/贝斯/其他 · 1.4B 旗舰",
         cn_urls=(
             "https://hf-mirror.com/cocktailpeanut/muscriptor-large/resolve/main/model.safetensors",
         ),
@@ -1352,8 +1352,8 @@ def resolve_effective_default_variant(
 WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
     "vocal_inst": WorkflowModeSpec(
         mode_id="vocal_inst",
-        title="人声与伴奏分离",
-        subtitle="拆出纯净人声 + 完整伴奏，速度快",
+        title="人声与伴奏",
+        subtitle="想跟着伴奏唱，或只听歌手的声音？选这个，速度也快。",
         badge="2 轨",
         description="将混合歌曲拆分为人声干声与纯伴奏，适合翻唱消音、提取清唱或后续精修。",
         required_models=("leap_xe",),
@@ -1369,8 +1369,8 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
     ),
     "six_stem_hybrid": WorkflowModeSpec(
         mode_id="six_stem_hybrid",
-        title="六轨全乐器分离",
-        subtitle="拆出人声、钢琴、鼓、吉他、贝斯、其他及纯伴奏",
+        title="乐器分轨",
+        subtitle="想单听吉他或跟着鼓练习？把人声、钢琴、吉他、贝斯、鼓和其他伴奏分开。",
         badge="6 轨 · 推荐",
         description="兼顾人声纯净度与全乐器分离度，拆出后可直接转写各乐器 MIDI 乐谱。",
         required_models=("leap_xe", "sw_fixed"),
@@ -1378,18 +1378,18 @@ WORKFLOW_MODES: Dict[str, WorkflowModeSpec] = {
     ),
     "lead_backing": WorkflowModeSpec(
         mode_id="lead_backing",
-        title="主唱与和声分离",
-        subtitle="进一步把人声拆分为主唱干声与和声伴唱",
-        badge="人声细拆",
+        title="主唱与和声",
+        subtitle="想学副歌的和声？把主唱和伴唱分开，逐句跟唱。",
+        badge="和声练习",
         description="从歌曲中分离出主唱干声、和声与伴奏；若原文件已是纯人声，可在进阶设置勾选跳过伴奏提取。",
         required_models=("leap_xe", "karaoke_anvuew"),
         supports_pure_vocal_skip=True,
     ),
     "full_flagship": WorkflowModeSpec(
         mode_id="full_flagship",
-        title="全音轨完整拆解",
-        subtitle="一次拆齐主唱、和声、伴奏及全部乐器共 9 轨",
-        badge="9 轨全套",
+        title="人声和乐器全拆",
+        subtitle="想同时拿到主唱、和声和乐器分轨？选这个，处理时间更长。",
+        badge="9 轨",
         description="完整输出主唱、和声、总人声、伴奏及 5 种乐器分轨，适合深度扒谱与再编曲。",
         required_models=("leap_xe", "sw_fixed", "karaoke_anvuew"),
         supports_hybrid_strategy=True,
@@ -1409,14 +1409,14 @@ WORKFLOW_ORDER: Tuple[str, ...] = (
 MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
     "auto": MidiTargetSpec(
         target_id="auto",
-        title="整首歌曲自动扒谱",
-        subtitle="自动先拆出人声、钢琴、鼓、吉他与贝斯，各自转成 MIDI 并合成多轨总谱",
+        title="分轨转谱",
+        subtitle="先把歌声和乐器拆开听，再分别记谱。想弄清钢琴和吉他各弹了什么，或想单独试听每件乐器，选这个。",
         engine_label="自动分轨 + 多专精引擎（Transkun / Dettato / GAME / MuScriptor）",
         recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", "muscriptor_medium"),
     ),
     "dettato": MidiTargetSpec(
-        target_id="dettato", title="整曲速写 · Dettato",
-        subtitle="直接生成多轨 MIDI 草稿，不导出分轨音频。请复核乐器归属，低于 40 kHz 的录音会跳过鼓组。",
+        target_id="dettato", title="整曲速写",
+        subtitle="想快点记下旋律和节奏？速写直接听原曲，省去分轨时间。有些轻音和尾音在分轨时会变弱，直接听有机会记得更全。只出多轨 MIDI，有时会把音符分给别的乐器。",
         engine_label="Dettato", recommended_models=DETTATO_STAGES,
     ),
     "piano": MidiTargetSpec(

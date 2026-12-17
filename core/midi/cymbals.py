@@ -1,7 +1,7 @@
 """用细分鼓件和原声尾响复核 ADTOF 的宽泛镲片类别。"""
 
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Sequence
 
 import numpy as np
 
@@ -23,7 +23,7 @@ def _envelope(wave: np.ndarray, start: float) -> tuple[float, float, float]:
 
 def refine_cymbals(
     notes: list[CanonicalNote], wave: np.ndarray, kit: np.ndarray, drum: np.ndarray,
-    keys: Sequence[int], fps: int,
+    keys: Sequence[int], fps: int, *, dense_ride: bool = True,
 ) -> list[CanonicalNote]:
     """只改重复且有其他鼓件证据的 49 号音，保留其他击打、力度和时间。"""
     indices = sorted((i for i, n in enumerate(notes) if n.pitch == 49), key=lambda i: notes[i].start)
@@ -47,7 +47,8 @@ def refine_cymbals(
     accents = (49, 52, 55, 57)
     crash = peaks(kit, accents)
     alternate = peaks(drum, accents)
-    ride = peaks(kit, (51, 53, 59))
+    rides_gm = (51, 53, 59)
+    ride = peaks(kit, rides_gm)
     peaks_open = peaks(kit, (46,))
     peaks_closed = peaks(kit, (42, 44))
     hat = np.maximum(peaks_open, peaks_closed)
@@ -93,10 +94,22 @@ def refine_cymbals(
         pitch = target[i - 1]
         if pitch == 49 or target[i + 1] != pitch or tail[i] > max(tail[i - 1], tail[i + 1]) + 8:
             continue
-        if pitch == 51 and ride[i] >= .2:
+        if (pitch == 51 and ride[i] >= .2) or (
+            pitch in (42, 46) and hat[i] >= .55 and not np.any(np.abs(hats - times[i]) <= .05)
+        ):
             target[i] = pitch
-        elif pitch in (42, 46) and hat[i] >= .55 and not np.any(np.abs(hats - times[i]) <= .05):
-            target[i] = pitch
+
+    if dense_ride:
+        # 密集叮叮镲的尾响会连在一起。要求两个输出头连续指向 Ride，
+        # 邻近至少四击有明显衰减，同时保护突出长尾及任一输出头认可的重镲。
+        joint = weak & (ride > .6) & (peaks(drum, rides_gm) > .7) & (ride > hat)
+        for i in np.flatnonzero(joint & (target == 49) & (crash < .01) & (alternate < .06)):
+            distance = np.abs(times - times[i])
+            peers = joint & (distance > .055) & (distance < 2)
+            if np.count_nonzero(peers & (decay > 7)) < 4:
+                continue
+            if tail[i] < np.median(tail[peers]) + 8 and decay[i] > 0:
+                target[i] = 51
 
     result = list(notes)
     for i in np.flatnonzero(target != 49):

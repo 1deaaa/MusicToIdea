@@ -213,6 +213,7 @@ def _build_model_entry(
             "hardware_advice": hw_fit.get("advice", ""),
         },
         "license_id": spec.license_id,
+        "license_unconfirmed": spec.license_unconfirmed,
         "is_non_commercial": bool(spec.is_non_commercial),
         "license_notice": spec.license_notice,
         "upstream_repo": spec.upstream_repo,
@@ -462,7 +463,9 @@ def handle_models(ctx: CommandContext, args: argparse.Namespace) -> CommandResul
                 st_badge = f"⏸ 已缓存 {_format_size(e['part_bytes'])}"
             else:
                 st_badge = "✕ 缺失"
-            nc_tag = f" · {e['license_id']}(禁售权重)" if e["is_non_commercial"] else f" · {e['license_id']}"
+            nc_tag = " · 权重许可待确认" if e["license_unconfirmed"] else f" · {e['license_id']}"
+            if e["is_non_commercial"]:
+                nc_tag += "（仅限非商用）"
             lines.append(
                 f"- **`{e['model_id']}`** — {e['display_name']} [{st_badge} · {e['size_mb_text']}{nc_tag}]"
             )

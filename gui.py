@@ -39,6 +39,22 @@ def signal_launcher_ready() -> None:
         pass
 
 
+def validate_model_configs(models_dir: Path) -> None:
+    """启动时仅检查随程序分发的必需配置，模型权重可在界面按需下载。"""
+    from core.model_catalog import MODEL_ORDER, MODEL_SPECS
+
+    missing_yamls = [
+        spec.yaml_filename
+        for spec in (MODEL_SPECS[mid] for mid in MODEL_ORDER)
+        if spec.requires_yaml and not (models_dir / spec.yaml_filename).is_file()
+    ]
+    if missing_yamls:
+        raise FileNotFoundError(
+            "缺少以下必要模型配置文件，请检查压缩包是否完整解压：\n• "
+            + "\n• ".join(missing_yamls)
+        )
+
+
 def main() -> int:
     """初始化配置、加载 PySide6 主题并启动 Music2Idea 主界面。"""
     from core.midi_association import midi_argument
@@ -50,24 +66,13 @@ def main() -> int:
     from PySide6.QtGui import QColor, QGuiApplication, QPalette
     from PySide6.QtWidgets import QApplication
 
-    from core.model_catalog import MODEL_ORDER, MODEL_SPECS, auto_register_models
+    from core.model_catalog import auto_register_models
     from core.pipeline import configure_ffmpeg_env, detect_hardware_info
     from ui.main_window import MainWindow
     from ui.theme import APP_STYLESHEET, PALETTE, configure_sheet_music_fonts, resolve_serif_font
     from ui.widgets import build_svg_app_icon, resolve_app_logo_path
 
-    # 校验配套模型配置文件存在（不在此阻塞下载 .ckpt，改为在界面中按需获取）
-    missing_yamls = [
-        MODEL_SPECS[mid].yaml_filename
-        for mid in MODEL_ORDER
-        if not (MODELS_DIR / MODEL_SPECS[mid].yaml_filename).is_file()
-    ]
-    if missing_yamls:
-        raise FileNotFoundError(
-            "缺少以下必要模型配置文件，请检查压缩包是否完整解压：\n• "
-            + "\n• ".join(missing_yamls)
-        )
-
+    validate_model_configs(MODELS_DIR)
     configure_ffmpeg_env(BASE_DIR)
     auto_register_models(MODELS_DIR)
 

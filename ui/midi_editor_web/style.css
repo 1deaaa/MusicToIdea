@@ -69,8 +69,8 @@ html, body {
   font-family: var(--font-serif);
   font-size: 12px;
   font-weight: 700;
-  max-width: 230px;
-  min-width: 155px;
+  max-width: 210px;
+  min-width: 118px;
   outline: none;
 }
 
@@ -124,17 +124,27 @@ html, body {
     linear-gradient(180deg, #FBF8F0 0%, #F6F1E5 100%);
 }
 
-/* ================= 顶部操作与走带栏 ================= */
+/* ================= 顶部操作与走带栏（绝对水平居中三槽对齐上方编曲台） ================= */
 .topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 6px 12px;
   padding: 7px 14px;
   background: #F9F5EA;
   border-bottom: 1px solid var(--barline);
   box-shadow: inset 0 -2px 0 rgba(181, 170, 148, 0.28);
+}
+
+.topbar-left {
+  grid-column: 1;
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .topbar-group {
@@ -143,11 +153,28 @@ html, body {
   gap: 6px;
 }
 
+.file-group {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.transport-group {
+  grid-column: 2;
+  justify-self: center;
+  flex-shrink: 0;
+}
+
+.soundfont-group {
+  grid-column: 3;
+  justify-self: end;
+  min-width: 0;
+}
+
 #ai-repair-tip {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex: 1 1 230px;
+  flex: 1 1 0;
   container-type: inline-size;
   min-width: 0;
   padding: 3px 0;
@@ -157,6 +184,7 @@ html, body {
   font: 12px var(--font-serif);
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
 }
 
 #ai-repair-tip > span:first-child {
@@ -167,6 +195,30 @@ html, body {
 @container (max-width: 305px) {
   #ai-repair-tip .tip-detail {
     display: none;
+  }
+}
+
+@container (max-width: 105px) {
+  #ai-repair-tip {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .topbar-left {
+    grid-column: 1;
+  }
+  .soundfont-group {
+    grid-column: 2;
+  }
+  .transport-group {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: center;
   }
 }
 
@@ -191,10 +243,45 @@ html, body {
 }
 
 .dirty-dot {
-  font-size: 11px;
-  color: var(--brass-note);
-  font-weight: 700;
-  white-space: nowrap;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--brass-note);
+  box-shadow: 0 0 0 1.5px rgba(123, 99, 58, 0.22);
+  flex-shrink: 0;
+}
+
+/* 统一矢量 SVG 图标尺寸与对齐 */
+.ui-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  line-height: 0;
+}
+
+.ui-ico svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.ui-ico-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.ui-ico-xs {
+  width: 10px;
+  height: 10px;
+}
+
+.ui-ico-clef {
+  width: 30px;
+  height: 44px;
 }
 
 .clock-readout {
@@ -259,6 +346,14 @@ html, body {
 .btn-ink:hover:not(:disabled) {
   background: #342F28;
   border-color: var(--ink-deep);
+}
+
+.btn-play,
+.btn-has-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
 }
 
 .btn-play {
@@ -420,7 +515,8 @@ html, body {
 }
 
 .sf-select {
-  max-width: 205px;
+  max-width: 185px;
+  min-width: 100px;
 }
 
 /* ================= 第二行工具栏 + A/B 混音条 ================= */
@@ -1020,6 +1116,10 @@ html, body {
 .track-inst-pill {
   flex: 1;
   min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   text-align: left;
   padding: 2px 6px;
   border-radius: 2px;
@@ -1044,6 +1144,9 @@ html, body {
 .track-del-btn {
   width: 18px;
   height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: none;
   border-radius: 2px;
   background: transparent;
@@ -1083,6 +1186,9 @@ html, body {
 
 .ctx-item {
   appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
   border: none;
   background: transparent;
   color: var(--ink-deep);
@@ -1243,9 +1349,19 @@ html, body {
 }
 
 .inst-opt-aud {
-  font-size: 10.5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 2px;
   color: var(--ink-faint);
   flex-shrink: 0;
+}
+
+.inst-opt-aud:hover {
+  color: var(--ink-deep);
+  background: var(--paper-hover);
 }
 
 .track-ms {
@@ -1409,10 +1525,10 @@ html, body {
 }
 
 .empty-clef {
-  font-size: 32px;
+  display: flex;
+  justify-content: center;
   color: var(--brass-note);
-  line-height: 1.1;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .empty-card h3 {
@@ -1498,6 +1614,9 @@ html, body {
   right: 18px;
   bottom: 36px;
   z-index: 999;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   padding: 8px 14px;
   border-radius: 2px;
   background: var(--seal-ink-bg);
@@ -1560,20 +1679,22 @@ html, body {
 .phrase-preview header {
   cursor:move; touch-action:none; padding:10px 0 8px; border-bottom:1px solid var(--stave-line);
 }
-.phrase-preview header b { color:#66558a; white-space:nowrap; font-size:15px }
+.phrase-preview header b { display:inline-flex; align-items:center; gap:5px; color:#66558a; white-space:nowrap; font-size:15px }
 .phrase-preview header span,.phrase-preview small {
   flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 .phrase-preview button {
-  cursor:pointer; background:transparent; border:1px solid var(--stave-line);
+  cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:4px;
+  background:transparent; border:1px solid var(--stave-line);
   border-radius:5px; color:inherit; padding:5px 8px; font:inherit; white-space:nowrap;
 }
-.phrase-preview header button { border-color:transparent; font-size:17px; line-height:16px; padding:4px }
+.phrase-preview header button { border-color:transparent; font-size:15px; line-height:16px; width:26px; height:26px; padding:4px }
 .phrase-preview button:hover { border-color:var(--brass-note); background:#94722a0d }
 .phrase-preview button:disabled { opacity:.45; cursor:default }
 .phrase-preview nav { overflow-x:auto; scrollbar-width:thin; padding-bottom:1px }
 .phrase-preview nav button { flex:none; max-width:190px; overflow:hidden; text-overflow:ellipsis }
 .phrase-preview nav button[aria-pressed=true] { background:#e9e2ee; color:#473861; border-color:#9580a6 }
+.phrase-edited-dot { display:inline-block; width:5px; height:5px; border-radius:50%; background:currentColor; opacity:.72; flex-shrink:0 }
 .phrase-preview [data-id="play"],.phrase-preview [data-id="add"] { background:#41394e; color:white }
 .phrase-sheet { position:relative; flex:1; min-height:38px; border:1px solid var(--stave-line); overflow:hidden; border-radius:5px }
 .phrase-sheet canvas { width:100%; height:100%; display:block; touch-action:none; outline:none }

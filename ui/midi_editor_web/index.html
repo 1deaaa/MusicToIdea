@@ -5,30 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Music2Idea · 编曲台</title>
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./mixer.css" />
   <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
 </head>
 <body>
   <div id="app" class="studio-shell">
     <!-- 第一行：成谱切换 · 核心走带 · 专业音源 · 右上角最大化 -->
     <header class="topbar">
-      <div class="topbar-group file-group">
-        <select id="select-workspace-midi" class="workspace-select" title="快速切换本工作区刚生成的 MIDI 乐谱">
-          <option value="">最近成谱（空白草稿）</option>
-        </select>
-        <button id="btn-open-midi" class="btn btn-secondary" title="打开本地任意 .mid 文件">打开</button>
-        <button id="btn-save" class="btn btn-ink" title="保存修改 (Ctrl+S)">保存</button>
-        <span id="dirty-dot" class="dirty-dot hidden" title="有尚未保存的修改">●</span>
-        <span id="file-title" class="file-title sr-only">新建乐谱</span>
+      <div class="topbar-left">
+        <div class="topbar-group file-group">
+          <select id="select-workspace-midi" class="workspace-select" title="快速切换本工作区刚生成的 MIDI 乐谱">
+            <option value="">最近成谱（空白草稿）</option>
+          </select>
+          <button id="btn-open-midi" class="btn btn-secondary" title="打开本地任意 .mid 文件">打开</button>
+          <button id="btn-save" class="btn btn-ink" title="保存修改 (Ctrl+S)">保存</button>
+          <span id="dirty-dot" class="dirty-dot hidden" title="有尚未保存的修改" aria-label="有尚未保存的修改"></span>
+          <span id="file-title" class="file-title sr-only">新建乐谱</span>
+        </div>
+
+        <button type="button" id="ai-repair-tip" title="转换结果不满意？用你的 AI 打开本项目，指出哪里不对，或说「这轨有杂音，帮我修整轨」。点击此处关闭提示。">
+          <span><span class="tip-detail">转换不满意？</span>用 AI 打开本项目，试着说“帮我把钢琴轨从头到尾精修一遍/换个合适的乐器”。</span>
+          <span class="ui-ico ui-ico-xs" data-ico="close"></span>
+        </button>
       </div>
 
-      <button type="button" id="ai-repair-tip" title="转换结果不满意？用你的 AI 打开本项目，指出哪里不对，或说「这轨有杂音，帮我修整轨」。点击此处关闭提示。">
-        <span><span class="tip-detail">转换不满意？</span>用 AI 打开本项目，试着说“帮我把钢琴轨从头到尾精修一遍/换个合适的乐器”。</span>
-        <span aria-hidden="true">×</span>
-      </button>
-
       <div class="topbar-group transport-group">
-        <button id="btn-rewind" class="btn-icon" title="回到起点 (Home)">⏮</button>
-        <button id="btn-play" class="btn btn-ink btn-play" title="播放 / 暂停 (Space)">▶ 试听</button>
+        <button id="btn-rewind" class="btn-icon" title="回到起点 (Home)"><span class="ui-ico" data-ico="rewind"></span></button>
+        <button id="btn-play" class="btn btn-ink btn-play" title="播放 / 暂停 (Space)"><span class="ui-ico ui-ico-sm" data-ico="play"></span><span>试听</span></button>
         <div class="clock-readout" title="小节.拍 / 时间">
           <span id="clock-bar">001.1</span>
           <span class="clock-sep">/</span>
@@ -43,7 +46,7 @@
         </select>
         <button id="btn-download-sf" class="btn btn-brass" title="一键后台下载跨平台专业音源 MuseScore General (38 MB, MIT)">下专业音源</button>
         <span class="v-divider"></span>
-        <button id="btn-maximize" class="btn btn-secondary" title="带左侧乐器栏一起铺满整个窗口，再次点击还原 (F11)">⛶ 最大化</button>
+        <button id="btn-maximize" class="btn btn-secondary btn-has-ico" title="带左侧乐器栏一起铺满整个窗口，再次点击还原 (F11)"><span class="ui-ico ui-ico-sm" data-ico="maximize"></span><span>最大化</span></button>
       </div>
     </header>
 
@@ -88,9 +91,9 @@
           <input id="slider-audio-vol" type="range" min="0" max="150" value="75" />
         </label>
 
-        <!-- 收纳低频专业项的「更多 ▾」弹层 -->
+        <!-- 收纳低频专业项的「更多」弹层 -->
         <div class="more-wrap">
-          <button id="btn-more-menu" class="btn btn-secondary btn-xs" title="展开更多播放与文件选项">更多 ▾</button>
+          <button id="btn-more-menu" class="btn btn-secondary btn-xs btn-has-ico" title="展开更多播放与文件选项"><span>更多</span><span class="ui-ico ui-ico-xs" data-ico="chevron_down"></span></button>
           <div id="more-popover" class="more-popover hidden">
             <div class="pop-section-title">播放与节拍</div>
             <div class="pop-row">
@@ -137,8 +140,9 @@
         <div class="sidebar-head">
           <span class="sidebar-title">分谱乐器</span>
           <div class="sidebar-head-actions">
+            <button id="btn-mix" class="btn btn-secondary btn-xs" aria-controls="mix-panel" aria-expanded="false" title="高级混音台 · F3">混音台</button>
             <button id="btn-add-track" class="btn btn-ink btn-xs" title="选择并添加一条新的乐器轨道">+ 添加</button>
-            <button id="btn-collapse-sidebar" class="btn-icon btn-icon-sm" title="向左收起乐器轨道栏">◂</button>
+            <button id="btn-collapse-sidebar" class="btn-icon btn-icon-sm" title="向左收起乐器轨道栏"><span class="ui-ico ui-ico-sm" data-ico="chevron_left"></span></button>
           </div>
         </div>
         <div id="ms-summary-bar" class="ms-summary-bar hidden">
@@ -168,7 +172,7 @@
 
       <!-- 左侧栏收起后的纤细展开条 -->
       <button id="btn-expand-sidebar" class="sidebar-expand-rail hidden" title="展开左侧分谱乐器栏">
-        <span class="expand-arrow">▸</span>
+        <span class="ui-ico ui-ico-sm expand-arrow" data-ico="chevron_right"></span>
         <span class="expand-text">乐器</span>
       </button>
 
@@ -177,7 +181,7 @@
           <canvas id="roll-canvas"></canvas>
           <div id="empty-overlay" class="empty-overlay hidden">
             <div class="empty-card">
-              <div class="empty-clef">𝄞</div>
+              <div class="empty-clef"><span class="ui-ico ui-ico-clef" data-ico="treble_clef"></span></div>
               <h3>拖入 .mid 乐谱，或从左上角切换刚转好的成谱</h3>
               <p>点击左侧「+ 添加」可自由新增乐器，双击空白处直接谱写音符并实时试听。</p>
             </div>
@@ -215,6 +219,18 @@
           </div>
         </div>
       </section>
+      <section id="mix-panel" hidden aria-label="混音台">
+        <div class="mix-head">
+          <strong>混音台</strong>
+          <span>分轨活动量 · 总控采样峰值</span>
+          <button id="mix-store" title="记住全部分轨的音量、声像、静音和独奏">记住当前</button>
+          <button id="mix-swap" title="切换当前与记忆版本，再按一次返回">交换试听</button>
+          <button id="mix-bake" title="将音量和声像写入乐谱，保存后可在其他软件使用">写入乐谱</button>
+          <button id="mix-close" aria-label="收起混音台" title="收起 · Esc">×</button>
+        </div>
+        <div class="mix-body"><div id="mix-bank"></div></div>
+        <div class="mix-foot">推子与声像叠加在原谱上 · 双击复位 · 写入乐谱后保存音量和声像 · 独奏与总控仅供监听</div>
+      </section>
     </main>
 
     <!-- 底部纤细状态栏 -->
@@ -234,11 +250,11 @@
 
   <!-- 轨道右键菜单 -->
   <div id="track-context-menu" class="context-menu hidden">
-    <button class="ctx-item" data-ctx="change-inst">♪ 切换乐器音色…</button>
-    <button class="ctx-item" data-ctx="rename-track">✎ 重命名此轨…</button>
-    <button class="ctx-item" data-ctx="clear-notes">⌫ 清空此轨音符</button>
+    <button class="ctx-item" data-ctx="change-inst"><span class="ui-ico ui-ico-sm" data-ico="note"></span><span>切换乐器音色…</span></button>
+    <button class="ctx-item" data-ctx="rename-track"><span class="ui-ico ui-ico-sm" data-ico="edit"></span><span>重命名此轨…</span></button>
+    <button class="ctx-item" data-ctx="clear-notes"><span class="ui-ico ui-ico-sm" data-ico="clear_notes"></span><span>清空此轨音符</span></button>
     <div class="ctx-sep"></div>
-    <button class="ctx-item ctx-danger" data-ctx="delete-track">× 删除此乐器轨</button>
+    <button class="ctx-item ctx-danger" data-ctx="delete-track"><span class="ui-ico ui-ico-sm" data-ico="close"></span><span>删除此乐器轨</span></button>
   </div>
 
   <!-- 分类乐器选择弹窗 -->
@@ -246,7 +262,7 @@
     <div class="modal-sheet">
       <div class="modal-head">
         <span id="inst-modal-title" class="modal-title">选择乐器音色</span>
-        <button id="btn-close-inst-modal" class="btn btn-ghost btn-xs">×</button>
+        <button id="btn-close-inst-modal" class="btn btn-ghost btn-xs btn-icon-close" aria-label="关闭"><span class="ui-ico ui-ico-sm" data-ico="close"></span></button>
       </div>
       <div class="modal-search-row">
         <input id="inst-search-input" type="text" placeholder="搜索中文或英文乐器名（如：钢琴、吉他、小提琴、鼓组…）" />

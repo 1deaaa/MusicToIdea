@@ -1,21 +1,22 @@
 # Music2Idea 音乐智能体技能库 (`skills/`)
 
-本目录共内置 **36 项可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
+本目录共内置 **38 项可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
 
-1. **核心工作流、代理听觉与读谱教学层（14 项 `m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 大模型乐理外科精修 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷与外科精修、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
-2. **权威乐理、编曲与风格百科层（22 项 `mc-*` 社区技能，MIT 协议完整引入）**：精选并完整引入自开源项目 [`jtydhr88/music-composition-skills`](https://github.com/jtydhr88/music-composition-skills)（Copyright © 2026 Terry Jia，完整保留原仓库 [`LICENSE`](THIRD_PARTY_LICENSES/music-composition-skills/LICENSE) 与 [`NOTICE`](THIRD_PARTY_LICENSES/music-composition-skills/NOTICE)），为中小型/经济型高推理模型补足 50 本权威教材 + 62 首多轨实测语料的知识厚度。
+1. **核心工作流、代理听觉与读谱教学层（15 项 `m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 大模型乐理外科精修 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷与外科精修、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
+2. **权威乐理、编曲与风格百科层（23 项 `mc-*` 社区技能，MIT 协议引入）**：精选引入自开源项目 [`jtydhr88/music-composition-skills`](https://github.com/jtydhr88/music-composition-skills)（Copyright © 2026 Terry Jia，完整保留原仓库 [`LICENSE`](THIRD_PARTY_LICENSES/music-composition-skills/LICENSE) 与 [`NOTICE`](THIRD_PARTY_LICENSES/music-composition-skills/NOTICE)），为中小型/经济型高推理模型补足 50 本权威教材 + 62 首多轨实测语料的知识厚度。
 
 > **选型说明（为什么引入 `music-composition-skills` 而不直接引入 `owoevan-dev/music-skill`）**：
-> - 从 `jtydhr88/music-composition-skills` 引入了全部 **22 项纯乐理、配器、结构与风格技能**，刻意排除了面向 Suno/YuE2 提示词编译的 `mc-workflow` / `mc-render-compile` 等技能，防止与 Music2Idea 的 `m2i` 工作流发生路由冲突。
+> - 从 `jtydhr88/music-composition-skills` 引入 22 项乐理、配器、结构与风格技能，并改编 1 项混音意图技能，刻意排除了面向 Suno/YuE2 提示词编译的 `mc-workflow` / `mc-render-compile` 等技能，防止与 Music2Idea 的 `m2i` 工作流发生路由冲突。
 > - 对 [`owoevan-dev/music-skill`](https://github.com/owoevan-dev/music-skill) 进行核查后，其核心定位是从零合成原创器乐并打包了大量自定义合成脚本及 GPL-3.0 的 Surge XT 宿主脚本（`LICENSES/GPL-3.0-or-later.txt`），与 Music2Idea 自带的跨平台 SpessaSynth SoundFont 实时校谱架构重叠且存在 GPL 协议传染风险，因此未整包合入。
 
 ---
 
-## 一、核心层：Music2Idea 原生技能（14 项，音乐对话必先按需加载）
+## 一、核心层：Music2Idea 原生技能（15 项，音乐对话必先按需加载）
 
 | 技能目录 | 核心职责 | 何时必须先读 |
 | :--- | :--- | :--- |
 | [`m2i-workspace-workflow`](m2i-workspace-workflow/SKILL.md) | 零基础创作者引导、自动建工程、`m2i` 命令总纲与防幻觉铁律 | **所有音乐学习/创作对话的第一站** |
+| [m2i-mixer](m2i-mixer/SKILL.md) | 实时混音、批量校验和双版本试听 | 音量、声像、静音、独奏和听感调整 |
 | [m2i-note-correction](m2i-note-correction/SKILL.md) | 零散错音与八度修复 | 单个音刺耳、半音偏差、局部跑调 |
 | [m2i-dynamics-restoration](m2i-dynamics-restoration/SKILL.md) | 分离后的力度恢复 | 某个鼓件突然冒出、旋律力度塌陷、重复段强弱不一致 |
 | [m2i-motif-reconstruction](m2i-motif-reconstruction/SKILL.md) | 重复乐句与移调对照 | 重复段少音、对照主歌、复用乐句 |
@@ -32,10 +33,11 @@
 
 ---
 
-## 二、深度百科层：社区权威乐理与风格技能（22 项 `mc-*`，MIT）
+## 二、深度百科层：社区权威乐理与风格技能（23 项 `mc-*`，MIT）
 
 当 `m2i-*` 速查表之外需要更深的乐理、配器、复调或特定曲风知识时，直接按主题加载对应 `mc-*` 技能：
 
+- **混音意图**：[mc-mix-intent](mc-mix-intent/SKILL.md) 按听感选择第一步操作、核对副作用并做参考曲对比。
 - **作曲与和声深化**：[`mc-harmony`](mc-harmony/SKILL.md)、[`mc-progressions`](mc-progressions/SKILL.md)、[`mc-modulation`](mc-modulation/SKILL.md)、[`mc-melody`](mc-melody/SKILL.md)、[`mc-counterpoint`](mc-counterpoint/SKILL.md)、[`mc-development`](mc-development/SKILL.md)
 - **曲式、织体与配器**：[`mc-form`](mc-form/SKILL.md)、[`mc-arrangement-arch`](mc-arrangement-arch/SKILL.md)、[`mc-rhythm-groove`](mc-rhythm-groove/SKILL.md)、[`mc-rhythm-section`](mc-rhythm-section/SKILL.md)、[`mc-texture-layering`](mc-texture-layering/SKILL.md)、[`mc-orchestration`](mc-orchestration/SKILL.md)（含管弦与民族管弦乐）、[`mc-case-studies`](mc-case-studies/SKILL.md)
 - **9 大曲风专精层**：

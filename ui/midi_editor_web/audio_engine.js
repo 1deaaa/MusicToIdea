@@ -1,3 +1,4 @@
+import { mixAt, mixedValue } from "./mix_state.js";
 import { restoreExpression, scheduleExpression } from "./automation.js";
 import { timeline } from "./meter.js";
 /**
@@ -53,7 +54,6 @@ export class MidiAudioEngine {
     this._pendingClicks = new Set();
     this._channelPrograms = new Map();
     this._channelMuted = new Map();
-    this._channelVolumes = new Map();
     this._allocatedChannels = 16;
     this._fallbackVoicesByTrack = new Map();
     this._loopEnabled = false;
@@ -176,7 +176,6 @@ export class MidiAudioEngine {
       this.activeSoundFontLabel = sfMeta.label || sfMeta.filename;
       this._channelPrograms.clear();
       this._channelMuted.clear();
-      this._channelVolumes.clear();
       return true;
     } catch (err) {
       console.error("[AudioEngine] 加载 SoundFont 失败:", err);
@@ -491,7 +490,7 @@ export class MidiAudioEngine {
       const effectiveMuted = Boolean(tr.muted) || (hasSolo && !tr.solo);
       const ch = channels[i];
       this._setChannelMuted(ch, effectiveMuted, { force });
-      this._syncChannelVolume(ch, this._getTrackVolumePct(tr), { force });
+      this._syncTrackMix(tr, ch, i);
       if (effectiveMuted) {
         this._stopFallbackVoicesForTrack(i);
       } else {
@@ -506,34 +505,72 @@ export class MidiAudioEngine {
     return Math.max(0, Math.min(150, Math.round(v)));
   }
 
-  /** 将单轨百分比音量 (0..150, 默认 100) 实时同步至 SpessaSynth CC7（正在延音的乐器即时平滑生效） */
-  _syncChannelVolume(channel, volumePct, { force = false } = {}) {
-    if (!this.sfLoaded || !this.synth) return;
-    const ch = Math.max(0, Math.round(channel));
-    const pct = Math.max(0, Math.min(150, Math.round(volumePct)));
-    const cc7 = pct <= 100 ? pct : Math.min(127, Math.round(100 + (pct - 100) * 0.54));
-    if (!force && this._channelVolumes.get(ch) === cc7) return;
-    this._ensureSynthChannels(ch + 1);
-    try {
-      this.synth.controllerChange(ch, 7, cc7);
-    } catch (_err) {
-      // 忽略瞬时异常
+  // 回放与预览都按原谱控制器取值，实时推子变化不改音符力度。
+  _syncTrackMix(track, channel, index) {
+    if (this.sfLoaded && this.synth) {
+      const at = this.isPlaying ? this._songAt(this.ctx.currentTime) : this.playheadTime;
+      for (const [k,v] of mixAt(track,at)) this.synth.controllerChange(channel,k,v);
+      // 覆盖预调度窗口中使用旧推子的控制器事件。
+      if (this.isPlaying) {
+        for (const c of track.control_changes || []) {
+          if (c.time > this._lastScheduledSongTime) break;
+          if (c.time > at && (c.number === 7 || c.number === 10))
+            this.synth.controllerChange(channel,c.number,mixedValue(track,c.number,c.value),
+              {time:this._songToCtxTime(c.time)});
+        }
+      }
     }
-    this._channelVolumes.set(ch, cc7);
+    for (const voice of this._fallbackVoicesByTrack.get(index) || [])
+      voice.mix?.update(track,this.ctx.currentTime);
   }
 
-  /** 外部滑块拖动单轨音量时立即同步目标轨道通道增益（零卡顿、不中断播放） */
-  syncTrackVolume(trackIndex, { force = false } = {}) {
-    const doc = this._getDocument();
-    const tracks = doc?.tracks || [];
-    if (trackIndex < 0 || trackIndex >= tracks.length) return;
-    const channels = this._assignTrackChannels(tracks);
-    const ch = channels[trackIndex];
-    const pct = this._getTrackVolumePct(tracks[trackIndex]);
-    this._syncChannelVolume(ch, pct, { force });
-    if (pct <= 0) {
-      this._stopFallbackVoicesForTrack(trackIndex);
-    }
+  syncTrackVolume(trackIndex) {
+    const tracks = this._getDocument()?.tracks || [];
+    if (tracks[trackIndex]) this._syncTrackMix(tracks[trackIndex],this._assignTrackChannels(tracks)[trackIndex],trackIndex);
+  }
+
+  // 鼓与旋律共用控制器回放。拖动推子时，重排仍在发声的音符剩余曲线。
+  _fallbackVoiceMix(track, start, at, duration, rate) {
+    const gain = this.ctx.createGain(), pan = this.ctx.createStereoPanner();
+    gain.connect(pan);
+    pan.connect(this.midiGain);
+    const update = (source, now) => {
+      const begin = Math.max(now,start);
+      const current = at + (begin-start)*rate;
+      gain.gain.cancelScheduledValues(begin);
+      pan.pan.cancelScheduledValues(begin);
+      let volume = 100, position = 64, level = 127;
+      const write = time => {
+        const g = mixedValue(source,7,volume)*level/12700;
+        const p = (mixedValue(source,10,position)-64)/64;
+        if (time === begin && begin > start) {
+          gain.gain.setTargetAtTime(g,time,.008);
+          pan.pan.setTargetAtTime(p,time,.008);
+        } else {
+          gain.gain.setValueAtTime(g,time);
+          pan.pan.setValueAtTime(p,time);
+        }
+      };
+      for (const c of source.control_changes || []) {
+        if (c.time > at + duration*rate) break;
+        if (c.time > current) continue;
+        if (c.number === 7) volume = c.value;
+        if (c.number === 10) position = c.value;
+        if (c.number === 11) level = c.value;
+      }
+      write(begin);
+      for (const c of source.control_changes || []) {
+        if (c.time > at + duration*rate) break;
+        if (c.time <= current) continue;
+        if (c.number === 7) volume = c.value;
+        else if (c.number === 10) position = c.value;
+        else if (c.number === 11) level = c.value;
+        else continue;
+        write(start+(c.time-at)/rate);
+      }
+    };
+    update(track,start);
+    return {input:gain,update};
   }
 
   _syncChannelProgram(channel, program, isDrum, { force = false } = {}) {
@@ -599,7 +636,6 @@ export class MidiAudioEngine {
         this._ensureSynthChannels(ch + 1);
         this._setChannelMuted(ch, false);
         this._syncChannelProgram(ch, t.program, t.is_drum, {force:true});
-        this._syncChannelVolume(ch, levels[i], {force:true});
         restoreExpression(synth,ch,t,from,this.ctx.currentTime);
       }
     }
@@ -610,8 +646,7 @@ export class MidiAudioEngine {
         synth.noteOn(ch, n.pitch, n.velocity, {time:when});
         synth.noteOff(ch, n.pitch, {time:when + duration});
       } else {
-        const vel = Math.max(1, Math.min(127, Math.round(n.velocity * levels[i]/100)));
-        this._triggerFallbackVoice(n.pitch, vel, t.is_drum, when, duration, t.program, i, t, at);
+        this._triggerFallbackVoice(n.pitch, n.velocity, t.is_drum, when, duration, t.program, i, t, at);
       }
     };
     if (synth) trigger.schedule = (to, when) => {
@@ -704,7 +739,6 @@ export class MidiAudioEngine {
         const effectiveMuted = Boolean(tr.muted) || (hasSolo && !tr.solo);
         this._setChannelMuted(ch, effectiveMuted, { force: true });
         this._syncChannelProgram(ch, tr.program, tr.is_drum, { force: true });
-        this._syncChannelVolume(ch, this._getTrackVolumePct(tr), { force: true });
         if (this.sfLoaded && this.synth) {
           restoreExpression(this.synth,ch,tr,songTime,this._anchorCtxTime,effectiveMuted);
         }
@@ -866,7 +900,6 @@ export class MidiAudioEngine {
       this._syncChannelProgram(ch, tr.program, tr.is_drum);
 
       const volPct = this._getTrackVolumePct(tr);
-      this._syncChannelVolume(ch, volPct);
       if (volPct <= 0) continue;
 
       if (this.sfLoaded && this.synth)
@@ -874,7 +907,6 @@ export class MidiAudioEngine {
 
       // 调度音符事件
       const notes = tr.notes || [];
-      const velBoost = volPct > 100 ? 1 + ((volPct - 100) / 100) * 0.55 : 1.0;
       for (const n of notes) {
         // 定位到长音中间时补回余音，鼓点和即将结束的短尾不重击。
         const resume = firstWindow && !tr.is_drum && n.start < this._anchorSongTime &&
@@ -889,12 +921,10 @@ export class MidiAudioEngine {
           const offCtx = onCtx + durReal;
 
           if (this.sfLoaded && this.synth) {
-            const effVel = Math.max(1, Math.min(127, Math.round(n.velocity * velBoost)));
-            this.synth.noteOn(ch, n.pitch, effVel, { time: onCtx });
+            this.synth.noteOn(ch, n.pitch, n.velocity, { time: onCtx });
             this.synth.noteOff(ch, n.pitch, { time: offCtx });
           } else {
-            const fbVel = Math.max(1, Math.min(127, Math.round(n.velocity * (volPct / 100))));
-            this._triggerFallbackVoice(n.pitch, fbVel, tr.is_drum, onCtx, durReal, tr.program, i, tr, at, this.playbackRate);
+            this._triggerFallbackVoice(n.pitch, n.velocity, tr.is_drum, onCtx, durReal, tr.program, i, tr, at, this.playbackRate);
           }
         }
       }
@@ -941,6 +971,8 @@ export class MidiAudioEngine {
   /** 无 SoundFont 时的分家族 WebAudio 兜底合成器（按 GM Program 区分钢琴/吉他/贝斯/弦乐/管乐/风琴） */
   _triggerFallbackVoice(pitch, velocity, isDrum, startCtx, durSec, program = 0, trackIndex = -1, track = null, at = 0, rate = 1) {
     if (!this.ctx || !this.midiGain) return;
+    const mix = track ? this._fallbackVoiceMix(track,startCtx,at,durSec,rate) : null;
+    const output = mix?.input || this.midiGain;
     const amp = Math.max(0.03, (velocity / 127) * 0.22);
 
     const registerVoice = (entry, oscRef) => {
@@ -950,6 +982,7 @@ export class MidiAudioEngine {
         set = new Set();
         this._fallbackVoicesByTrack.set(trackIndex, set);
       }
+      entry.mix = mix;
       set.add(entry);
       oscRef.onended = () => set.delete(entry);
     };
@@ -968,7 +1001,7 @@ export class MidiAudioEngine {
       env.gain.linearRampToValueAtTime(amp * (isHat ? 0.35 : 1.1), startCtx + 0.003);
       env.gain.exponentialRampToValueAtTime(0.0001, startCtx + (isHat ? 0.06 : 0.14));
       osc.connect(env);
-      env.connect(this.midiGain);
+      env.connect(output);
       registerVoice({ env, osc1: osc, osc2: null }, osc);
       osc.start(startCtx);
       osc.stop(startCtx + 0.16);
@@ -1071,20 +1104,7 @@ export class MidiAudioEngine {
     osc2.connect(osc2Gain);
     osc2Gain.connect(filter);
     filter.connect(env);
-    if (track?.control_changes?.length) {
-      const expressionGain = this.ctx.createGain();
-      let volume = 100, level = 127;
-      for (const cc of track.control_changes) {
-        if (cc.time > at + durSec * rate) break;
-        if (cc.number === 7) volume = cc.value;
-        else if (cc.number === 11) level = cc.value;
-        else continue;
-        const when = startCtx + Math.max(0,cc.time-at)/rate;
-        expressionGain.gain.setValueAtTime(volume/100 * level/127,when);
-      }
-      env.connect(expressionGain);
-      expressionGain.connect(this.midiGain);
-    } else env.connect(this.midiGain);
+    env.connect(output);
 
     registerVoice({ env, osc1, osc2 }, osc1);
     osc1.start(startCtx);

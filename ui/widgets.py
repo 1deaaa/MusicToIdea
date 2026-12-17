@@ -65,6 +65,8 @@ from PySide6.QtWidgets import (
 )
 
 from core.model_catalog import ModelSpec, WorkflowModeSpec
+from core.model_tasks import download_size, license_warning
+from ui.icons import SvgIconLabel, render_svg_pixmap
 from ui.theme import PALETTE, resolve_serif_font
 
 
@@ -349,7 +351,8 @@ class FlowLayout(QLayout):
     def minimumSize(self) -> QSize:  # noqa: N802
         size = QSize()
         for item in self._items:
-            size = size.expandedTo(item.minimumSize())
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
         margins = self.contentsMargins()
         size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
         return size
@@ -364,6 +367,8 @@ class FlowLayout(QLayout):
         current_row: List[Tuple[QLayoutItem, int, QSize]] = []
 
         for item in self._items:
+            if item.isEmpty():
+                continue
             hint = item.sizeHint()
             next_x = x + hint.width() + self._h_space
             if next_x - self._h_space > effective.right() and line_height > 0:
@@ -388,6 +393,123 @@ class FlowLayout(QLayout):
                     item.setGeometry(QRect(QPoint(item_x, item_y), hint))
 
         return (rows[-1][0] + rows[-1][1] - rect.y() + bottom) if rows else (top + bottom)
+
+
+class AdaptiveCardGridLayout(QLayout):
+    """自适应卡片网格布局：宽屏最多一行两张等高卡片，窄于两卡推荐宽度时回退单列。"""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        *,
+        max_columns: int = 2,
+        min_card_width: int = 520,
+        margin: int = 0,
+        h_spacing: int = 10,
+        v_spacing: int = 8,
+    ) -> None:
+        super().__init__(parent)
+        self._items: List[QLayoutItem] = []
+        self._max_columns = max(1, int(max_columns))
+        self._min_card_width = max(200, int(min_card_width))
+        self._h_space = max(0, int(h_spacing))
+        self._v_space = max(0, int(v_spacing))
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def __del__(self) -> None:
+        while self._items:
+            self.takeAt(0)
+
+    def addItem(self, item: QLayoutItem) -> None:  # noqa: N802
+        self._items.append(item)
+
+    def count(self) -> int:
+        return len(self._items)
+
+    def itemAt(self, index: int) -> Optional[QLayoutItem]:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index: int) -> Optional[QLayoutItem]:  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self) -> Qt.Orientation:  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802
+        return True
+
+    def heightForWidth(self, width: int) -> int:  # noqa: N802
+        return self._do_layout(QRect(0, 0, max(width, 1), 0), test_only=True)
+
+    def setGeometry(self, rect: QRect) -> None:  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self) -> QSize:  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            if not item.isEmpty():
+                size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        size += QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
+        return size
+
+    def _column_count_for_width(self, avail_w: int) -> int:
+        cols = 1
+        while cols < self._max_columns:
+            next_cols = cols + 1
+            required_w = next_cols * self._min_card_width + (next_cols - 1) * self._h_space
+            if avail_w >= required_w:
+                cols = next_cols
+            else:
+                break
+        return cols
+
+    @staticmethod
+    def _item_height_for_width(item: QLayoutItem, width: int) -> int:
+        if item.hasHeightForWidth():
+            return max(item.heightForWidth(width), item.minimumSize().height())
+        return max(item.sizeHint().height(), item.minimumSize().height())
+
+    def _do_layout(self, rect: QRect, test_only: bool) -> int:
+        left, top, right, bottom = self.getContentsMargins()
+        effective = rect.adjusted(left, top, -right, -bottom)
+        avail_w = max(1, effective.width())
+        visible_items = [item for item in self._items if not item.isEmpty()]
+        if not visible_items:
+            return top + bottom
+
+        cols = min(self._column_count_for_width(avail_w), len(visible_items))
+        total_gap = (cols - 1) * self._h_space
+        base_w = max(1, (avail_w - total_gap) // cols)
+        extra = max(0, (avail_w - total_gap) % cols)
+        col_widths = [base_w + (1 if c < extra else 0) for c in range(cols)]
+        col_xs: List[int] = []
+        cursor_x = effective.x()
+        for w in col_widths:
+            col_xs.append(cursor_x)
+            cursor_x += w + self._h_space
+
+        cur_y = effective.y()
+        for row_start in range(0, len(visible_items), cols):
+            row_items = visible_items[row_start : row_start + cols]
+            row_h = max(
+                self._item_height_for_width(item, col_widths[idx])
+                for idx, item in enumerate(row_items)
+            )
+            if not test_only:
+                for idx, item in enumerate(row_items):
+                    item.setGeometry(QRect(col_xs[idx], cur_y, col_widths[idx], row_h))
+            cur_y += row_h + self._v_space
+
+        return cur_y - self._v_space - rect.y() + bottom
 
 
 class VerticalScrollArea(QScrollArea):
@@ -806,6 +928,9 @@ class EngravedInkButton(QPushButton):
     def sizeHint(self) -> QSize:  # noqa: N802
         fm = self.fontMetrics()
         txt_w = fm.horizontalAdvance(self.text() or "开始音轨分离提取")
+        if not self._hero and not self.icon().isNull():
+            iw = self.iconSize().width() or 12
+            txt_w += iw + 5
         pad_x = 74 if self._hero else (26 if self._compact else 40)
         btn_h = 54 if self._hero else (34 if self._compact else 42)
         min_w = 120 if not self._compact else 82
@@ -1025,6 +1150,29 @@ class EngravedInkButton(QPushButton):
         self._plate_cache_key = key
         return pix
 
+    def _draw_plate_label(self, painter: QPainter, plate: QRectF, fg_color: QColor) -> None:
+        """在非 Hero 墨印按钮上居中绘制矢量图标与文本。"""
+        label = self.text()
+        painter.setPen(fg_color)
+        icon = self.icon()
+        if icon.isNull():
+            painter.drawText(plate, Qt.AlignmentFlag.AlignCenter, label)
+            return
+        isz = self.iconSize()
+        iw = isz.width() if isz.width() > 0 else 12
+        ih = isz.height() if isz.height() > 0 else 12
+        gap = 5.0
+        text_w = painter.fontMetrics().horizontalAdvance(label)
+        total_w = iw + (gap + text_w if label else 0.0)
+        sx = plate.center().x() - total_w * 0.5
+        iy = round(plate.center().y() - ih * 0.5)
+        mode = QIcon.Mode.Normal if self.isEnabled() else QIcon.Mode.Disabled
+        pix = icon.pixmap(QSize(iw, ih), mode)
+        painter.drawPixmap(QPointF(sx, float(iy)), pix)
+        if label:
+            txt_rect = QRectF(sx + iw + gap, plate.top(), text_w + 4.0, plate.height())
+            painter.drawText(txt_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, label)
+
     def paintEvent(self, event: QPaintEvent) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
@@ -1037,8 +1185,7 @@ class EngravedInkButton(QPushButton):
             painter.setBrush(QColor("#D6CEBE"))
             painter.drawRoundedRect(base_plate, 2.0, 2.0)
             painter.setFont(self.font())
-            painter.setPen(QColor("#847B6A"))
-            painter.drawText(base_plate, Qt.AlignmentFlag.AlignCenter, self.text())
+            self._draw_plate_label(painter, base_plate, QColor("#847B6A"))
             return
 
         dy = (-1.0 * self._hover_t if not self._running_visual else 0.0) + (1.5 * self._press_t)
@@ -1292,8 +1439,7 @@ class EngravedInkButton(QPushButton):
             painter.setPen(QPen(bar_col, 2.1))
             painter.drawLine(QPointF(bx + 6.2, by0), QPointF(bx + 6.2, by1))
         else:
-            painter.setPen(fg_color)
-            painter.drawText(plate, Qt.AlignmentFlag.AlignCenter, label)
+            self._draw_plate_label(painter, plate, fg_color)
 
 
 class SlidingSegmentedControl(QWidget):
@@ -1939,7 +2085,7 @@ class WorkflowModeCard(QFrame):
         top_row.addWidget(self.badge_label)
         top_row.addStretch()
 
-        self.status_pill = QLabel("检测中...")
+        self.status_pill = SvgIconLabel("检测中...")
         self.status_pill.setObjectName("BadgeMuted")
         self.status_pill.setFont(resolve_serif_font(8.8))
         self.status_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -1991,10 +2137,12 @@ class WorkflowModeCard(QFrame):
                 self._select_t = self._target_select
 
         if locked:
-            self.status_pill.setText(f"需获取 {len(missing_models)} 项")
+            self.status_pill.set_leading_icon(None)
+            self.status_pill.setText(f"下载 {download_size(missing_models)}")
             self.status_pill.setObjectName("BadgeMissing")
         else:
-            self.status_pill.setText("✓ 已就绪")
+            self.status_pill.set_leading_icon("check", PALETTE["ink_body"], size=11, gap=4)
+            self.status_pill.setText("已就绪")
             self.status_pill.setObjectName("BadgeReady")
 
         repolish(self.status_pill)
@@ -2396,12 +2544,26 @@ class AudioDropListWidget(QListWidget):
             painter.setBrush(QColor(250, 246, 235, 238))
             painter.drawRoundedRect(box, 2.0, 2.0)
 
-            painter.setFont(resolve_serif_font(10.8, title=True, bold=True))
+            title_font = resolve_serif_font(10.8, title=True, bold=True)
+            painter.setFont(title_font)
             painter.setPen(QColor(PALETTE["ink_deep"]))
+            title_text = "将音频文件或文件夹拖放至五线谱"
+            title_rect = box.adjusted(10, 12, -10, -28)
+            fm = painter.fontMetrics()
+            txt_w = fm.horizontalAdvance(title_text)
+            dpr = float(self.devicePixelRatioF() or 1.0)
+            ico_sz = 15
+            ico_gap = 6
+            note_pix = render_svg_pixmap("note", PALETTE["brass_note"], size=ico_sz, dpr=dpr)
+            total_w = ico_sz + ico_gap + txt_w
+            start_x = title_rect.center().x() - total_w * 0.5
+            ico_y = title_rect.center().y() - ico_sz * 0.5
+            if not note_pix.isNull():
+                painter.drawPixmap(QPointF(start_x, ico_y), note_pix)
             painter.drawText(
-                box.adjusted(10, 12, -10, -28),
-                Qt.AlignmentFlag.AlignCenter,
-                "♩ 将音频文件或文件夹拖放至五线谱",
+                QRectF(start_x + ico_sz + ico_gap, title_rect.top(), txt_w + 4.0, title_rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                title_text,
             )
 
             painter.setFont(resolve_serif_font(8.8))
@@ -2472,7 +2634,7 @@ class MissingModelsDialog(QDialog):
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("需要准备推理模型")
+        self.setWindowTitle("准备组件")
         self.setModal(True)
         self.setMinimumWidth(510)
 
@@ -2481,33 +2643,54 @@ class MissingModelsDialog(QDialog):
         layout.setSpacing(12)
 
         mode_title = custom_title or (mode_spec.title if mode_spec is not None else "当前作业")
-        title = QLabel(f"启用「{mode_title}」前需要先准备模型")
+        title = QLabel(f"准备「{mode_title}」")
         title.setFont(resolve_serif_font(12.5, title=True, bold=True))
         title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         layout.addWidget(title)
 
-        total_mb = sum(m.size_bytes for m in missing_models) / (1024 * 1024)
         desc = QLabel(
-            f"为避免首次启动久等，模型已改为按需获取。当前本地缺少以下 {len(missing_models)} 个模型"
-            f"（合计约 {total_mb:.1f} MB）："
+            f"还需下载约 {download_size(missing_models)}，已有的部分会自动复用。"
+            "下载后就能在这台电脑上使用，歌曲始终留在本机。"
         )
         desc.setWordWrap(True)
         desc.setObjectName("MutedHint")
         desc.setFont(resolve_serif_font(9.6))
         layout.addWidget(desc)
+        warning, detail = license_warning(missing_models)
+        if warning:
+            notice = QLabel(f"{warning}（详见下载明细）")
+            notice.setToolTip(detail)
+            notice.setObjectName("BadgeNonCommercial")
+            layout.addWidget(notice, alignment=Qt.AlignmentFlag.AlignLeft)
 
+        details = QPushButton(f"查看下载明细（{len(missing_models)} 项）")
+        details.setObjectName("SecondaryButton")
+        details.setCheckable(True)
+        layout.addWidget(details, alignment=Qt.AlignmentFlag.AlignLeft)
         card = QFrame()
+        card.hide()
+
+        def show_details(expanded: bool):
+            card.setVisible(expanded)
+            details.setText("收起下载明细" if expanded else f"查看下载明细（{len(missing_models)} 项）")
+            self.adjustSize()
+
+        details.toggled.connect(show_details)
         card.setObjectName("SectionCard")
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(12, 10, 12, 10)
         card_layout.setSpacing(6)
         for spec in missing_models:
             row = QHBoxLayout()
-            name_lbl = QLabel(f"• {spec.display_name}（{spec.filename}）")
+            name_lbl = SvgIconLabel(spec.short_name)
+            name_lbl.setToolTip(spec.filename)
+            name_lbl.set_leading_icon("dot", PALETTE["brass_note"], size=8, gap=6)
             name_lbl.setFont(resolve_serif_font(9.8, bold=True))
             name_lbl.setStyleSheet(f"color: {PALETTE['ink_deep']};")
-            if spec.is_non_commercial:
-                lic_lbl = QLabel(f"⚠ {spec.license_id} · 非商用")
+            if spec.is_non_commercial or spec.license_unconfirmed:
+                lic_lbl = SvgIconLabel("许可待确认" if spec.license_unconfirmed else f"{spec.license_id} · 非商用")
+                lic_lbl.setToolTip(spec.license_notice)
+                lic_lbl.set_leading_icon("warning", "#664D24", size=11, gap=4)
                 lic_lbl.setObjectName("BadgeNonCommercial")
                 row.addWidget(name_lbl)
                 row.addWidget(lic_lbl)
@@ -2520,10 +2703,7 @@ class MissingModelsDialog(QDialog):
             card_layout.addLayout(row)
         layout.addWidget(card)
 
-        tip = QLabel(
-            "自动下载支持国内镜像、海外官方与智能双线断点续传；"
-            "如果使用 123 网盘下载，可前往模型与下载馆直接拖入 .ckpt / .onnx / .safetensors / .zip 文件。"
-        )
+        tip = QLabel("下载可以暂停，下次会接着下。想自己选版本或导入文件，可以打开组件下载里的「全部模型」。")
         tip.setWordWrap(True)
         tip.setObjectName("MutedHint")
         tip.setFont(resolve_serif_font(9.4))
@@ -2546,7 +2726,7 @@ class MissingModelsDialog(QDialog):
             btn_skip.clicked.connect(lambda: self.done(self.ACTION_PURE_VOCAL_SKIP))
             btn_row.addWidget(btn_skip)
 
-        btn_center = QPushButton("前往网盘导入")
+        btn_center = QPushButton("组件下载")
         btn_center.setObjectName("SecondaryButton")
         btn_center.clicked.connect(lambda: self.done(self.ACTION_OPEN_CENTER))
         btn_row.addWidget(btn_center)

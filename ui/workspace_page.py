@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QObject, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtCore import QObject, QSize, QThread, QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
 
 from core.midi_editor_service import _friendly_midi_role_label, find_matching_reference_audio, scan_workspace_midis
 from core.model_catalog import (
-    MIDI_DIRECT_TARGET_ORDER,
     MIDI_STEM_EXPORT_ORDER,
     MIDI_TARGET_PROFILES,
     MODEL_SPECS,
@@ -43,6 +42,7 @@ from core.model_catalog import (
     get_model_status,
     get_stem_sota_routing_table,
 )
+from core.model_tasks import download_size
 from core.pipeline import (
     BatchProgress,
     DirectMidiConfig,
@@ -55,6 +55,8 @@ from core.pipeline import (
     estimate_peak_vram,
     resolve_preset_parameters,
 )
+from ui.icons import SvgIconLabel, svg_icon
+from ui.run_progress import RunDetails, RunStatusLabel, parse_step_progress
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
     AudioDropListWidget,
@@ -203,7 +205,8 @@ class _OutputResultCard(QFrame):
         top = QHBoxLayout()
         top.setSpacing(8)
 
-        title = QLabel(f"♪ {entry.song_title}")
+        title = SvgIconLabel(entry.song_title)
+        title.set_leading_icon("note", PALETTE["brass_note"], size=13, gap=5)
         title.setFont(resolve_serif_font(9.8, title=True, bold=True))
         title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         title.setToolTip(str(entry.folder_path))
@@ -227,7 +230,9 @@ class _OutputResultCard(QFrame):
             top.addWidget(meta)
 
         if entry.primary_midi is not None:
-            btn_prev = EngravedInkButton("▶ 快捷预览", hero=False)
+            btn_prev = EngravedInkButton("快捷预览", hero=False)
+            btn_prev.setIcon(svg_icon("play", PALETTE["seal_ink_fg"], size=11))
+            btn_prev.setIconSize(QSize(11, 11))
             btn_prev.setFixedHeight(27)
             ref_str = str(entry.reference_audio) if entry.reference_audio else ""
             btn_prev.clicked.connect(
@@ -247,7 +252,9 @@ class _OutputResultCard(QFrame):
             pills_wrap = QWidget()
             pills_flow = FlowLayout(pills_wrap, margin=0, h_spacing=6, v_spacing=4)
             for label, mp in entry.midi_files:
-                btn = QPushButton(f"♪ {label}")
+                btn = QPushButton(label)
+                btn.setIcon(svg_icon("note", PALETTE["ink_body"], size=11))
+                btn.setIconSize(QSize(11, 11))
                 btn.setObjectName("SecondaryButton")
                 btn.setStyleSheet("padding: 2px 8px; font-size: 11px;")
                 btn.setToolTip(f"在编曲台预览 {mp.name}")
@@ -276,6 +283,7 @@ class WorkspacePage(QWidget):
 
     request_download_models = Signal(list, str)  # (model_ids, unlock_mode_id)
     request_open_model_center = Signal()
+    variant_changed = Signal(str)
     request_open_midi_editor = Signal(str, str)  # (midi_path, reference_audio_path)
     output_dir_changed = Signal(str)
     activity_changed = Signal(bool)
@@ -318,6 +326,7 @@ class WorkspacePage(QWidget):
         self._thread: Optional[QThread] = None
         self._worker: Optional[QObject] = None
         self._is_running = False
+        self._stopping = False
 
         self._build_ui()
         self._copy_log_reset_timer = QTimer(self)
@@ -344,18 +353,12 @@ class WorkspacePage(QWidget):
         eb_layout.setSpacing(10)
 
         eb_label = QLabel(
-            "尚未下载音频分离引擎。可直接点右侧一键获取，或切至「转 MIDI 乐谱 → 钢琴」立刻免费体验内置钢琴扒谱。"
+            "第一次用？点下面想做的事，就能下载需要的组件。钢琴独奏可以直接选「转 MIDI 乐谱 → 钢琴」。"
         )
         eb_label.setWordWrap(True)
         eb_label.setFont(resolve_serif_font(9.2))
         eb_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
         eb_layout.addWidget(eb_label, stretch=1)
-
-        btn_quick_vocal = EngravedInkButton("下载人声分离 (198 MB)", hero=False)
-        btn_quick_vocal.clicked.connect(
-            lambda: self.request_download_models.emit(["subroformer_base"], "vocal_inst")
-        )
-        eb_layout.addWidget(btn_quick_vocal)
 
         btn_go_center = QPushButton("组件下载")
         btn_go_center.setObjectName("SecondaryButton")
@@ -425,7 +428,7 @@ class WorkspacePage(QWidget):
         sm_layout = QVBoxLayout(self.sep_modes_container)
         sm_layout.setContentsMargins(0, 0, 0, 0)
         sm_layout.setSpacing(5)
-        sm_layout.addLayout(build_folio_header("1. 选择分轨方式", "点选需要的音轨组合"))
+        sm_layout.addLayout(build_folio_header("1. 想单独听什么？", "选一项即可"))
 
         for mode_id in PRIMARY_SEPARATION_CARD_ORDER:
             card = WorkflowModeCard(WORKFLOW_MODES[mode_id])
@@ -442,19 +445,19 @@ class WorkspacePage(QWidget):
 
         orb_top = QHBoxLayout()
         orb_top.setSpacing(6)
-        self.chk_refine_other = QCheckBox("细拆「其他轨」→ 弓弦乐 / 管乐 / 合成器")
+        self.chk_refine_other = QCheckBox("再分出弦乐和管乐")
         self.chk_refine_other.setFont(resolve_serif_font(9.1, bold=True))
         self.chk_refine_other.toggled.connect(self._on_refine_other_toggled)
         orb_top.addWidget(self.chk_refine_other, stretch=1)
 
-        self.other_refine_badge = QLabel("未下载")
+        self.other_refine_badge = SvgIconLabel("未下载")
         self.other_refine_badge.setObjectName("BadgeMuted")
         self.other_refine_badge.setFont(resolve_serif_font(8.1, bold=True))
         self.other_refine_badge.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         orb_top.addWidget(self.other_refine_badge)
         orb_lay.addLayout(orb_top)
 
-        orb_hint = QLabel("把原本混在「其他轨」里的弦乐、管乐和合成器拆成独立音轨，听感自然不发虚，适合交响、影视配乐及配器丰富的歌曲。")
+        orb_hint = QLabel("适合交响乐和电影配乐。普通乐队歌曲一般不用勾，能省些时间。")
         orb_hint.setObjectName("MutedHint")
         orb_hint.setFont(resolve_serif_font(8.3))
         orb_hint.setWordWrap(True)
@@ -474,7 +477,6 @@ class WorkspacePage(QWidget):
         self.direct_target_selector = SlidingSegmentedControl(
             [
                 ("auto", "整曲"),
-                ("dettato", "速写"),
                 ("piano", "钢琴"),
                 ("drums", "鼓组"),
                 ("vocals", "人声"),
@@ -488,6 +490,13 @@ class WorkspacePage(QWidget):
         )
         self.direct_target_selector.selection_changed.connect(self._set_direct_midi_profile)
         dm_layout.addWidget(self.direct_target_selector)
+        self.song_method_selector = SlidingSegmentedControl(
+            [("auto", "分轨转谱（推荐）"), ("dettato", "整曲速写")],
+            initial_value="auto",
+            compact=True,
+        )
+        self.song_method_selector.selection_changed.connect(self._set_direct_midi_profile)
+        dm_layout.addWidget(self.song_method_selector)
 
         status_wrap = QWidget()
         status_flow = FlowLayout(status_wrap, margin=0, h_spacing=8, v_spacing=4)
@@ -496,7 +505,7 @@ class WorkspacePage(QWidget):
         self.direct_profile_title.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         status_flow.addWidget(self.direct_profile_title)
 
-        self.direct_profile_status = QLabel("检测中...")
+        self.direct_profile_status = SvgIconLabel("检测中...")
         self.direct_profile_status.setObjectName("BadgeMuted")
         self.direct_profile_status.setFont(resolve_serif_font(8.6))
         self.direct_profile_status.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
@@ -509,7 +518,7 @@ class WorkspacePage(QWidget):
         self.direct_profile_desc.setWordWrap(True)
         dm_layout.addWidget(self.direct_profile_desc)
 
-        self.chk_direct_refine_other = QCheckBox("将其他声部分成弓弦乐、管乐与杂项后再扒谱")
+        self.chk_direct_refine_other = QCheckBox("再分出弦乐和管乐（适合交响乐）")
         self.chk_direct_refine_other.setChecked(False)
         self.chk_direct_refine_other.setFont(resolve_serif_font(9.0))
         self.chk_direct_refine_other.toggled.connect(self._on_direct_refine_other_toggled)
@@ -519,9 +528,10 @@ class WorkspacePage(QWidget):
         self.chk_direct_keep_stems.setChecked(False)
         self.chk_direct_keep_stems.setFont(resolve_serif_font(9.0))
         dm_layout.addWidget(self.chk_direct_keep_stems)
-        self.chk_follow_beats = QCheckBox("跟随原曲拍点调整 MIDI 速度网格")
+        self.chk_follow_beats = QCheckBox("跟随原曲的快慢变化（适合现场演奏）")
         self.chk_follow_beats.setFont(resolve_serif_font(9.0))
         self.chk_follow_beats.setToolTip("适合变速演奏或开头有留白的录音。保留音符的原始秒数，拍点不足时使用恒速。")
+        self.chk_follow_beats.toggled.connect(self._refresh_direct_midi_status)
         dm_layout.addWidget(self.chk_follow_beats)
 
         self.direct_midi_container.setVisible(False)
@@ -598,7 +608,7 @@ class WorkspacePage(QWidget):
         self.chk_merge_midi.setChecked(True)
         mo_layout.addWidget(self.chk_merge_midi)
 
-        self.midi_readiness_hint = QLabel("")
+        self.midi_readiness_hint = SvgIconLabel("")
         self.midi_readiness_hint.setObjectName("LicenseNoticeMuted")
         self.midi_readiness_hint.setFont(resolve_serif_font(8.6))
         self.midi_readiness_hint.setWordWrap(True)
@@ -607,8 +617,10 @@ class WorkspacePage(QWidget):
         mls_layout.addWidget(self.midi_options_panel)
         oc_layout.addWidget(self.midi_link_section)
 
-        # C. 统一收进「⚙ 进阶设置」抽屉（默认收起，服务有技术背景的发烧友）
-        self.btn_advanced_toggle = QPushButton("▸ 进阶设置（算力 · 精度 · 分轨策略 · 踏板）")
+        # C. 统一收进「进阶设置」抽屉（默认收起，服务有技术背景的发烧友）
+        self.btn_advanced_toggle = QPushButton("进阶设置（速度、分轨与踏板）")
+        self.btn_advanced_toggle.setIcon(svg_icon("chevron_right", PALETTE["ink_sub"], size=12))
+        self.btn_advanced_toggle.setIconSize(QSize(12, 12))
         self.btn_advanced_toggle.setObjectName("DrawerToggle")
         self.btn_advanced_toggle.setCheckable(True)
         self.btn_advanced_toggle.setChecked(False)
@@ -710,30 +722,30 @@ class WorkspacePage(QWidget):
         # 3) 六轨分离引擎方式（并行高纯 / 先去人声级联 / 单模型快速直出）
         six_wrap = QWidget()
         six_flow = FlowLayout(six_wrap, margin=0, h_spacing=8, v_spacing=4)
-        six_lbl = QLabel("六轨策略")
+        six_lbl = QLabel("乐器分轨")
         six_lbl.setObjectName("ParamLabel")
         six_lbl.setFont(resolve_serif_font(9.0, title=True, bold=True))
         six_flow.addWidget(six_lbl)
 
         self.six_stem_selector = SlidingSegmentedControl(
             [
-                ("hybrid_parallel", "高纯并行"),
+                ("hybrid_parallel", "推荐"),
                 ("hybrid_cascade", "先去人声"),
-                ("direct", "单模型快拆"),
+                ("direct", "快速"),
             ],
             initial_value=self._six_stem_engine,
             compact=True,
         )
         self.six_stem_selector.setToolTip(
-            "高纯并行（推荐）：人声模型与 SW-Fixed 分别读取原曲。\n"
-            "先去人声：先剥离人声再拆纯伴奏乐器，减少人声漏串；\n"
-            "单模型快拆：仅运行 SW-Fixed 单模型直接输出六轨，耗时更短。"
+            "推荐：人声和乐器都从原曲提取，适合大多数歌。\n"
+            "先去人声：乐器里还能听到歌声时可以试试，但轻音也可能变弱。\n"
+            "快速：一次分出六轨，更省时间，人声可能不如推荐方式干净。"
         )
         self.six_stem_selector.selection_changed.connect(self._on_six_stem_strategy_changed)
         six_flow.addWidget(self.six_stem_selector)
         adv_layout.addWidget(six_wrap)
 
-        self.chk_merge_acc = QCheckBox("单模型快拆时合并纯伴奏总轨 (Instrumental_Merged)")
+        self.chk_merge_acc = QCheckBox("快速分轨时，另存一份合并后的伴奏")
         self.chk_merge_acc.setChecked(True)
         adv_layout.addWidget(self.chk_merge_acc)
 
@@ -804,11 +816,6 @@ class WorkspacePage(QWidget):
         self.piano_pedal_selector.selection_changed.connect(lambda v: setattr(self, "_piano_pedal_mode", str(v)))
         pedal_flow.addWidget(self.piano_pedal_selector)
         adv_layout.addWidget(pedal_wrap)
-
-        self.chk_direct_skip_sep = QCheckBox("整首转 MIDI 时跳过分轨，直接用 MuScriptor 单模型识别")
-        self.chk_direct_skip_sep.setChecked(False)
-        self.chk_direct_skip_sep.toggled.connect(self._on_direct_skip_sep_toggled)
-        adv_layout.addWidget(self.chk_direct_skip_sep)
 
         # 底层各轨引擎状态速查（仅放在进阶抽屉最底端，供专业用户核对）
         self.direct_sota_route_label = QLabel("")
@@ -919,21 +926,21 @@ class WorkspacePage(QWidget):
         cta_row.addWidget(self.btn_stop)
         rc_layout.addLayout(cta_row)
 
-        self.progress_bar = SmoothProgressBar()
-        rc_layout.addWidget(self.progress_bar)
-
         status_row = QHBoxLayout()
         status_row.setContentsMargins(0, 0, 0, 0)
-        self.status_label = QLabel("拖入音频文件后点击上方按钮即可开始")
+        self.status_label = RunStatusLabel("拖入音频文件后点击上方按钮即可开始")
         self.status_label.setObjectName("MutedHint")
         self.status_label.setFont(resolve_serif_font(9.0))
         status_row.addWidget(self.status_label, stretch=1)
 
-        self.status_pct_label = QLabel("0%")
-        self.status_pct_label.setObjectName("MutedHint")
-        self.status_pct_label.setStyleSheet("font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 11px;")
+        self.status_pct_label = QLabel("总进度  0%")
+        self.status_pct_label.setObjectName("ParamLabel")
         status_row.addWidget(self.status_pct_label)
         rc_layout.addLayout(status_row)
+        self.progress_bar = SmoothProgressBar()
+        rc_layout.addWidget(self.progress_bar)
+        self.run_details = RunDetails()
+        rc_layout.addWidget(self.run_details)
 
         col.addWidget(run_card)
 
@@ -986,21 +993,26 @@ class WorkspacePage(QWidget):
         qp_lay.setContentsMargins(10, 6, 10, 6)
         qp_lay.setSpacing(8)
 
-        self.quick_preview_label = QLabel("")
+        self.quick_preview_label = SvgIconLabel("")
         self.quick_preview_label.setFont(resolve_serif_font(8.9, bold=True))
         self.quick_preview_label.setStyleSheet(f"color: {PALETTE['ink_deep']};")
         self.quick_preview_label.setWordWrap(True)
         qp_lay.addWidget(self.quick_preview_label, stretch=1)
 
-        self.btn_quick_preview_now = EngravedInkButton("▶ 进入编曲台", hero=False)
+        self.btn_quick_preview_now = EngravedInkButton("进入编曲台", hero=False)
+        self.btn_quick_preview_now.setIcon(svg_icon("play", PALETTE["seal_ink_fg"], size=11))
+        self.btn_quick_preview_now.setIconSize(QSize(11, 11))
         self.btn_quick_preview_now.setFixedHeight(28)
         self.btn_quick_preview_now.clicked.connect(self._open_last_midi_in_editor)
         qp_lay.addWidget(self.btn_quick_preview_now)
 
-        btn_dismiss_qp = QPushButton("×")
+        btn_dismiss_qp = QPushButton("")
+        btn_dismiss_qp.setIcon(svg_icon("cross", PALETTE["ink_sub"], size=11))
+        btn_dismiss_qp.setIconSize(QSize(11, 11))
+        btn_dismiss_qp.setToolTip("收起提示")
         btn_dismiss_qp.setObjectName("SecondaryButton")
         btn_dismiss_qp.setFixedSize(24, 24)
-        btn_dismiss_qp.setStyleSheet("padding: 0; font-size: 13px;")
+        btn_dismiss_qp.setStyleSheet("padding: 0;")
         btn_dismiss_qp.clicked.connect(lambda: self.quick_preview_banner.setVisible(False))
         qp_lay.addWidget(btn_dismiss_qp)
         self.quick_preview_banner.setVisible(False)
@@ -1126,7 +1138,7 @@ class WorkspacePage(QWidget):
                 child.widget().deleteLater()
 
         if not entries:
-            empty_lbl = QLabel("转换完成后的分轨与 MIDI 乐谱会自动出现在这里，点击「▶ 快捷预览」即可直接试听与修音。")
+            empty_lbl = QLabel("转换完成后的分轨与 MIDI 乐谱会自动出现在这里，点击「快捷预览」即可直接试听与修音。")
             empty_lbl.setObjectName("FaintHint")
             empty_lbl.setFont(resolve_serif_font(9.0))
             empty_lbl.setWordWrap(True)
@@ -1179,15 +1191,23 @@ class WorkspacePage(QWidget):
             QTimer.singleShot(0, self.left_scroll.sync_content_width)
 
     def _set_direct_midi_profile(self, profile: object) -> None:
-        self._direct_midi_profile = str(profile)
+        whole_song = profile in ("auto", "dettato")
+        self.song_method_selector.setVisible(whole_song)
+        if profile == "dettato":
+            self.song_method_selector.set_current_value("dettato", emit=False, animate=False)
+        self._direct_midi_profile = str(self.song_method_selector.current_value() if whole_song else profile)
+        self._update_cta_label()
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
         if hasattr(self, "left_scroll"):
             QTimer.singleShot(0, self.left_scroll.sync_content_width)
 
-    def _on_direct_skip_sep_toggled(self, _checked: bool) -> None:
-        self._refresh_direct_midi_status()
-        self._update_vram_estimate()
+    def _restore_direct_profile(self, profile: str) -> None:
+        """组件下载完毕后，恢复请求下载时的乐器和整曲处理方式。"""
+        if profile in ("auto", "dettato"):
+            self.song_method_selector.set_current_value(profile, emit=False, animate=False)
+            profile = "auto"
+        self.direct_target_selector.set_current_value(profile, emit=True, animate=False)
 
     def _refresh_other_refine_controls(self) -> None:
         """根据当前选中模式与模型就绪度更新「Other 细拆为弦乐/管乐/合成器」开关区。"""
@@ -1195,11 +1215,13 @@ class WorkspacePage(QWidget):
         self.other_refine_box.setVisible(supports_refine)
         missing_ref = get_missing_models_for_other_refine(self.models_dir)
         if not missing_ref:
-            self.other_refine_badge.setText("✓ 弦/管引擎就绪")
+            self.other_refine_badge.set_leading_icon("check", PALETTE["ink_body"], size=11, gap=4)
+            self.other_refine_badge.setText("已就绪")
             self.other_refine_badge.setObjectName("BadgeReady")
         else:
+            self.other_refine_badge.set_leading_icon(None)
             self.other_refine_badge.setText(
-                f"需下载 {missing_ref[0].short_name}" if len(missing_ref) == 1 else f"需下载 {len(missing_ref)} 项 (363MB)"
+                f"下载 {download_size(missing_ref)}"
             )
             self.other_refine_badge.setObjectName("BadgeMissing")
             if self.chk_refine_other.isChecked():
@@ -1225,7 +1247,7 @@ class WorkspacePage(QWidget):
             return
         dlg = MissingModelsDialog(
             mode_spec=None,
-            custom_title="Other 轨细拆（弓弦乐 / 管乐 / 合成器）",
+            custom_title="弦乐与管乐细分",
             missing_models=missing,
             parent=self,
         )
@@ -1268,26 +1290,32 @@ class WorkspacePage(QWidget):
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
 
+    def _direct_missing(self):
+        missing = get_missing_models_for_direct_midi(
+            self._direct_midi_profile, self.models_dir,
+            refine_other_stems=self._direct_midi_profile == "auto" and self.chk_direct_refine_other.isChecked(),
+            muscriptor_variant=self._muscriptor_variant,
+            recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
+            vram_gb=self.hw_info.vram_gb,
+        )
+        if self.chk_follow_beats.isChecked() and not get_model_status("beat_this", self.models_dir).is_ready:
+            missing.append(MODEL_SPECS["beat_this"])
+        return missing
+
     def _refresh_direct_midi_status(self) -> None:
         prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
         is_auto = self._direct_midi_profile == "auto"
-        skip_sep = self.chk_direct_skip_sep.isChecked() if is_auto else False
-        self.chk_direct_skip_sep.setVisible(is_auto)
-        refine_other = self.chk_direct_refine_other.isChecked() if (is_auto and not skip_sep) else False
-        self.chk_direct_refine_other.setVisible(is_auto and not skip_sep)
-        self.chk_direct_keep_stems.setVisible(is_auto and not skip_sep)
-
-        if is_auto and skip_sep:
-            self.direct_profile_title.setText("整首快速直扒（跳过分轨）")
-            self.direct_profile_desc.setText("直接用多乐器单模型识别整首歌曲，速度更快；如需更高精度请在进阶设置关闭跳过分轨。")
-        elif is_auto and refine_other:
-            self.direct_profile_title.setText("整首歌曲 8 轨深度扒谱（含弓弦乐 & 管乐）")
-            self.direct_profile_desc.setText(
-                "自动拆出人声、钢琴、鼓、吉他、贝斯、弓弦乐、管乐与合成器杂项共 8 轨，各轨锁白名单转写并合成总谱。"
-            )
+        self.chk_direct_refine_other.setVisible(is_auto)
+        self.chk_direct_keep_stems.setVisible(is_auto)
+        if is_auto and self.chk_direct_refine_other.isChecked():
+            self.direct_profile_title.setText("管弦乐分轨转谱")
+            self.direct_profile_desc.setText("把弦乐、管乐和其余伴奏再分开记谱，方便逐段听配器。处理时间会更长。")
         else:
             self.direct_profile_title.setText(prof.title)
             self.direct_profile_desc.setText(prof.subtitle)
+        self.direct_profile_desc.setToolTip(
+            "采样率低于 40 kHz 的录音会跳过鼓组。" if self._direct_midi_profile == "dettato" else ""
+        )
 
         # 进阶抽屉底部保留极客可读的引擎就绪摘要
         route_rows = get_stem_sota_routing_table(
@@ -1296,27 +1324,21 @@ class WorkspacePage(QWidget):
             vram_gb=self.hw_info.vram_gb,
             recommended_variant=self.hw_info.recommended_muscriptor_variant,
         )
-        route_text = " · ".join(f"{'✓' if ok else '○'}{stem}({model_name})" for stem, model_name, ok in route_rows)
+        route_text = " · ".join(f"{stem}({model_name}:{'就绪' if ok else '未备'})" for stem, model_name, ok in route_rows)
         self.direct_sota_route_label.setText(
             "速写使用 Dettato 的音符、修复、分组与鼓组模型。"
             if self._direct_midi_profile == "dettato" else f"当前扒谱引擎状态：{route_text}"
         )
 
-        missing = get_missing_models_for_direct_midi(
-            self._direct_midi_profile,
-            self.models_dir,
-            skip_separation=skip_sep,
-            refine_other_stems=refine_other,
-            muscriptor_variant=self._muscriptor_variant,
-            recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
-            vram_gb=self.hw_info.vram_gb,
-        )
+        missing = self._direct_missing()
         if not missing:
-            self.direct_profile_status.setText("✓ 已就绪")
+            self.direct_profile_status.set_leading_icon("check", PALETTE["ink_body"], size=11, gap=4)
+            self.direct_profile_status.setText("已就绪")
             self.direct_profile_status.setObjectName("BadgeReady")
         else:
+            self.direct_profile_status.set_leading_icon(None)
             self.direct_profile_status.setText(
-                f"需下载 {missing[0].short_name}" if len(missing) == 1 else f"需补齐 {len(missing)} 项引擎"
+                f"下载约 {download_size(missing)}"
             )
             self.direct_profile_status.setObjectName("BadgeMissing")
         repolish(self.direct_profile_status)
@@ -1354,6 +1376,7 @@ class WorkspacePage(QWidget):
     def _refresh_midi_readiness_hint(self) -> None:
         targets = self._effective_midi_targets_for_mode()
         if not targets:
+            self.midi_readiness_hint.set_leading_icon(None)
             self.midi_readiness_hint.setText("提示：当前模式只输出人声或伴奏，请勾选「人声」/「其他伴奏」，或切至六轨分离。")
             self.midi_readiness_hint.setObjectName("LicenseNotice")
             repolish(self.midi_readiness_hint)
@@ -1366,17 +1389,18 @@ class WorkspacePage(QWidget):
             vram_gb=self.hw_info.vram_gb,
         )
         if not missing:
-            self.midi_readiness_hint.setText("✓ 所选乐器扒谱引擎均已就绪")
+            self.midi_readiness_hint.set_leading_icon("check", PALETTE["ink_sub"], size=11, gap=4)
+            self.midi_readiness_hint.setText("已准备好为选中的乐器记谱")
             self.midi_readiness_hint.setObjectName("LicenseNoticeMuted")
         else:
-            names = "、".join(m.short_name for m in missing)
-            self.midi_readiness_hint.setText(f"尚缺 {names}（开始时将自动引导下载）")
+            self.midi_readiness_hint.set_leading_icon(None)
+            self.midi_readiness_hint.setText(f"还需下载约 {download_size(missing)}，点开始后可一键下载")
             self.midi_readiness_hint.setObjectName("LicenseNotice")
         repolish(self.midi_readiness_hint)
 
     def _on_advanced_toggled(self, checked: bool) -> None:
-        self.btn_advanced_toggle.setText(
-            ("▾ " if checked else "▸ ") + "进阶设置（算力 · 精度 · 分轨策略 · 踏板）"
+        self.btn_advanced_toggle.setIcon(
+            svg_icon("chevron_down" if checked else "chevron_right", PALETTE["ink_sub"], size=12)
         )
         self.advanced_drawer.set_expanded(checked, animate=self.isVisible())
         if hasattr(self, "left_scroll"):
@@ -1416,6 +1440,7 @@ class WorkspacePage(QWidget):
 
     def _on_muscriptor_variant_changed(self, variant: object) -> None:
         self._muscriptor_variant = str(variant)
+        self.variant_changed.emit(self._muscriptor_variant)
         self._refresh_midi_readiness_hint()
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
@@ -1431,7 +1456,7 @@ class WorkspacePage(QWidget):
         if self._is_running:
             return
         if self._workflow_kind == "midi_only":
-            self.btn_start.setText("开始转写 MIDI 乐谱")
+            self.btn_start.setText("生成速写 MIDI" if self._direct_midi_profile == "dettato" else "开始转写 MIDI 乐谱")
         elif self.chk_export_midi.isChecked():
             self.btn_start.setText("开始拆分并转 MIDI")
         else:
@@ -1444,7 +1469,6 @@ class WorkspacePage(QWidget):
             else (
                 self.chk_direct_refine_other.isChecked()
                 and self._direct_midi_profile == "auto"
-                and not self.chk_direct_skip_sep.isChecked()
             )
         )
         est = estimate_peak_vram(
@@ -1459,7 +1483,7 @@ class WorkspacePage(QWidget):
             enable_midi=self.chk_export_midi.isChecked(),
             midi_targets=self._effective_midi_targets_for_mode(),
             direct_midi_profile=self._direct_midi_profile,
-            direct_skip_separation=self.chk_direct_skip_sep.isChecked(),
+            direct_skip_separation=False,
             muscriptor_variant=self._muscriptor_variant,
             models_dir=self.models_dir,
         )
@@ -1490,6 +1514,8 @@ class WorkspacePage(QWidget):
             if not missing:
                 ready_modes.append(mid)
 
+        if self._selected_mode_id in ("six_stem_direct", "six_stem_hybrid"):
+            self._selected_mode_id = self._effective_six_stem_mode_id()
         if self._selected_mode_id is not None and self._selected_mode_id not in ready_modes:
             self._selected_mode_id = None
 
@@ -1507,6 +1533,14 @@ class WorkspacePage(QWidget):
                 self.models_dir,
                 skip_vocal_extract=(skip_vocal if effective_mid == "lead_backing" else False),
             )
+            if card_id == "six_stem_hybrid":
+                card = self._mode_cards[card_id]
+                fast = effective_mid == "six_stem_direct"
+                card.badge_label.setText("6 轨 · 快速" if fast else WORKFLOW_MODES[card_id].badge)
+                card.subtitle_label.setText(
+                    "一次分出人声、钢琴、吉他、贝斯、鼓和其他伴奏。更快，人声可能混入少量乐器声。"
+                    if fast else WORKFLOW_MODES[card_id].subtitle
+                )
             self._mode_cards[card_id].update_state(
                 selected=(card_id == selected_card_id),
                 missing_models=missing,
@@ -1517,6 +1551,15 @@ class WorkspacePage(QWidget):
         self._refresh_midi_readiness_hint()
         self._refresh_direct_midi_status()
         self._update_vram_estimate()
+
+    def select_download_task(self, task: str) -> None:
+        """从组件页回到用户选择的用途，不自动处理录音。"""
+        if task in ("auto", "dettato"):
+            self.try_select_unlocked_mode("midi_direct:" + task)
+        else:
+            self.workflow_kind_selector.set_current_value("separate", emit=True, animate=False)
+            self.try_select_unlocked_mode(task)
+        self.left_scroll.verticalScrollBar().setValue(0)
 
     def try_select_unlocked_mode(self, mode_id: str) -> None:
         """在下载完成后自动校验并高亮选中目标模式。"""
@@ -1531,14 +1574,14 @@ class WorkspacePage(QWidget):
             self.refresh_model_readiness(auto_pick_if_needed=False)
             if not get_missing_models_for_other_refine(self.models_dir):
                 self.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
-                self.direct_target_selector.set_current_value("auto", emit=True, animate=False)
+                self._restore_direct_profile("auto")
                 self.chk_direct_refine_other.setChecked(True)
                 self.append_log("[工作台] 弓弦乐与管乐细拆引擎已就绪，已自动开启 8 轨深度扒谱。")
             return
         if mode_id.startswith("midi_direct:"):
             profile = mode_id.split(":", 1)[1]
             self.workflow_kind_selector.set_current_value("midi_only", emit=True, animate=False)
-            self.direct_target_selector.set_current_value(profile, emit=True, animate=False)
+            self._restore_direct_profile(profile)
             self.refresh_model_readiness(auto_pick_if_needed=False)
             return
 
@@ -1683,10 +1726,11 @@ class WorkspacePage(QWidget):
 
     def _render_queue(self) -> None:
         self.queue_list.clear()
+        note_icon = svg_icon("note", PALETTE["brass_note"], size=13)
         for path in self._queued_files:
             size_mb = path.stat().st_size / (1024 * 1024) if path.is_file() else 0.0
             folder_name = path.parent.name or str(path.parent)
-            item = QListWidgetItem(f"♪ {path.name}   ·   {folder_name}   ({size_mb:.1f} MB)")
+            item = QListWidgetItem(note_icon, f"{path.name}   ·   {folder_name}   ({size_mb:.1f} MB)")
             item.setToolTip(str(path))
             self.queue_list.addItem(item)
         self.queue_count_pill.setText(f"待处理 {len(self._queued_files)} 首")
@@ -1718,6 +1762,11 @@ class WorkspacePage(QWidget):
         return self._is_running
 
     def _set_running_state(self, running: bool) -> None:
+        self._stopping = False
+        if running and not self._is_running:
+            self.run_details.begin()
+        elif not running:
+            self.run_details.finish()
         self._is_running = running
         self.btn_start.setEnabled(not running)
         run_text = "正在转写 MIDI 乐谱…" if self._workflow_kind == "midi_only" else "正在拆分音轨…"
@@ -1744,21 +1793,8 @@ class WorkspacePage(QWidget):
         self.output_dir_changed.emit(str(out_dir))
 
         if self._workflow_kind == "midi_only":
-            skip_sep = self.chk_direct_skip_sep.isChecked() if self._direct_midi_profile == "auto" else False
-            direct_refine = (
-                self.chk_direct_refine_other.isChecked()
-                if (self._direct_midi_profile == "auto" and not skip_sep)
-                else False
-            )
-            missing_midi = get_missing_models_for_direct_midi(
-                self._direct_midi_profile,
-                self.models_dir,
-                skip_separation=skip_sep,
-                refine_other_stems=direct_refine,
-                muscriptor_variant=self._muscriptor_variant,
-                recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
-                vram_gb=self.hw_info.vram_gb,
-            )
+            direct_refine = self._direct_midi_profile == "auto" and self.chk_direct_refine_other.isChecked()
+            missing_midi = self._direct_missing()
             if missing_midi:
                 prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
                 dlg = MissingModelsDialog(
@@ -1784,8 +1820,7 @@ class WorkspacePage(QWidget):
                 muscriptor_variant=self._muscriptor_variant,
                 game_language=self._game_language,
                 piano_pedal_mode=self._piano_pedal_mode,
-                skip_separation=skip_sep,
-                keep_separated_stems=self.chk_direct_keep_stems.isChecked(),
+                keep_separated_stems=self._direct_midi_profile == "auto" and self.chk_direct_keep_stems.isChecked(),
                 follow_beats=self.chk_follow_beats.isChecked(),
                 overlap=self._overlap,
                 segment_size_override=self._segment_size_override,
@@ -1895,7 +1930,7 @@ class WorkspacePage(QWidget):
         self._thread.finished.connect(self._cleanup_worker)
 
         self.progress_bar.setAnimatedPercent(0, immediate=True)
-        self.status_pct_label.setText("0%")
+        self.status_pct_label.setText("总进度  0%")
         self.status_label.setText(initial_status)
         self.quick_preview_banner.setVisible(False)
         if any(old.is_fresh for old in self._session_outputs):
@@ -1907,16 +1942,21 @@ class WorkspacePage(QWidget):
 
     def _stop_separation(self) -> None:
         if self._runner is not None and self._is_running:
+            self._stopping = True
             self.append_log("[停止] 正在中止当前任务，未完成曲目保留在曲单中...")
             self.status_label.setText("正在停止当前任务...")
+            self.run_details.set_step(None)
             self.btn_stop.setEnabled(False)
             self._runner.cancel()
 
     def _on_progress_changed(self, prog: BatchProgress) -> None:
+        if self._stopping or not self._is_running:
+            return
+        self.run_details.set_step(None)
         self.progress_bar.setAnimatedPercent(prog.overall_percent)
-        self.status_pct_label.setText(f"{round(prog.overall_percent)}%")
+        self.status_pct_label.setText(f"总进度  {round(prog.overall_percent)}%")
         self.status_label.setText(
-            f"[{prog.track_index}/{prog.total_tracks}] {prog.track_name} · {prog.stage_title}"
+            f"[{prog.track_index}/{prog.total_tracks}] {prog.stage_title} · {prog.track_name}"
         )
 
     def _show_quick_preview_banner(self, entry: WorkspaceOutputEntry) -> None:
@@ -1925,8 +1965,9 @@ class WorkspacePage(QWidget):
             return
         self._last_midi_path = entry.primary_midi
         self._last_midi_ref_audio = entry.reference_audio
+        self.quick_preview_label.set_leading_icon("check", PALETTE["brass_note"], size=12, gap=5)
         self.quick_preview_label.setText(
-            f"✓ 《{entry.song_title}》已转出 MIDI 乐谱，可立即试听与快速修音"
+            f"《{entry.song_title}》已转出 MIDI 乐谱，可立即试听与快速修音"
         )
         if not self.quick_preview_banner.isVisible():
             self.quick_preview_banner.setVisible(True)
@@ -1990,7 +2031,7 @@ class WorkspacePage(QWidget):
         self._set_running_state(False)
         if ok:
             self.progress_bar.setAnimatedPercent(100)
-            self.status_pct_label.setText("100%")
+            self.status_pct_label.setText("总进度  100%")
             self.status_label.setText(summary)
             fade_in_widget(self.status_label, duration=200)
 
@@ -2022,6 +2063,11 @@ class WorkspacePage(QWidget):
         self._runner = None
 
     def append_log(self, text: str) -> None:
+        if self._is_running and not self._stopping:
+            step = parse_step_progress(text)
+            previous = self.run_details.step
+            if step or (previous and previous.done == previous.total) or text.lstrip().startswith("启动模型："):
+                self.run_details.set_step(step)
         self.log_console.appendPlainText(text)
         sb = self.log_console.verticalScrollBar()
         if sb is not None:

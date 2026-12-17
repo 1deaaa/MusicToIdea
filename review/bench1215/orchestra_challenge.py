@@ -90,7 +90,7 @@ def prepare():
             sf.write(target / ("sod_" + name + ".wav"), wave, sr, subtype="FLOAT")
 
 
-def compare():
+def compare(root=ROOT, variants=("current", "sod"), report="orchestral.csv"):
     import csv
     import time
 
@@ -111,7 +111,7 @@ def compare():
     base = Path.cwd()
     models = base / "models"
     configure_ffmpeg_env(base)
-    with (ROOT / "orchestral.csv").open("w", newline="", encoding="utf-8-sig") as f:
+    with (root / report).open("x", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
         writer.writerow(["录音", "分离器", "合谱前后", "管乐同音色", "弦乐同音色", "音高持续", "耗时"])
         for song in ["枫丹", "至冬"]:
@@ -119,7 +119,7 @@ def compare():
             original = read_midi_score(Path.home() / "Downloads" / (song + "交响乐-成品.mid"))[0]
             warp, _ = align_reference(original, source)
             truth, _ = resolve_staves(original)
-            target = ROOT / song
+            target = root / song
             mix = target / "mix.wav"
             sr = 44100
             sf.write(
@@ -134,7 +134,7 @@ def compare():
             def shifted(t, warp=warp):
                 return warp(t) - 50
 
-            for variant in ["current", "sod"]:
+            for variant in variants:
                 paths = {}
                 midis = []
                 start = time.monotonic()

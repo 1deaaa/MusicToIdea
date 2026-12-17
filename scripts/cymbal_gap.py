@@ -1,0 +1,99 @@
+"""固定本机可信 GMD 推理缓存，同场比较细分、原生解码及新方案。"""
+import csv
+import pickle
+from collections import defaultdict
+from importlib import import_module
+from pathlib import Path
+
+import numpy as np
+import soundfile as sf
+from dettato.drums.infer import FPS, KEYS, peaks
+
+from core.midi.cymbals import refine_cymbals
+from core.midi.percussion import refine_hats, kit_coverage
+from core.midi.schema import CanonicalNote
+
+evaluation = import_module("review.orchestral-amt.cymbal_eval")
+root = Path("output/鼓件复核")
+
+
+def run(holdout=False, extra=False):
+    totals = defaultdict(lambda: np.zeros(3, dtype=int))
+    rows = []
+    ids = set()
+    lost = []
+    groups = [Path("output/独立鼓件")] if holdout else [root / d for d in ("dense", "hold", "blind", "gmd")]
+    if extra:
+        groups = [Path("output/鼓件第三组")]
+    for folder in groups:
+        group = folder.name
+        for path in sorted(folder.rglob("*.pkl")):
+            assert path.stem not in ids
+            ids.add(path.stem)
+            truth, scores, hits = pickle.loads(path.read_bytes())
+            wave, sr = sf.read(path.with_suffix(".wav"), dtype="float32")
+            assert sr == 44100
+            if wave.ndim > 1:
+                wave = wave.mean(axis=1)
+            primary = [CanonicalNote(k, t, t+.08) for k, pairs in hits.items() for t, _ in pairs]
+            kit = scores["router"] < .5
+            frames, cols = peaks(scores["kit" if kit else "drum"], .5)
+            native = [CanonicalNote(KEYS[j], f/FPS, f/FPS+.1) for f, j in zip(frames, cols)]
+            args = primary, wave, scores["kit"], scores["drum"], KEYS, FPS
+            old = refine_cymbals(*args, timbre=False)
+            new = refine_cymbals(*args)
+            covered = kit_coverage(primary, [(False, n.start, n.pitch, 1) for n in native]) >= .65
+            current = refine_hats(old, native) if kit else old if covered else native
+            proposed = refine_hats(new, native) if kit else new if covered else native
+            variants = {"原生": native, "现有": current, "音色": proposed}
+            for name, keys in evaluation.GROUPS.items():
+                ref = [t for k, t in truth if k in keys]
+                for method, notes in variants.items():
+                    counts = evaluation.counts(ref, [n.start for n in notes if n.pitch in keys])
+                    totals[method, name] += counts
+                    rows.append([group, path.stem, method, name, *counts])
+                if name == "Crash" and rows[-1][-1] < rows[-2][-1]:
+                    lost.append(path.stem)
+    for key, (r, n, h) in totals.items():
+        print(*key, r, n, h, n-h, round(200*h/(r+n), 2))
+    assert len(rows) == (48 if holdout or extra else 200) * 9
+    print("逐段 Crash 命中下降", lost)
+    dest = "鼓件换音源" if holdout else "鼓件同场"
+    if extra:
+        dest = "鼓件第三组"
+    with Path("output", dest+".csv").open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["组", "录音", "路线", "鼓件", "参考", "预测", "命中"])
+        writer.writerows(rows)
+
+
+def check_yuuhizaka():
+    """用用户听辨确认的连续重镲复核正式转谱出口。"""
+    from core.midi.exporter import read_midi_score
+    from core.midi.schema import MasterTempoGrid
+    from core.midi_pipeline import transcribe_stem_to_midi
+
+    source, = Path("output/夕日坂-流行").rglob("*_(Drums).wav")
+    dest = Path("output/镲片试听/夕日坂真重镲回归.mid")
+    dest.parent.mkdir(exist_ok=True)
+    transcribe_stem_to_midi(
+        audio_path=source, stem_role="drums", out_midi_path=dest,
+        models_dir=Path("models"), base_dir=Path.cwd(), tempo_grid=MasterTempoGrid(), log_cb=print,
+    )
+    tracks = read_midi_score(dest)[0]
+    hits = [n for t in tracks if t.is_drum for n in t.notes
+            if n.pitch in evaluation.GROUPS["Crash"] and 253 <= n.start < 257]
+    expected = [254.51, 255.20, 255.55, 255.89]
+    print("重镲起音与力度", sorted((round(n.start, 3), n.velocity) for n in hits))
+    if tuple(evaluation.counts(expected, [n.start for n in hits])) != (4, 4, 4):
+        raise AssertionError("夕日坂 4:13–4:17 的四次重镲应逐击匹配")
+    if len({n.velocity for n in hits}) == 1:
+        raise AssertionError("四次重镲的力度差异丢失")
+
+
+if __name__ == "__main__":
+    import sys
+    if "--yuuhizaka" in sys.argv:
+        check_yuuhizaka()
+    else:
+        run("--holdout" in sys.argv, "--extra" in sys.argv)

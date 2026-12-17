@@ -1406,6 +1406,8 @@ WORKFLOW_ORDER: Tuple[str, ...] = (
 
 
 # 转 MIDI 目标乐器配置表（简洁面向音乐创作者；底层引擎名收于 engine_label 供进阶提示）
+STEM_SCORE_PROFILES = ("auto", "fusion")
+SONG_PROFILES = ("auto", "dettato", "fusion")
 MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
     "auto": MidiTargetSpec(
         target_id="auto",
@@ -1413,6 +1415,12 @@ MIDI_TARGET_PROFILES: Dict[str, MidiTargetSpec] = {
         subtitle="先把歌声和乐器拆开听，再分别记谱。想弄清钢琴和吉他各弹了什么，或想单独试听每件乐器，选这个。",
         engine_label="自动分轨 + 多专精引擎（Transkun / Dettato / GAME / MuScriptor）",
         recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", "game_medium", "muscriptor_medium"),
+    ),
+    "fusion": MidiTargetSpec(
+        target_id="fusion", title="联合转谱",
+        subtitle="分轨和速写效果都不理想时，可以试试联合转谱。两种流程都会运行，用整曲速写复核分轨总谱，耗时更长。",
+        engine_label="分轨专精 + Dettato 整曲复核",
+        recommended_models=("leap_xe", "sw_fixed", "transkun_v2", "adtof_drums", *DETTATO_STAGES, "game_medium", "muscriptor_medium"),
     ),
     "dettato": MidiTargetSpec(
         target_id="dettato", title="整曲速写",
@@ -2149,7 +2157,7 @@ def get_missing_models_for_direct_midi(
     profile = (target_profile or "auto").lower()
     if profile == "dettato":
         return [MODEL_SPECS[mid] for mid in DETTATO_STAGES if not get_model_status(mid, models_dir).is_ready]
-    if profile == "auto" and not skip_separation:
+    if profile in STEM_SCORE_PROFILES and not skip_separation:
         missing_specs: List[ModelSpec] = []
         seen = set()
         for spec in get_missing_models_for_mode(
@@ -2170,6 +2178,9 @@ def get_missing_models_for_direct_midi(
             if spec.model_id not in seen:
                 seen.add(spec.model_id)
                 missing_specs.append(spec)
+        if profile == "fusion":
+            missing_specs.extend(MODEL_SPECS[mid] for mid in DETTATO_STAGES
+                                 if mid not in seen and not get_model_status(mid, models_dir).is_ready)
         return missing_specs
 
     return get_missing_models_for_midi_targets(
@@ -2410,12 +2421,14 @@ def resolve_model_target_spec(
             if muscriptor_variant in ("small", "medium", "large")
             else recommended_muscriptor
         )
-        game = get_best_available_game_model(models_dir, vram_gb=vram_gb) if midi_key in ("auto", "vocals") else None
+        game = get_best_available_game_model(models_dir, vram_gb=vram_gb) if midi_key in (*STEM_SCORE_PROFILES, "vocals") else None
         game_id = game.spec.model_id if game else recommend_game_model(vram_gb)
-        if midi_key == "auto":
+        if midi_key in STEM_SCORE_PROFILES:
             req_ids = list(
                 get_required_model_ids("six_stem_hybrid", refine_other_stems=refine_other_stems, models_dir=models_dir, for_midi=True)
             ) + ["transkun_v2", "adtof_drums", "dettato_drums", "dettato_notes", game_id, eff_mus]
+            if midi_key == "fusion":
+                req_ids.extend(DETTATO_STAGES)
         elif midi_key == "dettato":
             req_ids = list(DETTATO_STAGES)
         elif midi_key == "piano":

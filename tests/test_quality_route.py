@@ -20,6 +20,28 @@ from core.subroformer import _vocals
 
 
 class QualityRouteTests(unittest.TestCase):
+    def test_guitar_offset_blend_protects_bass_and_repluck(self):
+        notes = [Note(52, 0, .5, 82), Note(52, .8, .92), Note(52, 1.2, 2.8)]
+        candidates = [Candidate(52, 0, .3, .8), Candidate(52, .8, 1.4, .9),
+                      Candidate(52, 1.2, 1.6, .85)]
+        base = [Track("拨弦", notes=notes)]
+        guitar, count = align_offsets(base, candidates, guitar=True)
+        bass, _ = align_offsets(base, candidates)
+        self.assertEqual(count, 3)
+        np.testing.assert_allclose([n.end for n in guitar[0].notes], [.33, 1.2, 1.65])
+        np.testing.assert_allclose([n.end for n in bass[0].notes], [.3, 1.2, 1.6])
+        self.assertEqual([n.end for n in notes], [.5, .92, 2.8])
+        self.assertEqual(guitar[0].notes[0].velocity, 82)
+
+    def test_piano_release_does_not_fill_detached_notes(self):
+        from core.midi.postprocess import repair_premature_offsets_from_audio
+
+        sr = 16000
+        wave = np.sin(2 * np.pi * 440 * np.arange(sr) / sr).astype(np.float32)
+        piano = Track("钢琴", role="piano", notes=[Note(69, .1, .25), Note(69, .45, .6)])
+        revised = repair_premature_offsets_from_audio(piano, wave, sr)
+        self.assertEqual(revised.notes, piano.notes)
+
     def test_residual_filter_scales_with_reference(self):
         notes = [Note(65, 0, 0.1), Note(66, 0.1, 0.2), Note(67, 0.3, 0.4)]
         mix = np.ones(3200)

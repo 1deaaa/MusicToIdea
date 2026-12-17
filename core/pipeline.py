@@ -27,6 +27,7 @@ from core.midi_pipeline import (
     transcribe_stem_to_midi,
 )
 from core.model_catalog import (
+    STEM_SCORE_PROFILES,
     GAME_VRAM_GB,
     MODEL_SPECS,
     MUSCRIPTOR_CPU_RAM_GB,
@@ -132,7 +133,7 @@ class SeparationConfig:
 class DirectMidiConfig:
     """一键转 MIDI 作业参数：全曲默认先高纯六轨分离再路由各轨 SOTA，单轨目标直通对应 SOTA。"""
 
-    target_profile: str  # "auto" | "dettato" | "piano" | "drums" | "vocals" | "guitar" | "bass" | "strings" | "wind"
+    target_profile: str  # "auto" | "dettato" | "fusion" | "piano" | "drums" | "vocals" | "guitar" | "bass" | "strings" | "wind"
     input_files: Tuple[Path, ...]
     output_dir: Path
     precision: str = "BF16"
@@ -425,7 +426,7 @@ def estimate_peak_vram(
     """实时计算当前推理链路的预计峰值显存（分轨与转 MIDI 分步释放，取两者最大峰值）。"""
     is_auto_sota_pipe = (
         workflow_kind == "midi_only"
-        and direct_midi_profile == "auto"
+        and direct_midi_profile in STEM_SCORE_PROFILES
         and not direct_skip_separation
     )
     if not hw_info.cuda_available:
@@ -486,7 +487,7 @@ def estimate_peak_vram(
             targets = midi_targets
         if "piano" in targets:
             midi_peak = max(midi_peak, cuda_ctx_gb + 1.15)
-        if "dettato" in targets and hw_info.supports_bf16:
+        if ("dettato" in targets or (is_auto_sota_pipe and direct_midi_profile == "fusion")) and hw_info.supports_bf16:
             midi_peak = max(midi_peak, cuda_ctx_gb + 2.0)
         if "drums" in targets:
             midi_peak = max(midi_peak, 0.35 if hw_info.onnx_cuda_available else 0.15)
@@ -2154,6 +2155,9 @@ class SeparationRunner:
         if not config.input_files:
             raise ValueError("未提供任何待转写的音频文件。")
 
+        fusion = config.target_profile == "fusion"
+        if fusion and config.skip_separation:
+            raise ValueError("联合转谱需要分轨，不能同时跳过分轨。")
         missing = get_missing_models_for_direct_midi(
             config.target_profile,
             self.models_dir,
@@ -2171,10 +2175,12 @@ class SeparationRunner:
         config.output_dir.mkdir(parents=True, exist_ok=True)
         total = len(config.input_files)
         results: List[TrackResult] = []
-        auto_sota_mode = (config.target_profile == "auto") and (not config.skip_separation)
+        auto_sota_mode = (config.target_profile in STEM_SCORE_PROFILES) and (not config.skip_separation)
         tempo_mode = TEMPO_MODE_FOLLOW if config.follow_beats else TEMPO_MODE_STEADY
 
         if auto_sota_mode:
+            if fusion:
+                log_cb("联合转谱 · 先分轨记谱，再用整曲速写复核总谱。")
             auto_register_models(self.models_dir)
             refine_desc = "8 轨全曲风（含弦乐/管乐细拆）" if config.refine_other_stems else "高纯六轨分离"
             log_cb(
@@ -2203,7 +2209,7 @@ class SeparationRunner:
             self._check_cancelled()
             t0 = time.monotonic()
             song_stem = input_path.stem
-            track_dir = config.output_dir / song_stem
+            track_dir = config.output_dir / (f"{song_stem}（联合转谱）" if fusion else song_stem)
             track_dir.mkdir(parents=True, exist_ok=True)
             generated: List[Path] = []
 
@@ -2211,7 +2217,7 @@ class SeparationRunner:
             log_cb(f"=== [{idx}/{total}] 转写音频：{input_path.name} ===")
 
             if auto_sota_mode:
-                total_steps = 5 if config.refine_other_stems else 3
+                total_steps = (5 if config.refine_other_stems else 3) + int(fusion)
                 stems_dir = (track_dir / "stems") if config.keep_separated_stems else (track_dir / "_tmp_sep")
                 stems_dir.mkdir(parents=True, exist_ok=True)
                 refine_stage_dir = stems_dir / "_tmp_other_refine"
@@ -2384,6 +2390,8 @@ class SeparationRunner:
                                 raise SeparationCancelledError(str(exc)) from exc
 
                         if len(exported_midis) >= 2:
+                            if fusion:
+                                _emit_auto_step(total_steps, f"第 {total_steps} 步：整曲速写与合谱复核")
                             merged_path = score_dir / f"{song_stem}_(Full_Score_SOTA).mid"
                             merged = merge_midi_files(
                                 exported_midis,
@@ -2394,7 +2402,7 @@ class SeparationRunner:
                                 prepared_stems=True,
                                 score_reviewer=make_score_reviewer(
                                     input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
-                                    reference=reference,
+                                    reference=reference, fusion=fusion, palette=config.palette,
                                 ),
                             )
                             if merged is not None:

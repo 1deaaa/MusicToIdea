@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.model_catalog import MIDI_TARGET_PROFILES, SONG_PROFILES
 from core.model_tasks import available_task, download_size
 from ui.theme import resolve_serif_font
 from ui.widgets import build_folio_header
@@ -17,7 +18,7 @@ from ui.widgets import build_folio_header
 _SECTIONS = (
     (
         "转成 MIDI",
-        "两种听法，任选一种就能开始",
+        "整曲转谱，按需要选择",
         (
             ("auto", "分轨转谱", "想分清谁在弹什么？先拆开歌声和乐器，再逐轨记谱。还可以保留分轨音频。"),
             (
@@ -25,6 +26,7 @@ _SECTIONS = (
                 "整曲速写",
                 "省去分轨时间，直接听原曲。有些尾音拆开后会变弱，连着伴奏听有机会记得更全。只出多轨 MIDI，有时会把音符分给别的乐器。",
             ),
+            ("fusion", "联合转谱", MIDI_TARGET_PROFILES["fusion"].subtitle),
         ),
     ),
     (
@@ -49,7 +51,7 @@ _SECTIONS = (
 )
 
 
-_WORKSPACE_TASKS = {"auto", "dettato", "vocal_inst", "six_stem_hybrid", "lead_backing", "full_flagship"}
+_WORKSPACE_TASKS = {*SONG_PROFILES, "vocal_inst", "six_stem_hybrid", "lead_backing", "full_flagship"}
 
 
 class TaskList(QWidget):

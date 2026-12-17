@@ -32,6 +32,8 @@ from core.midi_editor_service import _friendly_midi_role_label, find_matching_re
 from core.model_catalog import (
     MIDI_STEM_EXPORT_ORDER,
     MIDI_TARGET_PROFILES,
+    SONG_PROFILES,
+    STEM_SCORE_PROFILES,
     MODEL_SPECS,
     OTHER_REFINE_SUPPORTED_MODES,
     WORKFLOW_MODES,
@@ -493,7 +495,7 @@ class WorkspacePage(QWidget):
         self.direct_target_selector.selection_changed.connect(self._set_direct_midi_profile)
         dm_layout.addWidget(self.direct_target_selector)
         self.song_method_selector = SlidingSegmentedControl(
-            [("auto", "分轨转谱（推荐）"), ("dettato", "整曲速写")],
+            [(key, MIDI_TARGET_PROFILES[key].title + ("（推荐）" if key == "auto" else "")) for key in SONG_PROFILES],
             initial_value="auto",
             compact=True,
         )
@@ -1201,10 +1203,10 @@ class WorkspacePage(QWidget):
             QTimer.singleShot(0, self.left_scroll.sync_content_width)
 
     def _set_direct_midi_profile(self, profile: object) -> None:
-        whole_song = profile in ("auto", "dettato")
+        whole_song = profile in SONG_PROFILES
         self.song_method_selector.setVisible(whole_song)
-        if profile == "dettato":
-            self.song_method_selector.set_current_value("dettato", emit=False, animate=False)
+        if profile in SONG_PROFILES and profile != "auto":
+            self.song_method_selector.set_current_value(profile, emit=False, animate=False)
         self._direct_midi_profile = str(self.song_method_selector.current_value() if whole_song else profile)
         self._update_cta_label()
         self._refresh_direct_midi_status()
@@ -1214,7 +1216,7 @@ class WorkspacePage(QWidget):
 
     def _restore_direct_profile(self, profile: str) -> None:
         """组件下载完毕后，恢复请求下载时的乐器和整曲处理方式。"""
-        if profile in ("auto", "dettato"):
+        if profile in SONG_PROFILES:
             self.song_method_selector.set_current_value(profile, emit=False, animate=False)
             profile = "auto"
         self.direct_target_selector.set_current_value(profile, emit=True, animate=False)
@@ -1303,7 +1305,7 @@ class WorkspacePage(QWidget):
     def _direct_missing(self):
         missing = get_missing_models_for_direct_midi(
             self._direct_midi_profile, self.models_dir,
-            refine_other_stems=self._direct_midi_profile == "auto" and self.chk_direct_refine_other.isChecked(),
+            refine_other_stems=self._direct_midi_profile in STEM_SCORE_PROFILES and self.chk_direct_refine_other.isChecked(),
             muscriptor_variant=self._muscriptor_variant,
             recommended_muscriptor=f"muscriptor_{self.hw_info.recommended_muscriptor_variant}",
             vram_gb=self.hw_info.vram_gb,
@@ -1314,7 +1316,7 @@ class WorkspacePage(QWidget):
 
     def _palette_available(self) -> bool:
         if self._workflow_kind == "midi_only":
-            return self._direct_midi_profile in ("auto", "dettato")
+            return self._direct_midi_profile in SONG_PROFILES
         return self.chk_export_midi.isChecked()
 
     def _choose_palette(self):
@@ -1333,10 +1335,10 @@ class WorkspacePage(QWidget):
     def _refresh_direct_midi_status(self) -> None:
         self._refresh_palette()
         prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
-        is_auto = self._direct_midi_profile == "auto"
+        is_auto = self._direct_midi_profile in STEM_SCORE_PROFILES
         self.chk_direct_refine_other.setVisible(is_auto)
         self.chk_direct_keep_stems.setVisible(is_auto)
-        if is_auto and self.chk_direct_refine_other.isChecked():
+        if self._direct_midi_profile == "auto" and self.chk_direct_refine_other.isChecked():
             self.direct_profile_title.setText("管弦乐分轨转谱")
             self.direct_profile_desc.setText("把弦乐、管乐和其余伴奏再分开记谱，方便逐段听配器。处理时间会更长。")
         else:
@@ -1486,7 +1488,8 @@ class WorkspacePage(QWidget):
         if self._is_running:
             return
         if self._workflow_kind == "midi_only":
-            self.btn_start.setText("生成速写 MIDI" if self._direct_midi_profile == "dettato" else "开始转写 MIDI 乐谱")
+            self.btn_start.setText({"dettato": "生成速写 MIDI", "fusion": "开始联合转谱"}.get(
+                self._direct_midi_profile, "开始转写 MIDI 乐谱"))
         elif self.chk_export_midi.isChecked():
             self.btn_start.setText("开始拆分并转 MIDI")
         else:
@@ -1498,7 +1501,7 @@ class WorkspacePage(QWidget):
             if self._workflow_kind == "separate"
             else (
                 self.chk_direct_refine_other.isChecked()
-                and self._direct_midi_profile == "auto"
+                and self._direct_midi_profile in STEM_SCORE_PROFILES
             )
         )
         est = estimate_peak_vram(
@@ -1584,7 +1587,7 @@ class WorkspacePage(QWidget):
 
     def select_download_task(self, task: str) -> None:
         """从组件页回到用户选择的用途，不自动处理录音。"""
-        if task in ("auto", "dettato"):
+        if task in SONG_PROFILES:
             self.try_select_unlocked_mode("midi_direct:" + task)
         else:
             self.workflow_kind_selector.set_current_value("separate", emit=True, animate=False)
@@ -1824,7 +1827,7 @@ class WorkspacePage(QWidget):
         self.output_dir_changed.emit(str(out_dir))
 
         if self._workflow_kind == "midi_only":
-            direct_refine = self._direct_midi_profile == "auto" and self.chk_direct_refine_other.isChecked()
+            direct_refine = self._direct_midi_profile in STEM_SCORE_PROFILES and self.chk_direct_refine_other.isChecked()
             missing_midi = self._direct_missing()
             if missing_midi:
                 prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
@@ -1852,7 +1855,7 @@ class WorkspacePage(QWidget):
                 muscriptor_variant=self._muscriptor_variant,
                 game_language=self._game_language,
                 piano_pedal_mode=self._piano_pedal_mode,
-                keep_separated_stems=self._direct_midi_profile == "auto" and self.chk_direct_keep_stems.isChecked(),
+                keep_separated_stems=self._direct_midi_profile in STEM_SCORE_PROFILES and self.chk_direct_keep_stems.isChecked(),
                 follow_beats=self.chk_follow_beats.isChecked(),
                 overlap=self._overlap,
                 segment_size_override=self._segment_size_override,

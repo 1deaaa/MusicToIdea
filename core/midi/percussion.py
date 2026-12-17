@@ -8,7 +8,7 @@ from typing import Callable
 import numpy as np
 import torch
 
-from .cymbals import refine_cymbals
+from .cymbals import balance_cymbals, refine_cymbals
 from .schema import CanonicalNote, CanonicalTrack
 
 
@@ -135,7 +135,11 @@ def detect_percussion(
                 moved = sum(a.pitch != b.pitch for a, b in zip(primary, refined))
                 if moved:
                     log(f"    [打击乐] 将 {moved} 次连续镲片击打细分为叮叮镲或踩镲")
-            primary = refine_hats(refined, segment_kit) if probs["router"] < model.th_router else refined
+            if probs["router"] < model.th_router:
+                refined = balance_cymbals(refined, segment_kit)
+                primary = refine_hats(refined, segment_kit)
+            else:
+                primary = refined
             segment_kit = primary if covered else combine_kit(primary, segment_kit)
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"

@@ -1,4 +1,4 @@
-"""覆盖按用途补齐组件、返回工作台和整曲两种听法。"""
+"""覆盖按用途补齐组件、返回工作台和整曲转谱方式。"""
 
 from dataclasses import replace
 from pathlib import Path
@@ -60,6 +60,24 @@ class ModelTaskTests(TestCase):
         ids = [m.model_id for m in self.mp._plans["auto"]]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertEqual(len({"leap_xe", "subroformer_base"}.intersection(ids)), 1)
+
+    def test_fusion_reuses_both_download_plans_and_restores_selection(self):
+        self.wp.select_download_task("fusion")
+        self.assertEqual(self.wp._direct_midi_profile, "fusion")
+        self.assertEqual(self.wp.btn_start.text(), "开始联合转谱")
+        self.assertFalse(self.wp.chk_direct_keep_stems.isHidden())
+        self.assertFalse(self.wp.chk_direct_refine_other.isHidden())
+        self.assertFalse(self.wp.chk_symphonic_bass_merge.isChecked())
+        ids = [s.model_id for s in self.wp._direct_missing()]
+        expected = {s.model_id for key in ("auto", "dettato") for s in self.mp._plans[key]}
+        self.assertEqual(set(ids), expected)
+        self.assertEqual(len(ids), len(expected))
+        self.assertEqual(self.wp._direct_missing(), self.mp._plans["fusion"])
+        self.wp._restore_direct_profile("piano")
+        self.wp.direct_target_selector.set_current_value("auto", emit=True)
+        self.assertEqual(self.wp._direct_midi_profile, "fusion")
+        self.wp.song_method_selector.set_current_value("auto", emit=True, animate=False)
+        self.assertEqual(self.wp._direct_midi_profile, "auto")
 
     def test_return_to_song(self):
         self.install(*catalog.DETTATO_STAGES)

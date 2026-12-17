@@ -495,12 +495,9 @@ def repair_premature_offsets_from_audio(
 ) -> CanonicalTrack:
     """基于音频声学衰减与和弦一致性的异常欠延通用修复（同步遵守临界频带不协和收口上限）。
 
-    不改动任何模型权重，仅利用真实音频频谱对两类典型的转谱过早截断做无损修补：
-    - 柱式和弦内异常短音：同起音和弦中绝大多数声部持续发声，仅个别内声部/低音早断且音频仍在共鸣，
-      沿其自身声学衰减追踪至制音断崖、同和弦参考结束时刻或不协和换位边界；
-    - 分解和弦/独立过早截断音（<320ms 且非同音连击截断）：若音频在预测离键后仍在全音量共鸣，
-      沿声学衰减追踪至真实制音断崖（受保守上限与不协和换位护栏双重约束，零新增糊浊）；
-    - 真正的跳音（Staccato）在离键处会迅速出现 -9~-20 dB 能量跌落，自动保持原短时值不被误拉长。
+    钢琴只复核同起和弦内异常短促且持续共鸣的音，保留独立短音和断奏。
+    其他拨弦及打击弦乐还复核分解和弦与独立短音。延长受同音重击、声学
+    衰减和不协和换位边界限制。
     """
     if track.is_drum or not track.notes or waveform is None or sr <= 0 or waveform.size == 0:
         return track
@@ -566,6 +563,17 @@ def repair_premature_offsets_from_audio(
                 ceiling_s = min(n.start + max_arpeggio_duration_sec, same_lim)
 
             if ceiling_s is not None and ceiling_s > n.end + 0.025:
+                # 钢琴离键后的自然释音也能持续数百毫秒。仅凭短时余响补长会吞掉
+                # 断奏和快速跑句。要求和弦内极短的异常截断，并确认
+                # 离键后仍有一段接近击键强度的持续音。
+                if track.role == "piano":
+                    if len(cl) < 2 or d > 0.09 or d >= 0.3 * ref_dur:
+                        continue
+                    probe = n.end + 0.12
+                    if probe > ceiling_s or not tracker.is_ringing_across_gap(
+                        n.pitch, n.start, n.end, probe, max_drop_db=5.0,
+                    ):
+                        continue
                 # 延展上限同步遵守临界频带与小二度不协和收口，避免补齐欠延音时拉出新串扰
                 ceiling_s = _find_dissonance_ceiling(
                     n,
@@ -1252,12 +1260,12 @@ def enforce_instrument_physical_ranges(
     return [sanitize_track_notes(tr) for tr in working if tr.notes]
 
 
-def separate_phrases(notes: Sequence[CanonicalNote]):
+def separate_phrases(notes: Sequence[CanonicalNote], *, gap=1.4):
     """按连续发声区间划分乐句，避免和弦内短音掩盖仍在持续的长音。"""
     phrase = []
     stop = 0.0
     for note in sorted(notes, key=lambda n: n.start):
-        if phrase and note.start > stop + 1.4:
+        if phrase and note.start > stop + gap:
             yield phrase
             phrase = []
         phrase.append(note)

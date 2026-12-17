@@ -1750,7 +1750,8 @@ def transcribe_muscriptor(
         if evidence.is_ready:
             try:
                 cleaned_tracks, count = align_offsets(
-                    cleaned_tracks, detect_candidates(wave_16k, evidence.ckpt_path)
+                    cleaned_tracks, detect_candidates(wave_16k, evidence.ckpt_path),
+                    guitar=prof_low == "guitar",
                 )
                 if log_cb:
                     log_cb(f"    [Dettato] {prof_low} 分轨校准 {count} 个音尾")
@@ -1798,7 +1799,8 @@ def transcribe_muscriptor(
 # ==================== 5. 统一路由与多轨总谱合并 ====================
 
 
-def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None, *, reference=None):
+def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None, *,
+                        reference=None, fusion=False, palette=Palette()):
     """合谱时复用混音起音，主谱与待试听的补音参考分开保存。"""
     from core.midi.ensemble import has_ensemble, review_ensemble
     from core.midi.mix_evidence import detect_candidates, load_detector
@@ -1887,6 +1889,19 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 tracks = tracks_after
                 del wind_wave, strings_wave
 
+        if fusion:
+            from core.midi.dettato import transcribe_mix
+            from core.midi.score_fusion import fuse_score
+
+            if check_cancelled:
+                check_cancelled()
+            detector.cache_clear()
+            log = log_cb or (lambda _: None)
+            log("    [联合转谱] 正在用整曲速写复核乐器归属与遗漏的长音…")
+            sketch = transcribe_mix(audio_path, models_dir, log, palette=palette)
+            if check_cancelled:
+                check_cancelled()
+            tracks = fuse_score(tracks, mixture()[0], lambda: sketch, palette, log)
         if side_hits:
             stereo_candidates(tracks, mix, side_hits, observations=notes)
             if log_cb:

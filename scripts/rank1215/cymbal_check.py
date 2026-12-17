@@ -56,7 +56,7 @@ def run():
                 out = dest / (p.name + ("-after.mid" if enabled else "-before.mid"))
                 with patch(
                     "core.midi.percussion.refine_cymbals",
-                    side_effect=lambda *args, flag=enabled: refine_cymbals(*args, dense_ride=flag),
+                    side_effect=lambda *args, flag=enabled: refine_cymbals(*args, dense_ride=flag, timbre=False),
                 ):
                     transcribe_stem_to_midi(
                         audio_path=audio,

@@ -65,7 +65,7 @@ def evaluate(paths, *, dense_only=False):
         if len(hits[49]) >= 3:
             probs = model.probabilities(features(wave).astype(np.float32))
             inputs = (old, wave, probs["kit"], probs["drum"], KEYS, FPS)
-            new = refine_cymbals(*inputs)
+            new = refine_cymbals(*inputs, timbre=not dense_only)
             if dense_only:
                 old = refine_cymbals(*inputs, dense_ride=False)
         for group, keys in GROUPS.items():

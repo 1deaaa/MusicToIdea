@@ -5,7 +5,7 @@ from collections import defaultdict
 from dataclasses import replace
 
 
-def align_offsets(tracks, candidates):
+def align_offsets(tracks, candidates, *, guitar=False):
     """对同音高、近起音做一对一匹配，保留重拨、同度分轨与原始表情。"""
     by_pitch = defaultdict(list)
     for event in candidates:
@@ -45,7 +45,12 @@ def align_offsets(tracks, candidates):
         paired.add((i, j))
         used.add((pitch, index))
         note = tracks[i].notes[j]
-        end = min(by_pitch[pitch][index].end, limit)
+        end = by_pitch[pitch][index].end
+        # 吉他拨弦尾部有渐弱过程，两套检测的释放位置常有偏差。
+        # 保留少量原时值，限制长尾离群值的影响，同音重拨仍以起音为界。
+        if guitar and end < limit:
+            end += max(-0.05, min(0.05, 0.15 * (note.end - end)))
+        end = min(end, limit)
         if end - note.start < 0.04 or abs(end - note.end) < 0.025:
             continue
         if result[i] is tracks[i]:

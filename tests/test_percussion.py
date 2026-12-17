@@ -12,6 +12,53 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_adjacent_phrase_preserves_similar_crash(self):
+        from core.midi.cymbals import _match_rides
+
+        times = np.array([.5, 1., 1.5, 7., 8.])
+        wave = np.zeros(9 * 44100)
+        clip = np.random.default_rng(6).normal(size=9 * 882)
+        for t in times:
+            start = round(t * 44100) - 882
+            wave[start:start+len(clip)] = clip
+        for accent, expected in [(False, 51), (True, 49)]:
+            target = np.array([51, 51, 51, 49, 49])
+            _match_rides(wave, times, target, np.arange(5) == 3,
+                         np.array([False, False, False, False, accent]))
+            self.assertEqual(target.tolist(), [51, 51, 51, expected, 49])
+
+    def test_cymbal_velocity_needs_unique_same_family(self):
+        from core.midi.cymbals import balance_cymbals
+
+        def note(key, t, velocity=110):
+            return CanonicalNote(key, t, t+.08, velocity)
+
+        notes = [note(49, 1), note(35, 1), note(51, 2), note(49, 3), note(49, 3.08)]
+        model = [note(57, 1.02, 70), note(51, 1.98), note(53, 2.02), note(49, 3.04)]
+        result = balance_cymbals(notes, model)
+        self.assertEqual(result, [note(49, 1, 90), *notes[1:]])
+        self.assertEqual(notes[0].velocity, 110)
+
+    def test_ride_profiles_require_both_attack_and_tail(self):
+        from core.midi.cymbals import _match_rides
+
+        times = np.arange(1, 8) * .5
+        wave = np.zeros(4 * 44100)
+        samples = np.arange(9 * 882) / 44100
+        sound = np.sin(2 * np.pi * 9000 * samples)
+        other = np.sin(2 * np.pi * 14000 * samples)
+        for i, t in enumerate(times):
+            a = round(t * 44100) - 882
+            clip = sound.copy()
+            if i == 4:
+                clip[4*882:] = other[4*882:]
+            if i == 5:
+                clip[:4*882] = other[:4*882]
+            wave[a:a+len(clip)] = clip * (i+1)
+        result = np.array([51,51,51,49,49,49,49])
+        _match_rides(wave, times, result, np.arange(7) != 6)
+        self.assertEqual(result.tolist(), [51,51,51,51,49,49,49])
+
     def test_ride_pattern_protects_crash_accents_and_accompanying_drums(self):
         wave = np.random.default_rng(1).normal(0, .01, 44100 * 5)
         for start in range(22050, 44100 * 5, 22050):

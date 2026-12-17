@@ -4,6 +4,8 @@ from pathlib import Path
 
 from core.model_catalog import (
     DETTATO_STAGES,
+    SONG_PROFILES,
+    STEM_SCORE_PROFILES,
     MODEL_SPECS,
     OTHER_REFINE_MODEL_IDS,
     WORKFLOW_MODES,
@@ -33,7 +35,7 @@ def missing_by_task(
         key: get_missing_models_for_mode(key, models_dir)
         for key in ("vocal_inst", "six_stem_hybrid", "lead_backing", "full_flagship")
     }
-    for profile in ("auto", "dettato"):
+    for profile in SONG_PROFILES:
         plans[profile] = get_missing_models_for_direct_midi(
             profile,
             models_dir,
@@ -70,9 +72,11 @@ def task_license_warnings(
         ids = ()
         if key in WORKFLOW_MODES:
             ids = get_required_model_ids(key, models_dir=models_dir)
-        elif key == "auto":
+        elif key in STEM_SCORE_PROFILES:
             ids = get_required_model_ids("six_stem_hybrid", models_dir=models_dir, for_midi=True)
             ids += ("adtof_drums",)
+            if key == "fusion":
+                ids += DETTATO_STAGES
             selected = get_best_available_muscriptor_model(
                 models_dir, preferred_variant=variant, recommended_variant=recommended
             )

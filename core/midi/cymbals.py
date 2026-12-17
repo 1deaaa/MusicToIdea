@@ -21,9 +21,77 @@ def _envelope(wave: np.ndarray, start: float) -> tuple[float, float, float]:
     return np.median(level[:4]), max(level[4:9]), np.median(level[8:])
 
 
+def _profiles(wave, times):
+    """去除整体音量，分别比较 4.5–20.5 kHz 的起音与尾响频谱形状。"""
+    profiles = np.zeros((len(times), 2, 32))
+    window = np.hanning(882)
+    for i, t in enumerate(times):
+        first = round(t * 44100) - 882
+        if first < 0 or first + 9 * 882 > len(wave):
+            continue
+        frames = wave[first:first + 9 * 882].reshape(9, 882)
+        power = abs(np.fft.rfft(frames * window)) ** 2
+        bands = power[:, 90:410].reshape(9, 32, 10).mean(2)
+        profiles[i] = np.log10(np.stack([bands[:4].max(0), bands[4:].mean(0)]) + 1e-9)
+    profiles -= profiles.mean(axis=2, keepdims=True)
+    profiles /= np.maximum(np.linalg.norm(profiles, axis=2, keepdims=True), 1e-6)
+    return profiles
+
+
+def _match_rides(wave, times, target, candidates, accents=None):
+    """只从此前确认的 Ride 取样；新增结果不递推，不跨曲复用。"""
+    anchors = np.flatnonzero(target == 51)
+    pending = np.flatnonzero(candidates & (target == 49))
+    if len(anchors) < 3 or not len(pending):
+        return
+    profiles = _profiles(wave, times)
+    for i in pending:
+        gap = abs(times[anchors] - times[i])
+        peers = anchors[(gap > .055) & (gap < 5)]
+        if len(peers) < 3:
+            continue
+        similarity = (profiles[peers] * profiles[i]).sum(axis=2)
+        if np.all((similarity > .85).sum(axis=0) >= 3):
+            target[i] = 51
+    if accents is None:
+        return
+    # 扩展到相邻乐句时，起音和尾响须在同一击上都相似。
+    # 若同曲已识别出音色相似的重镲，保留歧义，不让规则吞掉重音。
+    confirmed = target == 51
+    for i in pending[target[pending] == 49]:
+        gap = np.abs(times - times[i])
+        peers = np.flatnonzero((gap > .055) & (gap < 8) & (confirmed | accents))
+        similarity = (profiles[peers] * profiles[i]).sum(axis=2)
+        alike = peers[np.all(similarity > .8, axis=1)]
+        if not accents[alike].any() and confirmed[alike].sum() >= 2:
+            target[i] = 51
+
+
+def balance_cymbals(notes: list[CanonicalNote], detected: list[CanonicalNote]) -> list[CanonicalNote]:
+    """同类击打唯一匹配时融合独立力度，减轻同时敲底鼓造成的整段能量偏高。"""
+    from bisect import bisect_left, bisect_right
+
+    result = list(notes)
+    for pitches in ((49, 52, 55, 57), (51, 53, 59)):
+        hits = sorted((n.start, n.velocity) for n in detected if n.pitch in pitches)
+        times = [t for t, _ in hits]
+        primary = sorted(n.start for n in notes if n.pitch in pitches)
+        for i, n in enumerate(notes):
+            if n.pitch not in pitches:
+                continue
+            j = bisect_left(times, n.start - .05)
+            if bisect_right(times, n.start + .05) != j+1:
+                continue
+            t, velocity = hits[j]
+            if bisect_right(primary, t+.05) - bisect_left(primary, t-.05) != 1:
+                continue
+            result[i] = replace(n, velocity=round((n.velocity + velocity) / 2))
+    return result
+
+
 def refine_cymbals(
     notes: list[CanonicalNote], wave: np.ndarray, kit: np.ndarray, drum: np.ndarray,
-    keys: Sequence[int], fps: int, *, dense_ride: bool = True,
+    keys: Sequence[int], fps: int, *, dense_ride: bool = True, timbre: bool = True,
 ) -> list[CanonicalNote]:
     """只改重复且有其他鼓件证据的 49 号音，保留其他击打、力度和时间。"""
     indices = sorted((i for i, n in enumerate(notes) if n.pitch == 49), key=lambda i: notes[i].start)
@@ -110,6 +178,11 @@ def refine_cymbals(
                 continue
             if tail[i] < np.median(tail[peers]) + 8 and decay[i] > 0:
                 target[i] = 51
+
+    if timbre and dense_ride:
+        candidates = (weak & (crash < .01) & (alternate < .05)
+                      & (ride > .5) & (peaks(drum, rides_gm) > .5))
+        _match_rides(wave, times, target, candidates, crash > .2)
 
     result = list(notes)
     for i in np.flatnonzero(target != 49):

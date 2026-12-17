@@ -107,18 +107,22 @@ class GuideTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(),b"edited")
 
     def test_missing_soundfont_banners_and_dialog(self):
+        from unittest import mock
+
         self.assertFalse(self.win.workspace_page.empty_model_banner.isHidden())
         self.assertIn("音源", self.win.workspace_page.empty_model_banner_label.text())
         editor = self.win.midi_editor_page
         self.assertFalse(editor.missing_sf_banner.isHidden())
         queued = []
         editor.request_download_soundfont_queue.connect(queued.append)
-        self.assertTrue(editor.prompt_missing_soundfont(force=False))
-        self.assertIsNotNone(editor._missing_sf_dialog)
-        # 同会话非强制触发去重
-        self.assertFalse(editor.prompt_missing_soundfont(force=False))
-        editor._missing_sf_dialog.done(editor._missing_sf_dialog.ACTION_DOWNLOAD)
-        self.app.processEvents()
+        with mock.patch.object(self.win, "_on_request_download_models") as mock_dl:
+            self.assertTrue(editor.prompt_missing_soundfont(force=False))
+            self.assertIsNotNone(editor._missing_sf_dialog)
+            # 同会话非强制触发去重
+            self.assertFalse(editor.prompt_missing_soundfont(force=False))
+            editor._missing_sf_dialog.done(editor._missing_sf_dialog.ACTION_DOWNLOAD)
+            self.app.processEvents()
+            mock_dl.assert_called_once_with(["sgm_yamaha_grand_sf2"], "")
         self.assertEqual(queued, [["sgm_yamaha_grand_sf2"]])
 
         # 放入有效 RIFF/sfbk 头部音源后，引导条自动隐藏且不再弹窗

@@ -55,7 +55,7 @@ class HeldTest(unittest.TestCase):
         self.observe("mix")
         self.observe("wind")
         other = CanonicalTrack("弦", 48, notes=[self.note])
-        self.hold.observe_double(0, self.note)
+        self.hold.observe_double(self.tr, self.note)
         self.assertFalse(self.hold.apply([self.tr, other])[1])
         self.maps["frame"].fill(0)
         self.observe("wind")
@@ -65,6 +65,7 @@ class HeldTest(unittest.TestCase):
         other.default_muted = False
         tracks, held = self.hold.apply([self.tr, other])
         self.assertEqual(held[0]["reason"], "upper_double")
+        self.assertEqual(self.hold.apply([other, self.tr])[1], held)
         self.assertEqual(tracks[1], other)
         with TemporaryDirectory() as tmp:
             file = Path(tmp) / "加倍.mid"

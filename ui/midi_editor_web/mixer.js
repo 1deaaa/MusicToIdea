@@ -133,7 +133,7 @@ export class Mixer {
       if (op === "bake") { bakeMix(t); delete t.mixRef; }
     }
     for (const {track,...changes} of plan) Object.assign(tracks[track],changes);
-    if (op === "bake") this.app._markDirty(true);
+    if (op === "bake" || op === "apply" || op === "swap") this.app._markDirty(true);
     this.refresh(ticket,op === "bake");
     const msg = {store:"已记住当前分轨设置",swap:"已交换两个版本",bake:"已写入控制器，请保存乐谱"};
     if (msg[op] || ticket) this.app.showToast(msg[op] || "已应用 AI 混音，点击「交换试听」对比原版");
@@ -180,6 +180,7 @@ export class Mixer {
       if (!this.gesture) return;
       this.app._commitSnapshot(this.gesture);
       this.gesture = null;
+      this.app._markDirty(true);
       if (this.panel.contains(slider)) this.app._renderTrackList({keepMixer:true});
       this.changed();
     };

@@ -1,6 +1,7 @@
 """从打开项目到第一次圈选、提问和试听的入门练习。"""
 
 from pathlib import Path
+import shutil
 
 from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -9,9 +10,10 @@ from PySide6.QtWidgets import (
     QPushButton, QVBoxLayout, QWidget,
 )
 
-from core.midi.exporter import export_canonical_tracks_to_midi
-from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 from ui.theme import resolve_serif_font
+
+
+PRACTICE_SCORE_TEMPLATE = Path(__file__).resolve().parent / "assets" / "practice_score.mid"
 
 
 SKILL_QUESTION = (
@@ -22,20 +24,16 @@ SKILL_QUESTION = (
 
 def practice_score(root: Path) -> Path:
     """保留用户已保存的练习，每次新建独立副本。"""
+    if not PRACTICE_SCORE_TEMPLATE.is_file():
+        raise FileNotFoundError(f"找不到内置练习谱模板: {PRACTICE_SCORE_TEMPLATE}")
     folder = root / "projects" / "初次合奏" / "midi"
     folder.mkdir(parents=True, exist_ok=True)
     number = 1
-    path = folder / "午后四小节.mid"
+    path = folder / "雑踏、僕らの街.mid"
     while path.exists():
         number += 1
-        path = folder / f"午后四小节 {number}.mid"
-    notes = []
-    for bar, pitches in enumerate(((48, 60, 64, 67), (45, 60, 64, 69),
-                                   (41, 60, 65, 69), (43, 59, 62, 67))):
-        for pitch, velocity in zip(pitches, (72, 58, 62, 81)):
-            notes.append(CanonicalNote(pitch, bar*2.5, bar*2.5+2.35, velocity))
-    export_canonical_tracks_to_midi([CanonicalTrack("钢琴", 0, notes=notes)], path,
-                                    tempo_grid=MasterTempoGrid(bpm=96))
+        path = folder / f"雑踏、僕らの街 {number}.mid"
+    shutil.copy2(PRACTICE_SCORE_TEMPLATE, path)
     return path
 
 
@@ -138,9 +136,9 @@ class GuideDialog(QDialog):
             self.notice.setText("普通网页聊天通常读不到编曲台。助手可能将读到的内容发往其服务商，第一次建议用练习谱。随时可以从顶部“入门引导”回来。")
             self.next.setText("下一步 · 选乐谱")
         else:
-            self.title.setText("先试四小节钢琴和弦")
-            self.intro.setText("点击“打开练习谱”，编曲台会载入一份有 16 个音符的钢琴小样。无需下载分轨模型，也不用先准备自己的歌。")
-            self.help.setText("打开后可以先点“试听”听一遍。下一步会告诉你怎样向 AI 助手了解它能做什么。")
+            self.title.setText("先听一份多轨乐队总谱")
+            self.intro.setText("点击“打开练习谱”，编曲台会载入《雑踏、僕らの街》的多轨总谱（人声、吉他、贝斯、钢琴与鼓组）。无需下载分轨模型，也不用先准备自己的歌。")
+            self.help.setText("打开后可以先点“试听”听一遍，或在左侧切换不同乐器轨。下一步会告诉你怎样向 AI 助手了解它能做什么。")
             self.notice.setText("已有 MIDI？选“用自己的乐谱”，可继续当前作品或在编曲台点“打开”。只有音频时，先在“分轨扒谱”里转成 MIDI。")
             self.next.setText("打开练习谱")
 

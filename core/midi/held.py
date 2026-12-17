@@ -45,9 +45,9 @@ class HeldReview:
 
         return collect
 
-    def observe_double(self, index, note):
-        """记录整句高音加倍中，管乐分轨没有独立起音的候选。"""
-        self.doubles.add((index, note.start, note.end, note.pitch))
+    def observe_double(self, track, note):
+        """联合复核可能插入或移除轨道，沿用暂存恢复时的唯一轨名和音色。"""
+        self.doubles.add((track.name, track.program, note.start, note.end, note.pitch))
 
     def apply(self, tracks):
         # 名称和 GM 必须能在再次打开时唯一定位，整轨移空也会使原轨消失。
@@ -103,7 +103,7 @@ class HeldReview:
                 mix_weak, stem_weak = weak_sources(n.start, n.end, mix, stem)
                 doubled = (
                     sounding is not None
-                    and (i, *key) in self.doubles
+                    and (tr.name, tr.program, *key) in self.doubles
                     and any(
                         min(m.end, n.end) - max(m.start, n.start)
                         >= 0.5 * (n.end - n.start)

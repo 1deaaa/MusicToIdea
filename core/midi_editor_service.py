@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import re
@@ -169,6 +170,71 @@ def create_blank_document(title: str = "新建乐谱（空白草稿）", bpm: fl
     }
 
 
+def _round_half_up(value: float) -> int:
+    """与前端 JS Math.round 一致的半入正无穷取整，确保 CC7 映射零偏差。"""
+    return int(math.floor(value + 0.5))
+
+
+def _cc7_to_volume_pct(cc7: int) -> int:
+    """将标准 MIDI CC7（0–127，默认 100）无损还原为编辑器音量百分比（0–150）。"""
+    val = max(0, min(127, int(cc7)))
+    if val <= 100:
+        return val
+    return min(150, _round_half_up(100.0 + (val - 100) / 0.54))
+
+
+def _extract_static_mix(ccs: List[Dict[str, Any]]) -> Tuple[int, int, List[Dict[str, Any]]]:
+    """若轨道仅有位于 t=0 的静态 CC7/CC10，则提取到轨道音量/声像推子并移除基线事件，避免播放时二次缩放。
+
+    含有 t>0 动态包络的轨道保持原样，推子维持默认值（100% / 0）。
+    """
+    cc7_events = [c for c in ccs if c["number"] == 7]
+    cc10_events = [c for c in ccs if c["number"] == 10]
+    static_cc7 = bool(cc7_events) and all(c["time"] == 0.0 for c in cc7_events)
+    static_cc10 = bool(cc10_events) and all(c["time"] == 0.0 for c in cc10_events)
+
+    volume = _cc7_to_volume_pct(cc7_events[-1]["value"]) if static_cc7 else 100
+    pan = max(-64, min(63, int(cc10_events[-1]["value"]) - 64)) if static_cc10 else 0
+
+    if not static_cc7 and not static_cc10:
+        return volume, pan, ccs
+
+    filtered = [
+        c for c in ccs
+        if not ((static_cc7 and c["number"] == 7) or (static_cc10 and c["number"] == 10))
+    ]
+    return volume, pan, filtered
+
+
+def _bake_mix_to_ccs(ccs: List[CanonicalCC], volume: int, pan: int) -> List[CanonicalCC]:
+    """将尚未烘焙的轨道音量/声像偏移按与前端 mix_state.js 一致的规则合入标准 MIDI CC7/CC10。"""
+    vol = max(0, min(150, int(volume)))
+    pan_offset = max(-64, min(63, int(pan)))
+    if vol == 100 and pan_offset == 0:
+        return ccs
+
+    out = [CanonicalCC(number=c.number, value=c.value, time=c.time) for c in ccs]
+    if vol != 100:
+        if not any(c.number == 7 and c.time == 0.0 for c in out):
+            out.append(CanonicalCC(number=7, value=100, time=0.0))
+        scale = (vol if vol <= 100 else 100.0 + (vol - 100) * 0.54) / 100.0
+        for idx, c in enumerate(out):
+            if c.number == 7:
+                scaled = max(0, min(127, _round_half_up(c.value * scale)))
+                out[idx] = CanonicalCC(number=7, value=scaled, time=c.time)
+
+    if pan_offset != 0:
+        if not any(c.number == 10 and c.time == 0.0 for c in out):
+            out.append(CanonicalCC(number=10, value=64, time=0.0))
+        for idx, c in enumerate(out):
+            if c.number == 10:
+                shifted = max(0, min(127, c.value + pan_offset))
+                out[idx] = CanonicalCC(number=10, value=shifted, time=c.time)
+
+    out.sort(key=lambda c: (c.time, c.number))
+    return out
+
+
 def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
     """读取磁盘上的 .mid 文件并转换为前端校谱台所需的标准 JSON 文档结构。"""
     path = Path(midi_path).resolve()
@@ -225,6 +291,8 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
                 }
             )
 
+        volume_pct, pan_offset, ccs_out = _extract_static_mix(ccs_out)
+
         tracks_json.append(
             {
                 "id": f"track-{idx}",
@@ -233,6 +301,8 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
                 "is_drum": bool(tr.is_drum),
                 "muted": bool(tr.default_muted),
                 "solo": False,
+                "volume": volume_pct,
+                "pan": pan_offset,
                 "is_aux": bool(tr.default_muted),
                 "aux_reason": str(tr.aux_reason or ""),
                 "role": str(tr.role or "other"),
@@ -320,6 +390,18 @@ def save_midi_document(doc: Dict[str, Any], out_midi_path: str | Path) -> Path:
             val = int(max(0, min(127, int(c_raw.get("value", 0)))))
             t_s = max(0.0, float(c_raw.get("time", 0.0)))
             ccs.append(CanonicalCC(number=num, value=val, time=t_s))
+
+        raw_vol = tr_raw.get("volume", 100)
+        raw_pan = tr_raw.get("pan", 0)
+        try:
+            vol_pct = int(round(float(raw_vol)))
+        except (TypeError, ValueError):
+            vol_pct = 100
+        try:
+            pan_val = int(round(float(raw_pan)))
+        except (TypeError, ValueError):
+            pan_val = 0
+        ccs = _bake_mix_to_ccs(ccs, vol_pct, pan_val)
 
         canonical_tracks.append(
             CanonicalTrack(

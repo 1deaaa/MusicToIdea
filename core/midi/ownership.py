@@ -173,7 +173,8 @@ def resolve_brass(
     if observe_double is not None:
         for j in doubles:
             if not wind[j]:
-                observe_double(*entries[j])
+                index, note = entries[j]
+                observe_double(tracks[index], note)
     # 只退让三路都无起音且与稳定长音相差半音的弱证据铜管，保留可确认的倚音和离调音。
     stable = PitchTimeline(
         n for n in mix if getattr(n, "confidence", 0) >= 0.55 and n.end - n.start >= 0.9

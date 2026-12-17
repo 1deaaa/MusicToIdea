@@ -85,8 +85,9 @@ class GuideTests(unittest.TestCase):
         editor = self.win.midi_editor_page
         path = editor.session.get_current_midi_path()
         tracks, grid, *_ = read_midi_score(path)
-        self.assertEqual(len(tracks[0].notes), 16)
-        self.assertAlmostEqual(grid.bpm, 96, places=2)
+        self.assertEqual(len(tracks), 6)
+        self.assertEqual(sum(len(t.notes) for t in tracks), 7543)
+        self.assertAlmostEqual(grid.bpm, 157.89, places=1)
         bar = editor.practice
         self.assertFalse(bar.question.isHidden())
         self.assertIn("skills", bar.question.text())

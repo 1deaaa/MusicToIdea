@@ -42,6 +42,23 @@ class ScoreFusionTests(unittest.TestCase):
         self.assertEqual(fuse_score([bass], self.chords, guide, Palette()), [bass])
         guide.assert_not_called()
 
+    def test_fast_phrase_requires_keyboard_advantage(self):
+        horn = Track("圆号", 60, notes=list(self.piano.notes))
+        base = [self.piano, horn]
+        for support in ([horn], [self.piano, horn], []):
+            self.assertEqual(fuse_score(base, [], lambda: support, Palette()), base)
+        moved = fuse_score(base, [], lambda: [self.piano], Palette())
+        self.assertEqual(moved[-1].program, 0)
+        self.assertEqual(len(moved[-1].notes), 8)
+        self.assertEqual(horn.program, 60)
+
+    def test_preserve_slow_unison_block_chords_and_guitar_stem(self):
+        for program, times in [(46, [i * .5 for i in range(8)]),
+                               (60, [0] * 4 + [.25] * 4), (24, [i / 4 for i in range(8)])]:
+            notes = [Note(60 + i, t, t + .2) for i, t in enumerate(times)]
+            tracks = [Track("钢琴", notes=notes), Track("原声", program, notes=notes)]
+            self.assertEqual(fuse_score(tracks, [], lambda: tracks[:1], Palette()), tracks)
+
     def test_move_pad_only_with_sustained_guide(self):
         note = Note(57, 0, 1.9)
         pad = Track("铺底", 89, notes=[note])
@@ -50,3 +67,22 @@ class ScoreFusionTests(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertEqual(out[0].notes.count(note), 1)
         self.assertEqual(len(out[0].notes), 5)
+
+    def test_accordion_only_takes_supported_chord_tones(self):
+        line = [Note(60 + i, i / 4, i / 4 + .2) for i in range(5)]
+        organ = Track("补音", 16, notes=line, role="recovered")
+        short = Note(65, .5, .7)
+        held = Note(67, .5, 1.4)
+        strings = Track("弦乐", 48, notes=[short, held], role="strings")
+        guide = Track("手风琴", 21, notes=line + [short, held])
+        base = [organ, strings]
+        out = fuse_score(base, [], lambda: [guide], Palette())
+        self.assertEqual([t.program for t in out], [48, 21])
+        self.assertEqual(out[0].notes, [held])
+        self.assertIn(short, out[1].notes)
+        self.assertCountEqual([id(n) for t in base for n in t.notes],
+                              [id(n) for t in out for n in t.notes])
+        self.assertEqual(fuse_score(base, [], lambda: [guide, organ], Palette()), base)
+        self.assertEqual(fuse_score(base, [], lambda: [guide], Palette("exact", (16, 48))), base)
+        organ.role = "other"
+        self.assertEqual(fuse_score(base, [], lambda: [guide], Palette()), base)

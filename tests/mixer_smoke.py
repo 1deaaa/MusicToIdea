@@ -6,8 +6,9 @@ from time import monotonic, sleep
 import os
 import shutil
 import mido
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtWidgets import QApplication
+from PySide6.QtWebEngineCore import QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
 from core.midi_editor_service import MidiEditorSessionState, MidiEditorHttpServer
 from core.m2i.cli import run_cli
@@ -47,6 +48,11 @@ def smoke(root):
     app = QApplication.instance() or QApplication([])
     win = QWebEngineView()
     win.resize(1100,740)
+    win.setAttribute(Qt.WA_ShowWithoutActivating)
+    win.setWindowFlags(Qt.Tool | Qt.FramelessWindowHint | Qt.WindowTransparentForInput)
+    win.setWindowOpacity(.001)
+    win.settings().setAttribute(QWebEngineSettings.PlaybackRequiresUserGesture, False)
+    win.page().setAudioMuted(True)
     win.show()
     win.load(QUrl(server.start()))
     def script(code):
@@ -55,14 +61,45 @@ def smoke(root):
         wait(lambda: results)
         return results[0]
     def command(*args):
+        return invoke("mix", *args)
+
+    def invoke(*args):
         with ThreadPoolExecutor(1) as pool:
-            future = pool.submit(run_cli,["mix",*args,"--session-file",str(state.session_dir/"session.json")])
+            future = pool.submit(run_cli,[*args,"--session-file",str(state.session_dir/"session.json")])
             wait(future.done)
             result = future.result()
             assert result.ok, result.error
             return result.data
     try:
         wait(lambda: state.get_ui_context().get("mixer"))
+        plan = ('[{"op":"merge_tracks","from_track":1,"to_track":2,"remove_source":false},'
+                '{"op":"mute_track","track":1},{"op":"align_grid","anchors":[[2,2.2]]}]')
+        result = invoke("patch","--patch",plan,"--preview-score","--no-audit")
+        assert result["preview_id"]
+        wait(lambda: script("!document.getElementById('score-preview').classList.contains('hidden')"))
+        wait(lambda: state.get_ui_context().get("score_preview"))
+        assert invoke("context")["score_preview"]["id"] == result["preview_id"]
+        pause(200)
+        if os.getenv("M2I_TEST_CAPTURE"):
+            win.grab().save(os.environ["M2I_TEST_CAPTURE"])
+        assert len(state.get_bootstrap_payload()["document"]["tracks"][2]["notes"]) == 1
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tracks[2].notes.length") == 2
+        script("document.querySelectorAll('#score-preview button')[0].click()")
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tracks[2].notes.length===1")
+        script("document.querySelectorAll('#score-preview button')[1].click()")
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tracks[1].muted")
+        script("document.querySelectorAll('#score-preview button')[2].click()")
+        pause(350)
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tracks[1].muted")
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tempo_grid.tempo_changes[1][0]") == 2.2
+        assert command("status")["tracks"][1]["muted"]
+        assert not invoke("context")["score_preview"]
+        script("document.getElementById('btn-undo').click()")
+        pause(350)
+        assert not script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tracks[1].muted")
+        assert len(state.get_bootstrap_payload()["document"]["tracks"][2]["notes"]) == 1
+        assert script("window.__music2IdeaEditor.getAudioEngine()._getDocument().tempo_grid.bpm") == 120
+        print("整谱 A/B、跨轨合并、静音、网格与撤销通过")
         view = command("status")["view"]
         result = command("set","--view",view,"--track","1","--volume","78","--pan","-21")
         assert result["tracks"][1]["volume"] == 78
@@ -73,10 +110,11 @@ def smoke(root):
         script("document.getElementById('btn-redo').click()")
         pause(220)
         assert command("status")["tracks"][1]["volume"] == 78
+        script("if(document.getElementById('mix-panel').hidden) document.getElementById('btn-mix').click()")
         script("document.getElementById('btn-play').click()")
         pause(600)
         peak = script("document.getElementById('mix-db').textContent")
-        print("总控",peak)
+        print("总控",peak,script("JSON.stringify((a=>[a.sfLoaded,a.ctx?.state,a.isPlaying,document.getElementById('mix-panel').hidden,document.visibilityState])(window.__music2IdeaEditor.getAudioEngine()))"))
         assert peak and not peak.startswith("—")
         if sf:
             assert script("window.__music2IdeaEditor.getAudioEngine().sfLoaded")

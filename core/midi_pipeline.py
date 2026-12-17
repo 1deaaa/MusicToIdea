@@ -59,6 +59,8 @@ from core.model_catalog import (
 )
 
 from core.midi.choir import VOCAL_ROLES
+from core.midi.instrumentation import Palette, resolve_groups
+from core.midi.instrument_bias import guide_muscriptor
 from core.midi.vocal_timbre import DEFAULT_VOICE, match_vocal_program
 from core.ort_runtime import ensure_ort_cuda_dlls, suppress_windows_dll_error_dialogs
 
@@ -1466,6 +1468,7 @@ def transcribe_muscriptor(
     recover_velocity: bool = True,
     refine_onsets: bool = True,
     reference_mix_path: Optional[str | Path | MixReference] = None,
+    palette: Palette = Palette(),
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 MuScriptor（本地 safetensors + 解耦无偏解码 + 统一后处理管线）转写多乐器至标准 SMF-1 MIDI。
@@ -1528,6 +1531,7 @@ def transcribe_muscriptor(
     total_dur_s = len(wave_16k) / 16000.0
     register_plans = []
     model = None
+    bias_hook = None
     try:
         if is_cuda:
             torch.cuda.empty_cache()
@@ -1561,6 +1565,9 @@ def transcribe_muscriptor(
         else:
             model._model.autocast = TorchAutocast(enabled=False)
 
+        instruments, bias_hook = guide_muscriptor(model, instruments, palette)
+        model_groups = (tuple(model._tokenizer.group_program_map.values())
+                        if palette.mode == "exact" else ())
         prof_key = (target_profile or "auto").lower()
         mix_wave_16k: Optional[np.ndarray] = None
         if reference_mix_path is not None and prof_key in ("wind", "synth_misc", "other"):
@@ -1666,6 +1673,8 @@ def transcribe_muscriptor(
             if reassigned and log_cb:
                 log_cb(f"    [MuScriptor] 独立分窗复核越界管乐，调整 {reassigned} 个音的归属")
     finally:
+        if bias_hook is not None:
+            bias_hook.remove()
         if model is not None:
             del model
         gc.collect()
@@ -1760,6 +1769,8 @@ def transcribe_muscriptor(
     else:
         processed_tracks = cleaned_tracks
 
+    if model_groups and prof_low not in VOCAL_ROLES:
+        resolve_groups(processed_tracks, palette, model_groups)
     if prof_low in VOCAL_ROLES:
         for track in processed_tracks:
             if track.notes and not track.is_drum:
@@ -1949,6 +1960,7 @@ def transcribe_stem_to_midi(
     tempo_grid: Optional[MasterTempoGrid] = None,
     tempo_mode: str = TEMPO_MODE_STEADY,
     reference_mix_path: Optional[str | Path | MixReference] = None,
+    palette: Palette = Palette(),
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """按 3 专精 + 1 通用混血路由自动分派对应 SOTA 模型执行音频转 MIDI。"""
@@ -1957,7 +1969,7 @@ def transcribe_stem_to_midi(
     if role == "dettato":
         from core.midi.dettato import transcribe_mix
 
-        tracks = transcribe_mix(audio_path, models_dir, log_cb or (lambda _: None))
+        tracks = transcribe_mix(audio_path, models_dir, log_cb or (lambda _: None), palette=palette)
         return export_canonical_tracks_to_midi(tracks, out_midi_path, tempo_grid=tempo_grid)
 
     if role == "piano":
@@ -2117,6 +2129,7 @@ def transcribe_stem_to_midi(
         preferred_variant=muscriptor_variant,
         precision=precision,
         target_profile=role,
+        palette=palette,
         tempo_grid=tempo_grid,
         tempo_mode=tempo_mode,
         reference_mix_path=reference_mix_path,

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from core.m2i.chord_layers import chord_groups, layer
 from core.m2i.groove import match_groove
+from core.m2i.timing import anchor_grid, retime_notes, shift_score
 from core.m2i.operations import DRUMS, validate, reference_levels, curve, pitch_number, parse_note
 from core.m2i.note_edits import edit_notes
 from core.m2i.document import resolve_track_indices
@@ -28,7 +29,7 @@ from core.m2i.theory import (
 from core.midi.postprocess import sanitize_track_notes
 from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 
-DELTA_OPS = {"strum", "match_groove", "scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
+DELTA_OPS = {"shift_notes", "quantize_notes", "strum", "match_groove", "scale_velocity", "velocity_ramp", "match_velocity", "repair_velocity",
              "transpose_notes", "prune_notes", "delete_bars", "keep_bars", "adjust_durations",
              "dedup_against_tracks"}
 
@@ -70,6 +71,9 @@ class PatchApplyResult:
     notes_after: int
     active_tracks_before: int
     active_tracks_after: int
+    grid: MasterTempoGrid = field(default_factory=MasterTempoGrid)
+    review: Optional[dict] = None
+    sources: List[Optional[int]] = field(default_factory=list)
     note_delta: List[Dict[str, Any]] = field(default_factory=list)
     moves: List[Dict[str, Any]] = field(default_factory=list)
 
@@ -195,10 +199,11 @@ def apply_score_patch(
     tracks: Sequence[CanonicalTrack],
     grid: MasterTempoGrid,
     operations: Sequence[Dict[str, Any]],
-    *, preserve_draft_notes=False, selection=None, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
+    *, review=None, preserve_draft_notes=False, selection=None, note_id_map: Optional[Dict[Tuple[int, int], str]] = None,
 ) -> PatchApplyResult:
     """按顺序执行一组原子乐谱精修操作，返回新轨道列表与完整变更日志。"""
     working = _clone_tracks(tracks)
+    review = copy.deepcopy(review)
     notes_before = sum(len(t.notes) for t in working)
     active_before = sum(1 for t in working if not t.default_muted)
     op_results: List[PatchOpResult] = []
@@ -226,6 +231,11 @@ def apply_score_patch(
         op = str(raw_op["op"]).strip().lower()
 
         raw_op = validate(dict(raw_op, op=op))
+        if op in ("move_notes", "merge_tracks"):
+            src_i = _resolve_single_track(working, raw_op["from_track"])
+            dst_i = _resolve_single_track(working, raw_op["to_track"])
+            if working[src_i].is_drum != working[dst_i].is_drum:
+                raise ValueError("鼓组和旋律轨不能互相移动或合并")
         if "track" in raw_op:
             ti = _resolve_single_track(working, raw_op["track"])
             raw_op["track"] = str(ti)
@@ -257,7 +267,47 @@ def apply_score_patch(
                     and raw_op.get("min_velocity",1) <= n.velocity <= raw_op.get("max_velocity",127)
                     and ("pitches" not in raw_op or n.pitch in raw_op["pitches"]))
 
-        if op == "edit_notes":
+        if op == "align_grid":
+            grid = anchor_grid(grid, raw_op.get("anchors"), raw_op.get("tail_bpm"))
+            op_results.append(PatchOpResult(idx, op, "按小节锚点重建速度图，保留音符秒数",
+                                            metrics={"tempo_changes": grid.tempo_changes}))
+
+        elif op == "shift_score":
+            count = shift_score(working, grid, raw_op)
+            if review:
+                from core.m2i.timing import make_shift
+                shift = make_shift(grid, raw_op)
+                for key in ("held", "changes", "notes"):
+                    for row in review.get(key, []):
+                        row["start"], row["end"] = shift(row["start"]), shift(row["end"])
+            op_results.append(PatchOpResult(idx, op, "全谱音符、控制器和弯音同步平移", count,
+                                            [tr.name for tr in working]))
+
+        elif op in ("shift_notes", "quantize_notes", "split_track"):
+            track = working[ti]
+            bars = parse_bar_set(raw_op.get("bars"))
+            notes = [n for n in track.notes if eligible(n) and (not bars or _note_bar(n, grid) in bars)]
+            if not notes:
+                raise ValueError("筛选范围内没有音符")
+            if op == "split_track":
+                name = raw_op.get("name")
+                if not isinstance(name, str) or not name.strip() or len(notes) == len(track.notes):
+                    raise ValueError("拆轨需要新轨名和部分音符，请限定音区、小节或选区")
+                ids_to_move = {id(n) for n in notes}
+                track.notes = [n for n in track.notes if id(n) not in ids_to_move]
+                new_track = copy.copy(track)
+                new_track.name, new_track.notes = name.strip(), notes
+                new_track.control_changes = copy.deepcopy(track.control_changes)
+                new_track.pitch_bends = list(track.pitch_bends)
+                working.append(new_track)
+                op_results.append(PatchOpResult(idx, op, f"拆出 {len(notes)} 音到轨 {len(working)-1}，复制控制曲线",
+                                                len(notes), [track.name, new_track.name]))
+            else:
+                count = retime_notes(track, notes, raw_op, grid)
+                op_results.append(PatchOpResult(idx, op, f"调整 {track.name} 的 {count} 个音符，控制曲线不动",
+                                                count, [track.name]))
+
+        elif op == "edit_notes":
             if len(operations) != 1:
                 raise ValueError("逐音修改须独立预演和执行，请将多处修改合并进 edits。")
             delta = edit_notes(working, raw_op.get("edits"), note_id_map or {})
@@ -500,8 +550,6 @@ def apply_score_patch(
             )
 
         elif op == "move_notes":
-            src_i = _resolve_single_track(working, raw_op.get("from_track"))
-            dst_i = _resolve_single_track(working, raw_op.get("to_track"))
             if "keys" in raw_op:
                 keys = raw_op["keys"]
                 if not isinstance(keys, list) or not keys or not all(isinstance(k, str) for k in keys):
@@ -564,8 +612,6 @@ def apply_score_patch(
             )
 
         elif op == "merge_tracks":
-            src_i = _resolve_single_track(working, raw_op.get("from_track"))
-            dst_i = _resolve_single_track(working, raw_op.get("to_track"))
             if src_i == dst_i:
                 op_results.append(PatchOpResult(idx, op, "源轨与目标轨相同，跳过", 0, [working[src_i].name]))
                 continue
@@ -578,7 +624,7 @@ def apply_score_patch(
                 if any(dn.pitch == n.pitch and abs(dn.start - n.start) <= dedup_tol for dn in dst_tr.notes):
                     deduped += 1
                 else:
-                    dst_tr.notes.append(n)
+                    dst_tr.notes.append(n if remove_src else copy.copy(n))
                     added += 1
             dst_tr.notes.sort(key=lambda x: (x.start, x.pitch))
             src_name = src_tr.name
@@ -586,7 +632,7 @@ def apply_score_patch(
                 src_tr.notes = []
                 src_tr.default_muted = True
                 src_tr.aux_reason = f"已归并至 {dst_tr.name}"
-            dirty_indices.update({src_i, dst_i})
+            dirty_indices.add(dst_i)
             op_results.append(
                 PatchOpResult(
                     idx,
@@ -771,9 +817,11 @@ def apply_score_patch(
 
     # 对改动过的轨道执行音符卫生清洗（保留 default_muted / aux_reason 元信息），移除已完全清空的合并源轨
     final_tracks: List[CanonicalTrack] = []
+    sources = []
     for ti, tr in enumerate(working):
         if not tr.notes and tr.aux_reason.startswith("已归并至 "):
             continue
+        sources.append(ti if ti < len(tracks) else None)
         if ti in dirty_indices:
             clean = sanitize_track_notes(tr)
             clean.pitch_bends = list(tr.pitch_bends)
@@ -785,6 +833,9 @@ def apply_score_patch(
 
     return PatchApplyResult(
         tracks=final_tracks,
+        grid=grid,
+        review=review,
+        sources=sources,
         note_delta=delta,
         moves=moves,
         op_results=op_results,

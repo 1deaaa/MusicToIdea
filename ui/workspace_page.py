@@ -56,6 +56,8 @@ from core.pipeline import (
     resolve_preset_parameters,
 )
 from ui.icons import SvgIconLabel, svg_icon
+from core.midi.instrumentation import GM_NAMES, Palette
+from ui.instrumentation import PaletteDialog
 from ui.run_progress import RunDetails, RunStatusLabel, parse_step_progress
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
@@ -616,6 +618,14 @@ class WorkspacePage(QWidget):
 
         mls_layout.addWidget(self.midi_options_panel)
         oc_layout.addWidget(self.midi_link_section)
+
+        self._palette = Palette()
+        self.btn_palette = QPushButton()
+        self.btn_palette.setObjectName("SecondaryButton")
+        self.btn_palette.setIcon(svg_icon("chevron_right", PALETTE["ink_sub"], size=12))
+        self.btn_palette.clicked.connect(self._choose_palette)
+        oc_layout.addWidget(self.btn_palette)
+        self._refresh_palette()
 
         # C. 统一收进「进阶设置」抽屉（默认收起，服务有技术背景的发烧友）
         self.btn_advanced_toggle = QPushButton("进阶设置（速度、分轨与踏板）")
@@ -1302,7 +1312,26 @@ class WorkspacePage(QWidget):
             missing.append(MODEL_SPECS["beat_this"])
         return missing
 
+    def _palette_available(self) -> bool:
+        if self._workflow_kind == "midi_only":
+            return self._direct_midi_profile in ("auto", "dettato")
+        return self.chk_export_midi.isChecked()
+
+    def _choose_palette(self):
+        dialog = PaletteDialog(self._palette, self)
+        if dialog.exec():
+            self._palette = dialog.choice()
+            self._refresh_palette()
+        dialog.deleteLater()
+
+    def _refresh_palette(self):
+        self.btn_palette.setVisible(self._palette_available())
+        self.btn_palette.setText(f"转谱配器    {self._palette.summary}")
+        names = [GM_NAMES[v] if isinstance(v, int) else v for v in self._palette.selected]
+        self.btn_palette.setToolTip("、".join(names) or "可按乐器大类辅助识别，或锁定具体音色")
+
     def _refresh_direct_midi_status(self) -> None:
+        self._refresh_palette()
         prof = MIDI_TARGET_PROFILES[self._direct_midi_profile]
         is_auto = self._direct_midi_profile == "auto"
         self.chk_direct_refine_other.setVisible(is_auto)
@@ -1362,6 +1391,7 @@ class WorkspacePage(QWidget):
         return tuple(tid for tid in MIDI_STEM_EXPORT_ORDER if tid in selected)
 
     def _on_export_midi_toggled(self, checked: bool) -> None:
+        self._refresh_palette()
         self.midi_options_panel.set_expanded(checked, animate=self.isVisible())
         self._refresh_midi_readiness_hint()
         self._update_cta_label()
@@ -1769,6 +1799,7 @@ class WorkspacePage(QWidget):
             self.run_details.finish()
         self._is_running = running
         self.btn_start.setEnabled(not running)
+        self.btn_palette.setEnabled(not running)
         run_text = "正在转写 MIDI 乐谱…" if self._workflow_kind == "midi_only" else "正在拆分音轨…"
         self.btn_start.set_running_visual(running, run_text)
         if not running:
@@ -1813,6 +1844,7 @@ class WorkspacePage(QWidget):
                 return
 
             direct_cfg = DirectMidiConfig(
+                palette=self._palette if self._palette_available() else Palette(),
                 target_profile=self._direct_midi_profile,
                 input_files=tuple(self._queued_files),
                 output_dir=out_dir,
@@ -1890,6 +1922,7 @@ class WorkspacePage(QWidget):
                 return
 
         config = SeparationConfig(
+            palette=self._palette if enable_midi else Palette(),
             mode_id=self._selected_mode_id,
             input_files=tuple(self._queued_files),
             output_dir=out_dir,
@@ -2030,6 +2063,12 @@ class WorkspacePage(QWidget):
     def _on_batch_finished(self, ok: bool, summary: str, results: list) -> None:
         self._set_running_state(False)
         if ok:
+            if self._worker and self._worker.config.palette.mode != "auto":
+                choice = self._worker.config.palette
+                if not choice.allow_others and not any(
+                    p.suffix.lower() in (".mid", ".midi") for r in results for p in r.generated_files
+                ):
+                    summary = "没有符合配器的 MIDI 音符。请检查乐器选择，或允许其他乐器出现。"
             self.progress_bar.setAnimatedPercent(100)
             self.status_pct_label.setText("总进度  100%")
             self.status_label.setText(summary)

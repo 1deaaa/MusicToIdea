@@ -7,6 +7,11 @@ from core.m2i.operations import DRUMS, FIELDS
 from core.m2i.registry import REGISTRY, CommandResult, register_command
 
 EXAMPLES = [
+    dict(op="shift_score", milliseconds=80),
+    dict(op="shift_notes", track=1, bars="5-8", beats_delta=-0.25),
+    dict(op="quantize_notes", track=1, bars="9-12", subdivision=4, strength=0.5),
+    dict(op="split_track", track=2, max_pitch=48, name="低声部"),
+    dict(op="align_grid", anchors=[[2, 2.1], [6, 10.2]], tail_bpm=120),
     {"op": "mute_track", "track": 1, "reason": "暂时单听其他声部"},
     {"op": "unmute_track", "track": 1},
     {"op": "set_program", "track": 1, "program": 73},
@@ -164,6 +169,16 @@ def handle(ctx, args):
             parser = argparse.ArgumentParser(prog="m2i patch", description=spec.summary)
             spec.configure_parser(parser)
             data["help"] = parser.format_help()
+    if args.topic in ("shift_notes", "shift_score"):
+        data["usage"] = ("milliseconds 与 beats_delta 二选一。正值推迟，拍数以四分音符计，越过零秒则拒绝。"
+                         "shift_score 包括静音轨、控制器、弯音和暂存音。shift_notes 仅移动筛选的音符。")
+    if args.topic == "align_grid":
+        data["usage"] = ("首小节在零秒。anchors 为递增的 [小节号, 原声秒数]，从第 2 小节起。"
+                         "替换锚点区间内的速度变化，保留音符时刻。指定 tail_bpm 将后续改为恒速。")
+    if args.topic == "quantize_notes":
+        data["usage"] = "subdivision 为每四分音符等分数，4 即十六分音符。strength 从 0 到 1，保持音长。"
+    if args.topic == "split_track":
+        data["usage"] = "指定部分音符与新轨名称 name，新轨沿用原轨音色和控制器。"
     if args.topic == "strum":
         data["usage"] = ("spread_ms 为整组首尾起音差，正值低到高，负值高到低，0 收齐。"
                          "strength 为 0–1，默认 1。保留音尾，跳过不完整或有碰撞的组。")

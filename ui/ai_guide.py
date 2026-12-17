@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QApplication, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QVBoxLayout, QWidget,
 )
 
@@ -14,13 +14,9 @@ from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
 from ui.theme import resolve_serif_font
 
 
-QUESTIONS = (
-    ("看懂这段", "我不太懂乐理。能用简单的话讲讲我圈的这段吗？再听一遍时，我可以留意哪里？"),
-    ("换种伴奏", "我想让这段伴奏流动起来。和弦别变，试试把音分开弹，再给我一版低音拖长的。先让我听听，别改原谱。"),
-    ("检查错音", "我圈的地方听起来有点怪。能跟前后几小节比一比，告诉我哪几个音值得再听听吗？先别改。"),
-    ("调整轻重", "这段听起来有点硬。能把和弦中间的音弹轻些吗？音高和节奏别动，先给我试听。"),
-    ("继续改草稿", "我喜欢正在预览的这一版。保留我改过的音高，把后半句弹得越来越轻，另做一版给我听。"),
-    ("看不到选区", "你能看到我在 Music2Idea 里圈的音符吗？告诉我乐谱名和选了几个音。如果看不到，帮我检查一下连接。"),
+SKILL_QUESTION = (
+    "请查看这个项目的 skills 目录，逐项阅读其中的 SKILL.md。按用途分类，详细介绍 Music2Idea 的全部专有技能，"
+    "每项举一个我可以直接问你的例子，并说明哪些需要打开乐谱、选择音符或准备原声。先介绍，不改乐谱。"
 )
 
 
@@ -144,115 +140,50 @@ class GuideDialog(QDialog):
         else:
             self.title.setText("先试四小节钢琴和弦")
             self.intro.setText("点击“打开练习谱”，编曲台会载入一份有 16 个音符的钢琴小样。无需下载分轨模型，也不用先准备自己的歌。")
-            self.help.setText("先点“试听”听一遍，再点“选中整轨”或从空白处拖动框选。切回 AI 助手，问一句“我刚圈的这段，能讲给不懂乐理的人听吗？”")
+            self.help.setText("打开后可以先点“试听”听一遍。下一步会告诉你怎样向 AI 助手了解它能做什么。")
             self.notice.setText("已有 MIDI？选“用自己的乐谱”，可继续当前作品或在编曲台点“打开”。只有音频时，先在“分轨扒谱”里转成 MIDI。")
             self.next.setText("打开练习谱")
 
 
 class PracticeBar(QFrame):
-    """练习期间显示真实选区数量，只复制问句，不向外部助手发送任何内容。"""
+    """无需选区即可复制技能导览提问，不读取或发送当前乐谱。"""
 
     reopen = Signal()
-    select_track = Signal()
 
-    def __init__(self, session):
-        super().__init__()
-        self.session = session
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.setObjectName("PracticeBar")
         self.setStyleSheet("QFrame#PracticeBar{background:#F1EADB;border-bottom:1px solid #B5AA94;}")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 7, 14, 8)
-        layout.setSpacing(4)
+        layout.setContentsMargins(16, 8, 16, 10)
+        layout.setSpacing(5)
         actions = QHBoxLayout()
-        self.status = _label("", 10, True)
-        actions.addWidget(self.status, 1)
-        self.select = _button("选中整轨", self.select_track.emit, True)
-        actions.addWidget(self.select)
-        self.choice = QComboBox()
-        self.choice.setAccessibleName("想让 AI 帮什么忙")
-        self.choice.addItems([title for title, _ in QUESTIONS])
-        actions.addWidget(self.choice)
+        actions.addWidget(_label("第 3 步  /  共 3 步    ·    想知道 AI 能帮你做什么？", 11, True), 1)
         actions.addWidget(_button("连接说明", self.reopen.emit))
         actions.addWidget(_button("结束引导", self.hide))
         layout.addLayout(actions)
-
-        self.example = QFrame()
-        self.example.setObjectName("QuestionExample")
-        self.example.setStyleSheet("QFrame#QuestionExample {background:#FBF8F0; border-left:3px solid #957445;}")
-        row = QHBoxLayout(self.example)
-        row.setContentsMargins(10, 4, 6, 4)
-        row.setSpacing(12)
-        label = _label("你可以这样问", 10, True)
-        label.setWordWrap(False)
-        label.setStyleSheet("color:#705930")
-        row.addWidget(label)
-        self.question = _label("")
-        self.question.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        row.addWidget(self.question, 1)
-        self.copy = _button("复制这句话", self.copy_question)
-        row.addWidget(self.copy)
-        layout.addWidget(self.example)
-        self.tip = _label("", 9.5)
+        self.tip = _label("打开刚才连接的 AI 助手，把下面这句话发给它。无需选中音符。", 9.5)
         self.tip.setStyleSheet("color:#705930")
         layout.addWidget(self.tip)
-        self.choice.currentIndexChanged.connect(self.update_question)
-        self.update_question()
-        self.timer = QTimer(self)
-        self.timer.setInterval(400)
-        self.timer.timeout.connect(self.refresh)
+        box = QFrame()
+        box.setObjectName("QuestionExample")
+        box.setStyleSheet("QFrame#QuestionExample {background:#FBF8F0; border-left:3px solid #957445;}")
+        row = QHBoxLayout(box)
+        row.setContentsMargins(10, 6, 8, 6)
+        self.question = _label(SKILL_QUESTION, 9.5)
+        self.question.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.question, 1)
+        self.copy = _button("复制提问", self.copy_question, True)
+        row.addWidget(self.copy)
+        layout.addWidget(box)
         self.hide()
 
-    def update_question(self):
-        self.question.setText(QUESTIONS[self.choice.currentIndex()][1])
-        self._hint_state = None
-        self.refresh()
-
     def copy_question(self):
-        QApplication.clipboard().setText(self.question.text())
+        QApplication.clipboard().setText(SKILL_QUESTION)
         self.copy.setText("已复制")
-        self.tip.setText("切回你的 AI 助手，在对话框里粘贴并发送。也可以把这句话改成自己的说法。")
-
-    def refresh(self):
-        context = self.session.get_ui_context()
-        count = len(context["selected_note_ids"])
-        topic = self.choice.currentText()
-        active = any(p.get("active") and not p.get("reference") for p in context["previews"])
-        state = (count, active, topic, context["file_path"])
-        if self._hint_state == state:
-            return
-        self._hint_state = state
-        self.copy.setText("复制这句话")
-        self.choice.setVisible(bool(count or active or topic == "看不到选区"))
-        ready = bool(count)
-        if topic == "看不到选区":
-            ready = True
-            text = "切回 AI 助手，问问它能否看到编曲台"
-            tip = "保持编曲台打开，确认助手打开的是 Music2Idea 所在的文件夹。"
-        elif topic == "继续改草稿" and (active or count):
-            ready = active
-            text = "切回 AI 助手，告诉它你还想改哪里" if active else "先让 AI 做一版伴奏"
-            tip = "保留预览窗，直接说想留下什么、想换掉什么。" if active else "从上方菜单选择“换种伴奏”，等预览窗出现后再试。"
-        elif count:
-            text = f"已选 {count} 个音 · 切回你的 AI 助手聊聊这段"
-            tip = "直接用自己的话问就好，不用复制音符。想听不同的弹法，试试上面的“换种伴奏”。"
-        elif context["file_path"]:
-            text = "第 3 步 · 先选一段你想问的音乐"
-            tip = "在下面的钢琴窗里，从空白处拖出方框，圈住几个音。想听整段练习，就点“选中整轨”。"
-        else:
-            text = "第 3 步 · 打开一份乐谱"
-            tip = "点下方“打开”选择 MIDI 文件，再从空白处拖动，圈住你想问的音符。"
-        if active and topic != "看不到选区":
-            tip = "点方案名切换试听，选“合奏”听配合。满意再采纳，想继续调整可选“继续改草稿”。"
-        self.select.setVisible(not ready and not count and bool(context["file_path"]) and not active)
-        self.example.setVisible(ready)
-        self.status.setText(text)
-        self.tip.setText(tip)
+        self.tip.setText("切回 AI 助手，在对话框里粘贴并发送。")
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh()
-        self.timer.start()
-
-    def hideEvent(self, event):
-        self.timer.stop()
-        super().hideEvent(event)
+        self.copy.setText("复制提问")
+        self.tip.setText("打开刚才连接的 AI 助手，把下面这句话发给它。无需选中音符。")

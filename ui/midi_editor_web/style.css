@@ -608,6 +608,20 @@ html, body {
 }
 
 /* ================= 主工作区 ================= */
+.score-preview {
+  display:flex; align-items:center; gap:6px; padding:5px 12px;
+  border-block:1px solid var(--barline); background:var(--paper-selected);
+}
+.score-preview strong { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.score-preview span { color:var(--ink-sub); font-size:12px; margin-right:auto; }
+.score-preview button { flex:none; }
+.score-preview button[aria-pressed="true"] {
+  color:var(--seal-ink-fg); background:var(--ink-sub);
+}
+@media (max-width:720px) {
+  .score-preview span { display:none; }
+  .score-preview strong { margin-right:auto; }
+}
 .workspace {
   flex: 1 1 auto;
   min-height: 0;

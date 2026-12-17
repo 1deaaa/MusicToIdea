@@ -560,6 +560,7 @@ class MidiEditorSessionState:
         self._drafts = []
         self._selection_snapshots.clear()
         self._ui_context.pop("mixer", None)
+        self._ui_context.pop("score_preview", None)
         self._ui_context.update(
             selected_note_ids=[], active_track_index=0, previews=[], playhead_sec=0.0,
             loop={"enabled": False, "start": 0.0, "end": 0.0},
@@ -631,6 +632,8 @@ class MidiEditorSessionState:
                     save_drafts(self.session_dir, self._midi_path, self._drafts)
                 except OSError:
                     draft_error = True
+            if "score_preview" in payload:
+                self._ui_context["score_preview"] = payload["score_preview"]
             if isinstance(payload.get("previews"), list):
                 self._ui_context["previews"] = payload["previews"]
             sel_raw = payload.get("selected_note_ids")
@@ -722,6 +725,7 @@ class MidiEditorSessionState:
             "active_track_index": int(base.get("active_track_index") or 0),
             "selected_note_ids": list(base.get("selected_note_ids") or []),
             "previews": list(base.get("previews") or []),
+            "score_preview": base.get("score_preview"),
             "mixer": base.get("mixer"),
             "playhead_sec": float(base.get("playhead_sec") or 0.0),
             "loop": dict(base.get("loop") or {"enabled": False, "start": 0.0, "end": 0.0}),

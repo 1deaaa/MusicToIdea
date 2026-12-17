@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.midi.instrumentation import Palette, apply_palette, score_directory
 from core.midi.tempo import TEMPO_MODE_FOLLOW, TEMPO_MODE_STEADY
 from core.midi_pipeline import (
     PIANO_PEDAL_BAKE,
@@ -124,6 +125,7 @@ class SeparationConfig:
     refine_other_stems: bool = False  # 是否将 Other 轨进一步细拆为 Strings / Wind / Synth_Misc
     other_refine_tta: bool = False  # 弦乐/管乐推理是否启用声道翻转+反相 TTA 测试时增强
     symphonic_merge_bass: bool = False  # 交响/无电贝斯模式：将 Bass 与 Other 合并投影，避免大提琴/低音提琴分裂
+    palette: Palette = Palette()
 
 
 @dataclass(frozen=True)
@@ -146,6 +148,7 @@ class DirectMidiConfig:
     other_refine_tta: bool = False
     symphonic_merge_bass: bool = False
     follow_beats: bool = False  # 整曲转写时按实测拍点校准 DAW 网格
+    palette: Palette = Palette()
 
 
 @dataclass(frozen=True)
@@ -1675,52 +1678,54 @@ class SeparationRunner:
             else None
         )
 
-        exported_midis: List[Tuple[str, Path]] = []
-        stem_audio_map: Dict[str, Path] = {}
-        for role, stem_path in role_candidates:
-            self._check_cancelled()
-            out_mid = midi_dir / f"{stem_path.stem}.mid"
-            try:
-                written = transcribe_stem_to_midi(
-                    audio_path=stem_path,
-                    stem_role=role,
-                    out_midi_path=out_mid,
-                    models_dir=self.models_dir,
-                    base_dir=self.base_dir,
-                    precision=config.precision,
-                    muscriptor_variant=config.muscriptor_variant,
-                    game_language=config.game_language,
-                    piano_pedal_mode=config.piano_pedal_mode,
+        with score_directory(midi_dir, config.palette) as score_dir:
+            exported_midis: List[Tuple[str, Path]] = []
+            stem_audio_map: Dict[str, Path] = {}
+            for role, stem_path in role_candidates:
+                self._check_cancelled()
+                out_mid = score_dir / f"{stem_path.stem}.mid"
+                try:
+                    written = transcribe_stem_to_midi(
+                        audio_path=stem_path,
+                        stem_role=role,
+                        out_midi_path=out_mid,
+                        models_dir=self.models_dir,
+                        base_dir=self.base_dir,
+                        precision=config.precision,
+                        palette=config.palette,
+                        muscriptor_variant=config.muscriptor_variant,
+                        game_language=config.game_language,
+                        piano_pedal_mode=config.piano_pedal_mode,
+                        tempo_grid=master_tempo,
+                        reference_mix_path=reference,
+                        log_cb=log_cb,
+                    )
+                    exported_midis.append((role, written))
+                    stem_audio_map[role] = stem_path
+                    log_cb(f"    [MIDI +] 已导出乐谱：{written.name}")
+                except FileNotFoundError as exc:
+                    log_cb(f"    [MIDI 跳过] {stem_path.name}: {exc}")
+
+            out_files = [p for _, p in exported_midis]
+            if config.midi_merge_score and len(exported_midis) >= 2:
+                merged_path = score_dir / f"{song_stem}_(Full_Score).mid"
+                merged = merge_midi_files(
+                    exported_midis,
+                    merged_path,
                     tempo_grid=master_tempo,
-                    reference_mix_path=reference,
-                    log_cb=log_cb,
+                    stem_audio_paths=stem_audio_map,
+                    mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
+                    prepared_stems=True,
+                    score_reviewer=make_score_reviewer(
+                        source_audio_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                        reference=reference,
+                    ),
                 )
-                exported_midis.append((role, written))
-                stem_audio_map[role] = stem_path
-                log_cb(f"    [MIDI +] 已导出乐谱：{written.name}")
-            except FileNotFoundError as exc:
-                log_cb(f"    [MIDI 跳过] {stem_path.name}: {exc}")
+                if merged is not None:
+                    out_files.append(merged)
+                    log_cb(f"    [MIDI +] 已合成多轨总谱：{merged.name}")
 
-        out_files = [p for _, p in exported_midis]
-        if config.midi_merge_score and len(exported_midis) >= 2:
-            merged_path = midi_dir / f"{song_stem}_(Full_Score).mid"
-            merged = merge_midi_files(
-                exported_midis,
-                merged_path,
-                tempo_grid=master_tempo,
-                stem_audio_paths=stem_audio_map,
-                mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
-                prepared_stems=True,
-                score_reviewer=make_score_reviewer(
-                    source_audio_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
-                    reference=reference,
-                ),
-            )
-            if merged is not None:
-                out_files.append(merged)
-                log_cb(f"    [MIDI +] 已合成多轨总谱：{merged.name}")
-
-        return out_files
+            return apply_palette(out_files, config.palette, log_cb, midi_dir)
 
     def run_batch(
         self,
@@ -2347,94 +2352,100 @@ class SeparationRunner:
                         log_cb=log_cb,
                     )
 
-                    exported_midis: List[Tuple[str, Path]] = []
-                    stem_audio_map: Dict[str, Path] = {}
-                    for role, stem_wav, tag_name in stem_route_list:
-                        self._check_cancelled()
-                        if stem_wav is None or not stem_wav.is_file():
-                            continue
-                        out_mid = track_dir / f"{song_stem}_({tag_name}).mid"
-                        try:
-                            written = transcribe_stem_to_midi(
-                                audio_path=stem_wav,
-                                stem_role=role,
-                                out_midi_path=out_mid,
-                                models_dir=self.models_dir,
-                                base_dir=self.base_dir,
-                                precision=config.precision,
-                                muscriptor_variant=config.muscriptor_variant,
-                                game_language=config.game_language,
-                                piano_pedal_mode=config.piano_pedal_mode,
-                                tempo_grid=master_tempo,
-                                reference_mix_path=reference,
-                                log_cb=log_cb,
-                            )
-                            exported_midis.append((role, written))
-                            stem_audio_map[role] = stem_wav
-                            generated.append(written)
-                            log_cb(f"    [MIDI +] {role} -> {written.name}")
-                        except MidiCancelledError as exc:
-                            raise SeparationCancelledError(str(exc)) from exc
+                    with score_directory(track_dir, config.palette) as score_dir:
+                        exported_midis: List[Tuple[str, Path]] = []
+                        stem_audio_map: Dict[str, Path] = {}
+                        for role, stem_wav, tag_name in stem_route_list:
+                            self._check_cancelled()
+                            if stem_wav is None or not stem_wav.is_file():
+                                continue
+                            out_mid = score_dir / f"{song_stem}_({tag_name}).mid"
+                            try:
+                                written = transcribe_stem_to_midi(
+                                    audio_path=stem_wav,
+                                    stem_role=role,
+                                    out_midi_path=out_mid,
+                                    models_dir=self.models_dir,
+                                    base_dir=self.base_dir,
+                                    precision=config.precision,
+                                    palette=config.palette,
+                                    muscriptor_variant=config.muscriptor_variant,
+                                    game_language=config.game_language,
+                                    piano_pedal_mode=config.piano_pedal_mode,
+                                    tempo_grid=master_tempo,
+                                    reference_mix_path=reference,
+                                    log_cb=log_cb,
+                                )
+                                exported_midis.append((role, written))
+                                stem_audio_map[role] = stem_wav
+                                generated.append(written)
+                                log_cb(f"    [MIDI +] {role} -> {written.name}")
+                            except MidiCancelledError as exc:
+                                raise SeparationCancelledError(str(exc)) from exc
 
-                    if len(exported_midis) >= 2:
-                        merged_path = track_dir / f"{song_stem}_(Full_Score_SOTA).mid"
-                        merged = merge_midi_files(
-                            exported_midis,
-                            merged_path,
-                            tempo_grid=master_tempo,
-                            stem_audio_paths=stem_audio_map,
-                            mix_audio_path=input_path,
-                            prepared_stems=True,
-                            score_reviewer=make_score_reviewer(
-                                input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
-                                reference=reference,
-                            ),
-                        )
-                        if merged is not None:
-                            generated.append(merged)
-                            log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")
+                        if len(exported_midis) >= 2:
+                            merged_path = score_dir / f"{song_stem}_(Full_Score_SOTA).mid"
+                            merged = merge_midi_files(
+                                exported_midis,
+                                merged_path,
+                                tempo_grid=master_tempo,
+                                stem_audio_paths=stem_audio_map,
+                                mix_audio_path=input_path,
+                                prepared_stems=True,
+                                score_reviewer=make_score_reviewer(
+                                    input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                                    reference=reference,
+                                ),
+                            )
+                            if merged is not None:
+                                generated.append(merged)
+                                log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")
+                        generated = apply_palette(generated, config.palette, log_cb, track_dir)
                 finally:
                     if not config.keep_separated_stems and stems_dir.exists():
                         shutil.rmtree(stems_dir, ignore_errors=True)
             else:
-                out_mid = track_dir / f"{song_stem}_({config.target_profile}).mid"
-                if progress_cb:
-                    progress_cb(
-                        BatchProgress(
-                            overall_percent=int(((idx - 1) / max(total, 1)) * 100),
-                            track_index=idx,
-                            total_tracks=total,
-                            step_index=1,
-                            total_steps=1,
-                            track_name=input_path.name,
-                            stage_title=f"转写 {config.target_profile} MIDI",
+                with score_directory(track_dir, config.palette) as score_dir:
+                    out_mid = score_dir / f"{song_stem}_({config.target_profile}).mid"
+                    if progress_cb:
+                        progress_cb(
+                            BatchProgress(
+                                overall_percent=int(((idx - 1) / max(total, 1)) * 100),
+                                track_index=idx,
+                                total_tracks=total,
+                                step_index=1,
+                                total_steps=1,
+                                track_name=input_path.name,
+                                stage_title=f"转写 {config.target_profile} MIDI",
+                            )
                         )
-                    )
-                try:
-                    master_tempo = estimate_audio_master_tempo(
-                        input_path,
-                        tempo_mode=tempo_mode,
-                        models_dir=self.models_dir,
-                        base_dir=self.base_dir,
-                        log_cb=log_cb,
-                    )
-                    written = transcribe_stem_to_midi(
-                        audio_path=input_path,
-                        stem_role=config.target_profile,
-                        out_midi_path=out_mid,
-                        models_dir=self.models_dir,
-                        base_dir=self.base_dir,
-                        precision=config.precision,
-                        muscriptor_variant=config.muscriptor_variant,
-                        game_language=config.game_language,
-                        piano_pedal_mode=config.piano_pedal_mode,
-                        tempo_grid=master_tempo,
-                        log_cb=log_cb,
-                    )
-                    generated.append(written)
-                except MidiCancelledError as exc:
-                    raise SeparationCancelledError(str(exc)) from exc
+                    try:
+                        master_tempo = estimate_audio_master_tempo(
+                            input_path,
+                            tempo_mode=tempo_mode,
+                            models_dir=self.models_dir,
+                            base_dir=self.base_dir,
+                            log_cb=log_cb,
+                        )
+                        written = transcribe_stem_to_midi(
+                            audio_path=input_path,
+                            stem_role=config.target_profile,
+                            out_midi_path=out_mid,
+                            models_dir=self.models_dir,
+                            base_dir=self.base_dir,
+                            precision=config.precision,
+                            palette=config.palette,
+                            muscriptor_variant=config.muscriptor_variant,
+                            game_language=config.game_language,
+                            piano_pedal_mode=config.piano_pedal_mode,
+                            tempo_grid=master_tempo,
+                            log_cb=log_cb,
+                        )
+                        generated.append(written)
+                    except MidiCancelledError as exc:
+                        raise SeparationCancelledError(str(exc)) from exc
 
+                    generated = apply_palette(generated, config.palette, log_cb, track_dir)
             elapsed = time.monotonic() - t0
             log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
             res = TrackResult(

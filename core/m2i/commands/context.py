@@ -102,6 +102,7 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         "loop": ui.get("loop") or {"enabled": False},
         "selection": selected_summary,
         "previews": ui.get("previews", []),
+        "score_preview": ui.get("score_preview"),
         "snapshot_id": args.snapshot or ui.get("snapshot_id"),
         "available_snapshots": ui.get("available_snapshots") or [],
     }
@@ -116,6 +117,9 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         lines.append(
             f"- **钢琴窗状态**：激活轨 `[{active_track_idx}] {data['active_track_name']}` · 播放头 `{data['playhead']['bar_beat']}`"
         )
+        if isinstance(data["score_preview"], dict):
+            candidate = data["score_preview"]
+            lines.append(f"整谱候选 {candidate.get('name')}，当前试听 {candidate.get('listening')}，主谱未改")
         if data["previews"]:
             names = [str(p.get("name", "")) for p in data["previews"] if isinstance(p, dict)]
             lines.append("预览窗候选（未写入主谱） " + "、".join(names))

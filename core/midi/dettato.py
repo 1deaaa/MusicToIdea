@@ -6,10 +6,12 @@ import torch
 
 from core.model_catalog import get_model_status
 
+from .instrument_bias import guide_dettato
+from .instrumentation import Palette, resolve_groups
 from .schema import CanonicalNote, CanonicalTrack
 
 
-def _load_pipeline(models_dir, device):
+def _load_pipeline(models_dir, device, palette=Palette()):
     from dettato import Dettato
     from dettato.drums import DrumTranscriber
     from dettato.evidence.repair import EvidenceRepairer, Repairer
@@ -38,6 +40,7 @@ def _load_pipeline(models_dir, device):
     if cfg["instruments"] != INSTRUMENTS:
         raise ValueError("Dettato 乐器表与运行环境不匹配，请检查分组模型配置。")
     grouper = Grouper(net, cfg, device)
+    guide_dettato(grouper, palette)
     drums = DrumTranscriber(*load("drums"), device)
     return Dettato(notes, repair, grouper, drums, device)
 
@@ -65,12 +68,12 @@ def _canonical_tracks(result):
     return tracks
 
 
-def transcribe_mix(audio_path, models_dir, log):
+def transcribe_mix(audio_path, models_dir, log, *, palette=Palette()):
     """保留分组器给出的齐奏和音色，避免再次执行分轨去重。"""
 
     def infer(device):
         log(f"    [Dettato] 整曲音符修复与声部归属 · {device}")
-        return _load_pipeline(models_dir, device).transcribe(str(audio_path))
+        return _load_pipeline(models_dir, device, palette).transcribe(str(audio_path))
 
     result = None
     if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
@@ -87,4 +90,8 @@ def transcribe_mix(audio_path, models_dir, log):
         f"    [Dettato] 初检 {stats['transcribed']}，删除 {stats['dropped']}，"
         f"补入 {stats['inserted']}，归轨 {stats['grouped']}。"
     )
-    return _canonical_tracks(result)
+    tracks = _canonical_tracks(result)
+    if palette.mode != "auto" and not palette.allow_others:
+        from dettato.grouper.instruments import PROGRAMS
+        resolve_groups(tracks, palette, PROGRAMS.values())
+    return tracks

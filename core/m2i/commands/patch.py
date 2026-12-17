@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import secrets
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -26,12 +28,29 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--out", default=None, help="非破坏性导出精修后的 .mid 文件路径")
     parser.add_argument("--preview", action="store_true", help="将当前选区的逐音变化送入候选窗试听，不改主谱")
-    parser.add_argument("--name", help="试听方案名，配合 --preview 使用")
+    parser.add_argument("--preview-score", action="store_true", help="整谱 A/B 试听，用户采纳前不改主谱")
+    parser.add_argument("--brief", action="store_true", help="JSON 只列统计与操作摘要，省略逐音差量")
+    parser.add_argument("--name", help="选区或整谱试听方案名")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
     parser.add_argument("--dry-run", action="store_true", help="仅预演补丁并输出前后体检/声学对比，不写入文件或钢琴窗")
     parser.add_argument("--audio", default=None, help="可选：对照原音频做精修前后代理听觉保真度对比")
     parser.add_argument("--verify-bars", default=None, help="可选：限制精修前后声学对比的小节区间（如 `1-32`），加快局部精修验证")
     parser.add_argument("--no-audit", action="store_true", help="跳过精修前后声学音频对照，仅运行确定性 lint 对比")
+
+
+def _score_params(res, version):
+    tracks = [
+        {**wire_phrase(tr), "muted": tr.default_muted, "is_aux": tr.default_muted and bool(tr.aux_reason),
+         "aux_reason": tr.aux_reason, "role": tr.role, "source_index": source}
+        for tr, source in zip(res.tracks, res.sources, strict=True)
+    ]
+    params = dict(tracks=tracks, document_version=version,
+                  summary=f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）")
+    if any(r.op == "align_grid" for r in res.op_results):
+        params["tempo_grid"] = asdict(res.grid)
+    if res.review is not None:
+        params["review"] = res.review
+    return params
 
 
 def _send_live_patch(client, res, version, original) -> bool:
@@ -50,25 +69,9 @@ def _send_live_patch(client, res, version, original) -> bool:
     if res.note_delta and not any(r.op in ("glide", "cc_curve") for r in res.op_results):
         client.send_ui_command("edit_notes", {"edits": res.note_delta, "document_version": version})
         return True
-    wire_tracks = [
-        {
-            **wire_phrase(tr),
-            "muted": tr.default_muted,
-            "is_aux": tr.default_muted and bool(tr.aux_reason),
-            "aux_reason": tr.aux_reason,
-            "role": tr.role,
-        }
-        for tr in res.tracks
-    ]
-    client.send_ui_command(
-        "apply_score_patch",
-        {
-            "tracks": wire_tracks,
-            "document_version": version,
-            "automation_only": all(r.op in ("glide","cc_curve") for r in res.op_results),
-            "summary": f"AI 乐理精修已应用（{len(res.op_results)} 项操作 · Ctrl+Z 可撤销）",
-        },
-    )
+    params = _score_params(res, version)
+    params["automation_only"] = all(r.op in ("glide", "cc_curve") for r in res.op_results)
+    client.send_ui_command("apply_score_patch", params)
     return True
 
 
@@ -91,18 +94,21 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 if not isinstance(change, dict) or change.get("key") not in mapping:
                     raise ValueError("无效的短编号，请重新读取 inspect --view compact")
                 change["key"] = mapping[change["key"]]
-    if args.name is not None and (not args.preview or not args.name.strip()):
-        raise ValueError("--name 需要配合 --preview 指定非空名称")
-    if args.preview and (args.dry_run or args.out or args.apply_live):
-        raise ValueError("--preview 请单独使用，不可同时导出或写入主谱")
-    if not (args.dry_run or args.out or args.apply_live or args.preview):
-        raise ValueError("请指定 --dry-run、--out、--preview 或 --apply-live")
-    if (args.apply_live or args.preview) and not score.live_client:
+    preview = args.preview or args.preview_score
+    if args.preview and args.preview_score:
+        raise ValueError("请选择选区试听或整谱试听中的一种")
+    if args.name is not None and (not preview or not args.name.strip()):
+        raise ValueError("--name 需要配合试听指定非空名称")
+    if preview and (args.dry_run or args.out or args.apply_live):
+        raise ValueError("试听请单独使用，不可同时导出或写入主谱")
+    if not (args.dry_run or args.out or args.apply_live or preview):
+        raise ValueError("请指定 --dry-run、--out、--preview、--preview-score 或 --apply-live")
+    if (args.apply_live or preview) and not score.live_client:
         raise ValueError("实时操作请打开钢琴窗，省略 --file")
 
     # 1. 执行纯函数外科修谱
     res = apply_score_patch(score.tracks, score.tempo_grid, operations, note_id_map=score.note_id_map,
-                            selection=set(score.ui_context.get("selected_note_ids", [])))
+                            selection=set(score.ui_context.get("selected_note_ids", [])), review=score.review)
 
     events = None
     if score.source_mode == "file" and all(r.op in DELTA_OPS or r.op == "edit_notes" for r in res.op_results):
@@ -114,7 +120,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     bar_start, bar_end = parse_bar_range(args.verify_bars)
 
     lint_before = lint_midi_project(before_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
-    lint_after = lint_midi_project(after_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
+    lint_after = lint_midi_project(after_active, res.grid, bar_start=bar_start, bar_end=bar_end)
 
     # 3. 若具备关联原音频且未关闭审计，则自动执行精修前后代理听觉保真度对比
     audit_delta: Optional[Dict[str, Any]] = None
@@ -135,7 +141,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 before_active, score.tempo_grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
             )
             aud_a = audit_midi_against_audio(
-                after_active, score.tempo_grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
+                after_active, res.grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
             )
             ov_b, ov_a = aud_b["overall"], aud_a["overall"]
             audit_delta = {
@@ -159,7 +165,12 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     saved_path = ""
     pushed_live = False
     preview_id = None
-    if args.preview:
+    if args.preview_score:
+        preview_id = secrets.token_hex(6)
+        params = _score_params(res, score.document_version)
+        params.update(preview_id=preview_id, name=args.name or "整谱修订", score_id=score.score_id)
+        score.live_client.send_ui_command("preview_score", params)
+    elif args.preview:
         preview_id = preview_selection(score, res, args.name, operations)
     elif not args.dry_run:
         if args.out:
@@ -170,7 +181,7 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 events.save(str(out_p))
             else:
-                export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=score.tempo_grid, review=score.review)
+                export_canonical_tracks_to_midi(res.tracks, out_p, tempo_grid=res.grid, review=res.review)
             saved_path = str(out_p)
         if args.apply_live and (res.note_delta or any(r.op not in DELTA_OPS for r in res.op_results)):
             if score.live_client is None:
@@ -208,6 +219,9 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
         "pushed_live": pushed_live,
     }
 
+    if args.brief:
+        data["changed_notes"] = len(data.pop("note_delta"))
+        data["moved_notes"] = len(data.pop("moves"))
     mode_tag = "【预演模式】" if args.dry_run else "【已执行】"
     if preview_id:
         mode_tag = f"【已发送试听 {preview_id}，主谱未改】"

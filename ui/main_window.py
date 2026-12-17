@@ -379,7 +379,6 @@ class MainWindow(QMainWindow):
         self.guide.accept()
         self.switch_page(self.TAB_EDITOR)
         editor.practice.show()
-        editor.practice.choice.setCurrentIndex(0)
 
     def _on_sep_activity(self, active: bool) -> None:
         self._sep_busy = active

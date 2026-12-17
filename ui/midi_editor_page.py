@@ -144,8 +144,7 @@ class MidiEditorPage(QWidget):
         self._placeholder.setStyleSheet(
             f"background-color: {PALETTE['paper_sheet']}; color: {PALETTE['ink_sub']};"
         )
-        self.practice = PracticeBar(self.session)
-        self.practice.select_track.connect(self._select_practice_track)
+        self.practice = PracticeBar()
         self._layout.addWidget(self.practice)
         self._layout.addWidget(self._placeholder, 1)
 
@@ -238,11 +237,6 @@ class MidiEditorPage(QWidget):
     def _eval_js(self, script: str) -> None:
         if self._web_view is not None and self._web_ready:
             self._web_view.page().runJavaScript(script)
-
-    def _select_practice_track(self):
-        self._eval_js("window.__music2IdeaEditor?.selectTrackNotes()")
-        if self._web_view is not None:
-            self._web_view.setFocus()
 
     def sync_maximized_visual(self, active: bool) -> None:
         """通知前端同步最大化/还原按钮文字状态。"""

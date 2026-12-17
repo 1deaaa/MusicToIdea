@@ -40,7 +40,9 @@
   - `m2i download-model [<id...>] [--for <场景>] [--probe-only] [--route auto]` — 走项目智能双线测速探测与断点续传链路下载并校验模型/音源（支持 `--set-default` 自动设为默认）
 - **整轨修谱与选乐器**：用户说“这轨有杂音，帮我修”时读取 `skills/m2i-score-restoration/SKILL.md` 的整轨流程，不要求框选。选乐器或换音色时读取 `skills/m2i-instrument-choice/SKILL.md` 与 `mc-orchestration`，用 `schema set_program` 查整轨换音色操作。
 - **混音台**：在钢琴窗点「混音台」或按 F3。分轨调整先读 [操作卡](skills/m2i-mixer/SKILL.md)，听感诊断读 [混音意图](skills/mc-mix-intent/SKILL.md)。用 `m2i mix status --json`、`m2i schema mix` 查状态与用法。试听后点「写入乐谱」并保存，合入音量和声像曲线。
-- **技能库索引**：共 38 项技能（15 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 23 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
+- 询问助手能做什么时，用 `m2i skills --json` 查看专有技能，对照 `skills/README.md` 和各张技能卡说明用途。单纯咨询能力无需乐谱或选区。
+- 跨轨调查与整谱 A/B 读 [多轨修谱](skills/m2i-score-workbench/SKILL.md)，小节线与全局平移读 [时间轴校正](skills/m2i-grid-alignment/SKILL.md)。先查 `relationships` 或 `grid`，再用 `patch --dry-run --brief` 和 `patch --preview-score`。
+- **技能库索引**：共 40 项技能（17 项 `m2i-*` 核心工作流/代理听觉质检/乐理外科精修/读谱排雷/讲谱/变奏技能 + 23 项 MIT 协议 `mc-*` 乐理/配器/9 大曲风百科），完整路由见 [`skills/README.md`](skills/README.md)。
 
 ---
 

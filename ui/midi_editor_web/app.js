@@ -1,3 +1,4 @@
+import { buildTracks, ScorePreview } from "./score_preview.js";
 import { Mixer } from "./mixer.js";
 import { timeline } from "./meter.js";
 import { bindReview } from "./review.js";
@@ -448,9 +449,10 @@ class ScoreEditorApp {
   }
 
   _wireCallbacks() {
+    this.scorePreview = new ScorePreview(this, document.getElementById("score-preview"));
     this.review = bindReview(this, showPhrase, programShortName);
     this.audioEngine.bindCallbacks({
-      getDocument: () => this.review.playback(this.doc),
+      getDocument: () => this.scorePreview.playback || this.review.playback(this.doc),
       onPlaybackStop: () => this._syncPlayButton(false),
       onStatusChange: (state, label) => {
         this.el.selectSf.disabled = this.audioEngine.sfLoading;
@@ -994,6 +996,7 @@ class ScoreEditorApp {
     this.closePhrase?.();
     clearTimeout(this._uiSyncTimer);
     this._pendingSyncDoc = this._pendingDrafts = false;
+    this.scorePreview.close();
     this._scoreId = data.score_id;
     this._uiEventSeq = data.ui_event_seq ?? this._uiEventSeq;
     this.doc = data.document;
@@ -1903,7 +1906,7 @@ class ScoreEditorApp {
     return JSON.stringify({
       tempo_grid: this.doc.tempo_grid,
       tracks: this.doc.tracks,
-      held: this.doc.review?.held,
+      review: this.doc.review,
       agentIds: [...this.roll.agentIds],
       activeTrackIndex: this.activeTrackIndex,
     });
@@ -1934,8 +1937,8 @@ class ScoreEditorApp {
     this.doc.tempo_grid = prev.tempo_grid;
     this.doc.tracks = prev.tracks;
     this.mixer.changed();
-    this.audioEngine.syncTrackMuteSolo({force:true});
-    if (prev.held) this.doc.review.held = prev.held;
+    this.audioEngine.applyTrackInstrumentChange();
+    this.doc.review = prev.review || {};
     this._recalcDuration();
     this.activeTrackIndex = Math.min(prev.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
@@ -1964,8 +1967,8 @@ class ScoreEditorApp {
     this.doc.tempo_grid = next.tempo_grid;
     this.doc.tracks = next.tracks;
     this.mixer.changed();
-    this.audioEngine.syncTrackMuteSolo({force:true});
-    if (next.held) this.doc.review.held = next.held;
+    this.audioEngine.applyTrackInstrumentChange();
+    this.doc.review = next.review || {};
     this._recalcDuration();
     this.activeTrackIndex = Math.min(next.activeTrackIndex || 0, Math.max(0, this.doc.tracks.length - 1));
     const currentBpm = Number(this.doc.tempo_grid?.bpm) || 120;
@@ -1999,6 +2002,7 @@ class ScoreEditorApp {
 
   _markDirty(dirty) {
     if (dirty && this.doc) {
+      this.scorePreview.close();
       this.doc.edit_version = crypto.randomUUID();
       this.mixer.invalidate();
       this.review.refresh();
@@ -2120,6 +2124,10 @@ class ScoreEditorApp {
       active_track_index: this.activeTrackIndex,
       score_id: this._scoreId,
       previews: this.phraseDesk?.summary() || [],
+      score_preview: this.scorePreview?.params ? {
+        id: this.scorePreview.params.preview_id, name: this.scorePreview.params.name,
+        listening: this.scorePreview.playback ? "B" : "A",
+      } : null,
       selected_note_ids: Array.from(this.roll.selectedIds || []).map((id) => String(id)),
       playhead_sec: this.audioEngine ? this.audioEngine.getPlayheadTime() : 0,
       loop: {
@@ -2210,6 +2218,7 @@ class ScoreEditorApp {
       return;
     }
 
+    if (action === "preview_score") return this.scorePreview.show(params);
     if (action === "mix") return this.mixer.remote(params);
     if (action === "restore_held") return this.review.held.remote(params, true);
     if (action === "preview_held") return this.review.held.remote(params);
@@ -2355,42 +2364,25 @@ class ScoreEditorApp {
         this.showToast("已写入演奏曲线，Ctrl+Z 可撤销。");
         return;
       }
-      const rebuilt = rawTracks.map((rt, idx) => ({
-        id: `track-${idx}-${Date.now()}`,
-        name: String(rt.name || `Track ${idx + 1}`),
-        program: Math.max(0, Math.min(127, Math.round(Number(rt.program || 0)))),
-        is_drum: !!rt.is_drum,
-        // 全谱精修按原轨顺序重建，保留正在对比的混音设置。
-        muted: this.doc.tracks[idx]?.muted ?? !!rt.muted,
-        solo: this.doc.tracks[idx]?.solo ?? false,
-        volume: this.doc.tracks[idx]?.volume ?? 100,
-        pan: this.doc.tracks[idx]?.pan ?? 0,
-        mixRef: this.doc.tracks[idx]?.mixRef,
-        is_aux: !!rt.is_aux,
-        aux_reason: String(rt.aux_reason || ""),
-        role: String(rt.role || (rt.is_drum ? "drums" : "other")),
-        notes: (Array.isArray(rt.notes) ? rt.notes : []).map((rn) => ({
-          id: ++this.nextNoteId,
-          pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch ?? 60)))),
-          start: Math.max(0, Number(rn.start || 0)),
-          end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
-          velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 80)))),
-        })),
-        pitch_bends: rt.pitch_bends || [],
-        control_changes: Array.isArray(rt.control_changes) ? rt.control_changes : [],
-      }));
+      const rebuilt = buildTracks(this.doc.tracks, rawTracks, () => ++this.nextNoteId);
+      if (params.tempo_grid) {
+        this.doc.tempo_grid = params.tempo_grid;
+        this.el.inputBpm.value = String(params.tempo_grid.bpm);
+        this.bridge?.setBpm?.(params.tempo_grid.bpm);
+      }
+      if (params.review) this.doc.review = params.review;
       this.roll.agentIds = rebuiltAgentIds(this.doc.tracks, rebuilt, this.roll.agentIds);
       this.roll.selectedIds.clear();
       this.doc.tracks = rebuilt;
-      this.activeTrackIndex = Math.max(0, Math.min(this.activeTrackIndex, rebuilt.length - 1));
+      const remapped = rawTracks.findIndex(t => t.source_index === this.activeTrackIndex);
+      this.activeTrackIndex = remapped >= 0 ? remapped : Math.max(0, Math.min(this.activeTrackIndex, rebuilt.length - 1));
       this._commitSnapshot(snap);
       this._recalcDuration();
       this._markDirty(true);
       this._renderTrackList();
       this._updateCountsUi();
-      if (this.audioEngine && typeof this.audioEngine.syncTrackMuteSolo === "function") {
-        this.audioEngine.syncTrackMuteSolo(this.doc.tracks);
-      }
+      this._syncTrackInspector();
+      this.audioEngine.applyTrackInstrumentChange();
       this.roll.requestRender();
       this._scheduleUiContextSync(true);
       this.showToast(String(params.summary || "AI 乐理精修已应用（按空格试听 · Ctrl+Z 可撤销）"));

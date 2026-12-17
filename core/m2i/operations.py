@@ -14,6 +14,11 @@ DRUMS = {
 }
 FILTER = "track bars pitches min_pitch max_pitch min_velocity max_velocity beats drum selection chord_part chord_ms"
 FIELDS = {
+    "shift_score": "milliseconds beats_delta",
+    "align_grid": "anchors tail_bpm",
+    "shift_notes": FILTER + " milliseconds beats_delta",
+    "quantize_notes": FILTER + " subdivision strength",
+    "split_track": FILTER + " name",
     "mute_track": "track reason",
     "unmute_track": "track",
     "set_program": "track program name",

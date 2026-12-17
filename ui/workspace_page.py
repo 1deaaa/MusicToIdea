@@ -37,6 +37,7 @@ from core.model_catalog import (
     MODEL_SPECS,
     OTHER_REFINE_SUPPORTED_MODES,
     WORKFLOW_MODES,
+    discover_soundfonts,
     get_missing_models_for_direct_midi,
     get_missing_models_for_midi_targets,
     get_missing_models_for_mode,
@@ -356,13 +357,13 @@ class WorkspacePage(QWidget):
         eb_layout.setContentsMargins(14, 7, 14, 7)
         eb_layout.setSpacing(10)
 
-        eb_label = QLabel(
-            "第一次用？点下面想做的事，就能下载需要的组件。钢琴独奏可以直接选「转 MIDI 乐谱 → 钢琴」。"
+        self.empty_model_banner_label = QLabel(
+            "第一次用？点下面想做的事就能下载分轨组件；编曲台试听前也需要先下载 MIDI 音源。"
         )
-        eb_label.setWordWrap(True)
-        eb_label.setFont(resolve_serif_font(9.2))
-        eb_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
-        eb_layout.addWidget(eb_label, stretch=1)
+        self.empty_model_banner_label.setWordWrap(True)
+        self.empty_model_banner_label.setFont(resolve_serif_font(9.2))
+        self.empty_model_banner_label.setStyleSheet(f"color: {PALETTE['ink_body']};")
+        eb_layout.addWidget(self.empty_model_banner_label, stretch=1)
 
         btn_go_center = QPushButton("组件下载")
         btn_go_center.setObjectName("SecondaryButton")
@@ -1579,7 +1580,21 @@ class WorkspacePage(QWidget):
                 missing_models=missing,
             )
 
-        self.empty_model_banner.setVisible(len(ready_modes) == 0 and self._workflow_kind == "separate")
+        missing_sep = len(ready_modes) == 0 and self._workflow_kind == "separate"
+        missing_sf = not discover_soundfonts(self.models_dir)
+        if missing_sep and missing_sf:
+            self.empty_model_banner_label.setText(
+                "第一次用？点下面想做的事就能下载分轨组件；编曲台试听前也需要先下载 MIDI 音源。"
+            )
+        elif missing_sep:
+            self.empty_model_banner_label.setText(
+                "第一次用？点下面想做的事，就能下载需要的组件。钢琴独奏可以直接选「转 MIDI 乐谱 → 钢琴」。"
+            )
+        elif missing_sf:
+            self.empty_model_banner_label.setText(
+                "尚未下载 MIDI 试听音源，进入编曲台试听乐谱前需要先下载音源。"
+            )
+        self.empty_model_banner.setVisible(missing_sep or missing_sf)
         self._refresh_other_refine_controls()
         self._refresh_midi_readiness_hint()
         self._refresh_direct_midi_status()

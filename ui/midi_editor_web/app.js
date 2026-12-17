@@ -629,9 +629,8 @@ class ScoreEditorApp {
     });
 
     this.el.btnDownloadSf.addEventListener("click", () => {
-      if (this.bridge && typeof this.bridge.requestQuickDownloadSoundFont === "function" && this.soundfonts.length === 0) {
-        this.bridge.requestQuickDownloadSoundFont();
-        this.showToast("已开始后台下载专业音源 MuseScore General (38 MB)…");
+      if (this.soundfonts.length === 0 && this.bridge && typeof this.bridge.requestSoundFontRequired === "function") {
+        this.bridge.requestSoundFontRequired();
       } else if (this.bridge) {
         this.bridge.requestOpenSoundFontDownloader();
       } else {
@@ -1127,12 +1126,23 @@ class ScoreEditorApp {
     const prevVal = this.audioEngine.activeSoundFontId || sel.value;
     sel.innerHTML = "";
 
-    const fallbackOpt = document.createElement("option");
-    fallbackOpt.value = "";
-    fallbackOpt.textContent =
-      this.soundfonts.length > 0 ? "系统默认音源（低质量单乐器）" : "仅有单一乐器，请前往下载页面下载音源";
-    sel.appendChild(fallbackOpt);
+    if (this.soundfonts.length === 0) {
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.disabled = true;
+      emptyOpt.selected = true;
+      emptyOpt.textContent = "未下载音源（请先下载）";
+      sel.appendChild(emptyOpt);
+      sel.disabled = true;
+      this.el.btnDownloadSf.textContent = "下载音源";
+      this.el.btnDownloadSf.classList.add("btn-brass");
+      this.el.btnDownloadSf.classList.remove("btn-ghost");
+      this.el.sfDot.className = "sf-dot fallback";
+      this.setStatus("音源状态：尚未下载音源，请先下载");
+      return;
+    }
 
+    sel.disabled = false;
     for (const sf of this.soundfonts) {
       const opt = document.createElement("option");
       opt.value = sf.id;
@@ -1140,19 +1150,16 @@ class ScoreEditorApp {
       sel.appendChild(opt);
     }
 
-    this.el.btnDownloadSf.textContent = this.soundfonts.length > 0 ? "下载音源" : "下专业音源 (38M)";
-    this.el.btnDownloadSf.classList.toggle("btn-brass", this.soundfonts.length === 0);
-    this.el.btnDownloadSf.classList.toggle("btn-ghost", this.soundfonts.length > 0);
+    this.el.btnDownloadSf.textContent = "下载音源";
+    this.el.btnDownloadSf.classList.remove("btn-brass");
+    this.el.btnDownloadSf.classList.add("btn-ghost");
 
     if (prevVal && this.soundfonts.some((s) => s.id === prevVal)) {
       sel.value = prevVal;
-    } else if (autoLoadFirst && this.soundfonts.length > 0) {
+    } else if (autoLoadFirst || !this.audioEngine.sfLoaded) {
       const best = this.soundfonts[0];
       sel.value = best.id;
       await this.audioEngine.loadSoundFont(best);
-    } else if (!this.audioEngine.sfLoaded) {
-      sel.value = "";
-      this.el.sfDot.className = "sf-dot fallback";
     }
   }
 
@@ -1791,6 +1798,17 @@ class ScoreEditorApp {
       this.audioEngine.pause();
       this._syncPlayButton(false);
     } else {
+      if (
+        !this.audioEngine.sfLoaded &&
+        this.soundfonts.length === 0 &&
+        this.audioEngine.listenMode !== "audio" &&
+        this.bridge &&
+        typeof this.bridge.requestSoundFontRequired === "function"
+      ) {
+        this.bridge.requestSoundFontRequired();
+        this.showToast("请先下载 MIDI 试听音源后再播放");
+        return;
+      }
       await this.audioEngine.play();
       this._syncPlayButton(this.audioEngine.isPlaying);
     }

@@ -105,3 +105,26 @@ class GuideTests(unittest.TestCase):
         path.write_bytes(b"edited")
         self.assertNotEqual(path, practice_score(self.root))
         self.assertEqual(path.read_bytes(),b"edited")
+
+    def test_missing_soundfont_banners_and_dialog(self):
+        self.assertFalse(self.win.workspace_page.empty_model_banner.isHidden())
+        self.assertIn("音源", self.win.workspace_page.empty_model_banner_label.text())
+        editor = self.win.midi_editor_page
+        self.assertFalse(editor.missing_sf_banner.isHidden())
+        queued = []
+        editor.request_download_soundfont_queue.connect(queued.append)
+        self.assertTrue(editor.prompt_missing_soundfont(force=False))
+        self.assertIsNotNone(editor._missing_sf_dialog)
+        # 同会话非强制触发去重
+        self.assertFalse(editor.prompt_missing_soundfont(force=False))
+        editor._missing_sf_dialog.done(editor._missing_sf_dialog.ACTION_DOWNLOAD)
+        self.app.processEvents()
+        self.assertEqual(queued, [["sgm_yamaha_grand_sf2"]])
+
+        # 放入有效 RIFF/sfbk 头部音源后，引导条自动隐藏且不再弹窗
+        sf_dir = self.root / "models" / "soundfonts"
+        sf_dir.mkdir(parents=True, exist_ok=True)
+        (sf_dir / "demo.sf2").write_bytes(b"RIFF" + (4096).to_bytes(4, "little") + b"sfbk" + b"\x00" * 5000)
+        self.assertTrue(editor.refresh_soundfont_banner())
+        self.assertTrue(editor.missing_sf_banner.isHidden())
+        self.assertFalse(editor.prompt_missing_soundfont(force=True))

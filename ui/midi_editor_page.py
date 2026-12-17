@@ -11,8 +11,11 @@ from PySide6.QtCore import QObject, QUrl, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QFileDialog,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPushButton,
     QVBoxLayout,
     QWidget,
 )
@@ -23,13 +26,15 @@ from core.midi_editor_service import (
     MidiEditorHttpServer,
     MidiEditorSessionState,
 )
+from core.model_catalog import MODEL_SPECS, discover_soundfonts
 from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
 from ui.ai_guide import PracticeBar
 from ui.theme import PALETTE, resolve_serif_font
-from ui.widgets import _accept_url_drag_event, _extract_dropped_local_paths
+from ui.widgets import MissingModelsDialog, _accept_url_drag_event, _extract_dropped_local_paths
 
 _MIDI_EXTS = set(MIDI_EXTENSIONS)
 _SF_EXTS = {".sf3", ".sf2", ".dls"}
+_DEFAULT_RECOMMENDED_SF_ID = "sgm_yamaha_grand_sf2"
 
 
 class _MidiBridgeObject(QObject):
@@ -42,6 +47,7 @@ class _MidiBridgeObject(QObject):
     reveal_file_requested = Signal()
     open_soundfont_downloader_requested = Signal()
     quick_download_soundfont_requested = Signal()
+    soundfont_required_requested = Signal()
     maximize_toggled = Signal(bool)
     dirty_state_changed = Signal(bool)
     bpm_changed = Signal(float)
@@ -74,6 +80,10 @@ class _MidiBridgeObject(QObject):
     def requestQuickDownloadSoundFont(self) -> None:  # noqa: N802
         self.quick_download_soundfont_requested.emit()
 
+    @Slot()
+    def requestSoundFontRequired(self) -> None:  # noqa: N802
+        self.soundfont_required_requested.emit()
+
     @Slot(bool)
     def requestToggleMaximize(self, active: bool) -> None:  # noqa: N802
         self.maximize_toggled.emit(bool(active))
@@ -92,6 +102,7 @@ class MidiEditorPage(QWidget):
 
     request_download_soundfont = Signal(str)  # 跳转到音源下载馆定位指定音源
     request_quick_download_soundfont = Signal(str)  # 直接在后台一键下载专业音源，不打断当前页面
+    request_download_soundfont_queue = Signal(list)  # 跳转至组件下载并启动推荐音源下载队列
     maximize_requested = Signal(bool)  # True=带左侧乐器栏铺满整个主窗口，False=还原
     soundfonts_changed = Signal()
     bpm_changed = Signal(float)
@@ -119,6 +130,8 @@ class MidiEditorPage(QWidget):
         self._web_ready = False
         self._is_dirty = False
         self._pending_reload = False
+        self._soundfont_prompted = False
+        self._missing_sf_dialog: Optional[MissingModelsDialog] = None
         self._last_dir = self.base_dir / "output"
 
         self._bridge.open_midi_requested.connect(self._on_open_midi_dialog)
@@ -128,6 +141,7 @@ class MidiEditorPage(QWidget):
         self._bridge.reveal_file_requested.connect(self._on_reveal_current_file)
         self._bridge.open_soundfont_downloader_requested.connect(self._on_request_download_sf)
         self._bridge.quick_download_soundfont_requested.connect(self._on_request_quick_download_sf)
+        self._bridge.soundfont_required_requested.connect(lambda: self.prompt_missing_soundfont(force=True))
         self._bridge.maximize_toggled.connect(self.maximize_requested.emit)
         self._bridge.dirty_state_changed.connect(self._on_dirty_changed)
         self._bridge.bpm_changed.connect(self.bpm_changed.emit)
@@ -146,6 +160,34 @@ class MidiEditorPage(QWidget):
         )
         self.practice = PracticeBar()
         self._layout.addWidget(self.practice)
+
+        # 未下载专业音源时的极简引导条（与分轨扒谱首页缺件条保持统一视觉）
+        self.missing_sf_banner = QFrame()
+        self.missing_sf_banner.setObjectName("SectionCard")
+        self.missing_sf_banner.setStyleSheet(
+            "QFrame#SectionCard { background-color: #F2ECE0; border-bottom: 1px dashed #7B633A; border-radius: 0px; }"
+        )
+        sf_bar = QHBoxLayout(self.missing_sf_banner)
+        sf_bar.setContentsMargins(16, 7, 16, 7)
+        sf_bar.setSpacing(10)
+        sf_lbl = QLabel(
+            "尚未下载 MIDI 试听音源。编曲台已移除系统默认音源，请先下载专业音源后再试听乐谱（也可直接拖入本地 .sf2 / .sf3）。"
+        )
+        sf_lbl.setWordWrap(True)
+        sf_lbl.setFont(resolve_serif_font(9.2))
+        sf_lbl.setStyleSheet(f"color: {PALETTE['ink_body']};")
+        sf_bar.addWidget(sf_lbl, stretch=1)
+        btn_dl_sf = QPushButton("立即下载音源")
+        btn_dl_sf.setObjectName("PrimaryCTA")
+        btn_dl_sf.clicked.connect(lambda: self.prompt_missing_soundfont(force=True))
+        sf_bar.addWidget(btn_dl_sf)
+        btn_sf_center = QPushButton("组件下载")
+        btn_sf_center.setObjectName("SecondaryButton")
+        btn_sf_center.clicked.connect(self._on_request_download_sf)
+        sf_bar.addWidget(btn_sf_center)
+        self._layout.addWidget(self.missing_sf_banner)
+        self.refresh_soundfont_banner()
+
         self._layout.addWidget(self._placeholder, 1)
 
     def has_unsaved_changes(self) -> bool:
@@ -298,8 +340,48 @@ class MidiEditorPage(QWidget):
         if self._web_ready:
             self._eval_js("window.__scoreStemEditor && window.__scoreStemEditor.refreshWorkspaceMidis();")
 
+    def refresh_soundfont_banner(self) -> bool:
+        """同步顶部缺音源引导条状态，返回当前是否已有可用音源。"""
+        has_sf = bool(discover_soundfonts(self.models_dir))
+        self.missing_sf_banner.setVisible(not has_sf)
+        return has_sf
+
+    def prompt_missing_soundfont(self, *, force: bool = False) -> bool:
+        """当本地未下载任何 MIDI 音源时，弹出与分轨缺件同款的 MissingModelsDialog 引导下载。"""
+        if self.refresh_soundfont_banner():
+            return False
+        if not force and self._soundfont_prompted:
+            return False
+        if self._missing_sf_dialog is not None and self._missing_sf_dialog.isVisible():
+            self._missing_sf_dialog.raise_()
+            self._missing_sf_dialog.activateWindow()
+            return True
+
+        self._soundfont_prompted = True
+        spec = MODEL_SPECS[_DEFAULT_RECOMMENDED_SF_ID]
+        dlg = MissingModelsDialog(
+            mode_spec=None,
+            missing_models=[spec],
+            custom_title="MIDI 试听音源",
+            parent=self,
+        )
+        self._missing_sf_dialog = dlg
+
+        def _on_finished(result: int) -> None:
+            if self._missing_sf_dialog is dlg:
+                self._missing_sf_dialog = None
+            if result == MissingModelsDialog.ACTION_DOWNLOAD:
+                self.request_download_soundfont_queue.emit([spec.model_id])
+            elif result == MissingModelsDialog.ACTION_OPEN_CENTER:
+                self.request_download_soundfont.emit(spec.model_id)
+
+        dlg.finished.connect(_on_finished)
+        dlg.open()
+        return True
+
     def notify_soundfonts_updated(self) -> None:
         """在模型与下载馆下载/导入 SoundFont 后调用，让前端即时加载新音色库。"""
+        self.refresh_soundfont_banner()
         if self._web_ready:
             self._eval_js("window.__scoreStemEditor && window.__scoreStemEditor.refreshSoundFonts();")
 
@@ -434,10 +516,10 @@ class MidiEditorPage(QWidget):
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(cur.parent)))
 
     def _on_request_download_sf(self) -> None:
-        self.request_download_soundfont.emit("musescore_general_sf3")
+        self.request_download_soundfont.emit(_DEFAULT_RECOMMENDED_SF_ID)
 
     def _on_request_quick_download_sf(self) -> None:
-        self.request_quick_download_soundfont.emit("musescore_general_sf3")
+        self.request_quick_download_soundfont.emit(_DEFAULT_RECOMMENDED_SF_ID)
 
     def shutdown(self) -> None:
         """主窗口退出前停止试听并关闭本地微 HTTP 服务。"""

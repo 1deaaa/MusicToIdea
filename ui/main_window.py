@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import List, Optional
 
@@ -337,6 +338,9 @@ class MainWindow(QMainWindow):
 
         self.midi_editor_page.request_download_soundfont.connect(self._on_request_download_soundfont)
         self.midi_editor_page.request_quick_download_soundfont.connect(self._on_request_quick_download_soundfont)
+        self.midi_editor_page.request_download_soundfont_queue.connect(
+            lambda ids: self._on_request_download_models(ids, "")
+        )
         self.midi_editor_page.maximize_requested.connect(self.set_editor_maximized)
         self.midi_editor_page.soundfonts_changed.connect(self.model_page.refresh_all_statuses)
         self.midi_editor_page.bpm_changed.connect(self.activity_meter.set_bpm)
@@ -421,6 +425,9 @@ class MainWindow(QMainWindow):
             def _activate_editor() -> None:
                 self.midi_editor_page.ensure_initialized()
                 self.midi_editor_page.notify_workspace_midis_updated()
+                self.midi_editor_page.refresh_soundfont_banner()
+                if os.environ.get("QT_QPA_PLATFORM", "").lower() != "offscreen":
+                    self.midi_editor_page.prompt_missing_soundfont(force=False)
 
             QTimer.singleShot(220, _activate_editor)
 

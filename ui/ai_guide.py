@@ -138,7 +138,7 @@ class GuideDialog(QDialog):
         else:
             self.title.setText("先听一份多轨乐队总谱")
             self.intro.setText("点击“打开练习谱”，编曲台会载入《雑踏、僕らの街》的多轨总谱（人声、吉他、贝斯、钢琴与鼓组）。无需下载分轨模型，也不用先准备自己的歌。")
-            self.help.setText("打开后可以先点“试听”听一遍，或在左侧切换不同乐器轨。下一步会告诉你怎样向 AI 助手了解它能做什么。")
+            self.help.setText("打开后可以先点“试听”听一遍，或在左侧切换不同乐器轨（若尚未下载音源，按提示下载即可试听）。下一步会告诉你怎样向 AI 助手了解它能做什么。")
             self.notice.setText("已有 MIDI？选“用自己的乐谱”，可继续当前作品或在编曲台点“打开”。只有音频时，先在“分轨扒谱”里转成 MIDI。")
             self.next.setText("打开练习谱")
 

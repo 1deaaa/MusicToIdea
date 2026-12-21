@@ -14,6 +14,10 @@ from scipy.signal import get_window
 from core.midi_pipeline import load_audio_resampled
 
 
+class SubRoformerWriteError(OSError):
+    """分离音轨写入失败（路径长度、磁盘空间或目录权限问题），不应触发模型回退重跑。"""
+
+
 def _vocals(model, audio, overlap, device, dtype, check, log):
     size = 96000
     hop = size // overlap
@@ -78,6 +82,11 @@ def separate(input_file, base_dir, weights, directory, names, overlap, autocast,
     outputs = {}
     for role, samples in (("vocals", vocals), ("other", mix - vocals)):
         path = directory / (names[role] + ".wav")
-        sf.write(path, samples, 44100, subtype="FLOAT")
+        try:
+            sf.write(path, samples, 44100, subtype="FLOAT")
+        except Exception as exc:
+            raise SubRoformerWriteError(
+                f"写入人声分离音轨失败（可能为路径超过 Windows 长度限制、磁盘空间不足或目录无权限）：{path} ({exc})"
+            ) from exc
         outputs[names[role]] = path
     return outputs

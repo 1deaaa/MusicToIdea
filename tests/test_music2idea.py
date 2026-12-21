@@ -2778,5 +2778,218 @@ class OtherRefinementTests(unittest.TestCase):
             empty_cache.assert_called_once()
 
 
+class WindowsLongPathProtectionTests(unittest.TestCase):
+    """验证 Windows MAX_PATH 路径预算截断、短名暂存、输入硬链接与写入错误透传。"""
+
+    def test_fit_song_stem_preserves_short_and_hashes_long(self) -> None:
+        from core.pipeline import _fit_song_stem
+
+        short_out = Path("C:/short/output")
+        self.assertEqual(
+            _fit_song_stem(short_out, "青花瓷", force_limit=True),
+            "青花瓷",
+        )
+
+        # 精确还原真实故障目录与 84 字符对象存储歌名
+        long_out = Path(r"C:\Users\37951\Downloads\MusicToIdea-main\MusicToIdea-main\output")
+        raw_a = "obj_wo3DlMOGwrbDjj7DisKw_13128913941_73e2_6169_2f67_od904881c2caedfec6801086f52b0c86"
+        raw_b = "obj_wo3DlMOGwrbDjj7DisKw_13128913941_73e2_6169_2f67_od904881c2caedfec6801086f52b0c99"
+        fit_a = _fit_song_stem(long_out, raw_a, reserved_rel_len=36, force_limit=True)
+        fit_b = _fit_song_stem(long_out, raw_b, reserved_rel_len=36, force_limit=True)
+
+        self.assertLess(len(fit_a), len(raw_a))
+        self.assertNotEqual(fit_a, fit_b)
+        self.assertEqual(fit_a, _fit_song_stem(long_out, raw_a, reserved_rel_len=36, force_limit=True))
+
+        worst = f"{long_out}\\{fit_a}\\midi\\{fit_a}_(Instrumental_Merged).flac"
+        self.assertLessEqual(len(worst), 240)
+
+        # 截断后不得留下尾部空格或点号
+        spaced = ("a" * 60) + " . " + ("b" * 60)
+        fit_spaced = _fit_song_stem(long_out, spaced, reserved_rel_len=36, force_limit=True)
+        prefix = fit_spaced.rsplit("_", 1)[0]
+        self.assertEqual(prefix, prefix.rstrip(" ."))
+
+        # 输出目录本身过长时早失败并给出清晰中文提示
+        too_deep = Path("C:/" + "/".join(["nested_folder"] * 15))
+        with self.assertRaises(ValueError) as ctx:
+            _fit_song_stem(too_deep, "song", force_limit=True)
+        self.assertIn("输出目录路径过长", str(ctx.exception))
+
+    def test_run_batch_short_stage_and_safe_stem(self) -> None:
+        from core.pipeline import _STAGE_ROOT_NAME, _fit_song_stem
+        from core.midi_editor_service import find_matching_reference_audio
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            out_dir = root / "Downloads" / "MusicToIdea-main" / "MusicToIdea-main" / "output"
+            raw_stem = "obj_wo3DlMOGwrbDjj7DisKw_13128913941_73e2_6169_2f67_od904881c2caedfec6801086f52b0c86"
+            song = root / f"{raw_stem}.wav"
+            song.write_bytes(b"RIFFdemo")
+
+            observed_stage_files = []
+
+            def fake_step(*, model_id, input_file, target_dir, output_format, custom_output_names, **kwargs):
+                target_dir.mkdir(parents=True, exist_ok=True)
+                res = {}
+                for stem_base in custom_output_names.values():
+                    p = target_dir / f"{stem_base}.{output_format.lower()}"
+                    p.write_bytes(b"audio")
+                    observed_stage_files.append((model_id, p))
+                    res[stem_base] = p
+                return res
+
+            runner = SeparationRunner(root, mdir)
+            cfg = SeparationConfig(
+                mode_id="six_stem_hybrid",
+                input_files=(song,),
+                output_dir=out_dir,
+                output_format="WAV",
+                hybrid_strategy="parallel",
+            )
+
+            expected_stem = _fit_song_stem(out_dir, raw_stem, reserved_rel_len=36, force_limit=True)
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_mode", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_step),
+            ):
+                results = runner.run_batch(cfg, log_cb=lambda _m: None)
+
+            self.assertEqual(len(results), 1)
+            res = results[0]
+            self.assertEqual(res.input_file, song)
+            self.assertEqual(res.track_output_dir.name, expected_stem)
+            self.assertFalse((out_dir / _STAGE_ROOT_NAME).exists())
+
+            stage_names = {p.name for _, p in observed_stage_files}
+            self.assertIn("vocals.wav", stage_names)
+            self.assertIn("inst.wav", stage_names)
+            self.assertIn("piano.wav", stage_names)
+            self.assertNotIn(f"{raw_stem}_(Instrumental).wav", stage_names)
+
+            for out_file in res.generated_files:
+                self.assertTrue(out_file.name.startswith(f"{expected_stem}_("))
+                if os.name == "nt":
+                    self.assertLessEqual(len(str(out_file.resolve())), 240)
+
+            # 统一 safe_stem 下，MIDI 伴奏自动配对逻辑保持无缝兼容
+            fake_midi = res.track_output_dir / "midi" / f"{expected_stem}_(Piano).mid"
+            fake_midi.parent.mkdir(parents=True, exist_ok=True)
+            fake_midi.write_bytes(b"MThd")
+            matched = find_matching_reference_audio(fake_midi)
+            self.assertEqual(matched, res.track_output_dir / f"{expected_stem}_(Piano).wav")
+
+    def test_run_midi_batch_short_stage_and_cleanup(self) -> None:
+        from core.pipeline import DirectMidiConfig, _STAGE_ROOT_NAME, _fit_song_stem
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            mdir = root / "models"
+            mdir.mkdir()
+            out_dir = root / "Downloads" / "MusicToIdea-main" / "MusicToIdea-main" / "output"
+            raw_stem = "obj_wo3DlMOGwrbDjj7DisKw_13128913941_73e2_6169_2f67_od904881c2caedfec6801086f52b0c86"
+            song = root / f"{raw_stem}.wav"
+            song.write_bytes(b"RIFFdemo")
+
+            observed_names = []
+
+            def fake_step(*, model_id, target_dir, output_format, custom_output_names, **kwargs):
+                target_dir.mkdir(parents=True, exist_ok=True)
+                out = {}
+                for stem_base in custom_output_names.values():
+                    p = target_dir / f"{stem_base}.{output_format.lower()}"
+                    p.write_bytes(b"audio")
+                    observed_names.append(p.name)
+                    out[stem_base] = p
+                return out
+
+            def fake_transcribe(*, audio_path, stem_role, out_midi_path, **kwargs):
+                Path(out_midi_path).parent.mkdir(parents=True, exist_ok=True)
+                Path(out_midi_path).write_bytes(b"MThd")
+                return Path(out_midi_path)
+
+            runner = SeparationRunner(root, mdir)
+            cfg = DirectMidiConfig(
+                input_files=(song,),
+                output_dir=out_dir,
+                target_profile="auto",
+                keep_separated_stems=False,
+            )
+            expected_stem = _fit_song_stem(out_dir, raw_stem, reserved_rel_len=32, force_limit=True)
+
+            with (
+                mock.patch("core.pipeline.get_missing_models_for_direct_midi", return_value=[]),
+                mock.patch("core.pipeline.auto_register_models"),
+                mock.patch("core.pipeline.configure_ffmpeg_env", return_value=None),
+                mock.patch("core.pipeline.estimate_audio_master_tempo", return_value=None),
+                mock.patch("core.pipeline.transcribe_stem_to_midi", side_effect=fake_transcribe),
+                mock.patch("core.pipeline.merge_midi_files", return_value=None),
+                mock.patch.object(runner, "_run_model_step", side_effect=fake_step),
+            ):
+                results = runner.run_direct_midi_batch(cfg, log_cb=lambda _m: None)
+
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0].track_output_dir.name, expected_stem)
+            self.assertIn("vocals.wav", observed_names)
+            self.assertIn("inst.wav", observed_names)
+            self.assertIn("piano.wav", observed_names)
+            self.assertFalse((out_dir / _STAGE_ROOT_NAME).exists())
+            if os.name == "nt":
+                for p in results[0].generated_files:
+                    self.assertLessEqual(len(str(p.resolve())), 240)
+
+    def test_short_input_alias_and_subroformer_write_error_no_fallback(self) -> None:
+        from core.pipeline import _cleanup_stage_dir, _make_stage_dir, _prepare_short_input_path
+        from core.subroformer import SubRoformerWriteError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "long_source.wav"
+            src.write_bytes(b"RIFFpayload")
+            stage_dir, tmp_root = _make_stage_dir(root / "output")
+
+            alias = _prepare_short_input_path(src, stage_dir, lambda _m: None, threshold=5, force_check=True)
+            self.assertNotEqual(alias, src)
+            self.assertEqual(alias.parent, stage_dir)
+            self.assertEqual(alias.suffix, ".wav")
+            self.assertEqual(alias.read_bytes(), b"RIFFpayload")
+            _cleanup_stage_dir(stage_dir, tmp_root)
+            self.assertFalse(tmp_root.exists())
+
+            # 写入错误不得回退重跑 leap_xe（即使 leap_xe 已就绪）
+            mdir = root / "models"
+            mdir.mkdir()
+            runner = SeparationRunner(root, mdir)
+            leap_status = mock.Mock(is_ready=True, ckpt_path=mdir / "leap.ckpt")
+            sub_status = mock.Mock(is_ready=True, ckpt_path=mdir / "sub.safetensors")
+
+            def fake_status(mid, _mdir):
+                return sub_status if mid == "subroformer_base" else leap_status
+
+            with (
+                mock.patch("core.subroformer.separate", side_effect=SubRoformerWriteError("写入失败")),
+                mock.patch("core.pipeline.get_model_status", side_effect=fake_status),
+                mock.patch.object(runner, "_run_separator_process") as run_cli,
+            ):
+                with self.assertRaises(SubRoformerWriteError):
+                    runner._run_model_step(
+                        model_id="subroformer_base",
+                        input_file=src,
+                        target_dir=root / "stage",
+                        output_format="WAV",
+                        overlap=2,
+                        use_autocast=False,
+                        low_vram_mode=False,
+                        segment_size_override=0,
+                        custom_output_names={"vocals": "vocals", "other": "inst"},
+                        log_cb=lambda _m: None,
+                    )
+                run_cli.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

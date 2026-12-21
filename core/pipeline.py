@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -979,6 +981,128 @@ def _read_stereo_audio_for_projection(path: Path, base_dir: Path):
             tmp_wav.unlink(missing_ok=True)
 
 
+_WINDOWS_SAFE_MAX_PATH = 240
+_WINDOWS_INPUT_ALIAS_THRESHOLD = 248
+_STAGE_ROOT_NAME = "_m2i_tmp"
+
+
+def _to_win_extended_path(path: Path) -> str:
+    """将 Windows 绝对路径转换为扩展长路径写法（\\\\?\\...），仅用于支持它的系统/C API。"""
+    raw = str(path.resolve())
+    if os.name != "nt" or raw.startswith("\\\\?\\"):
+        return raw
+    if raw.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + raw[2:]
+    return "\\\\?\\" + raw
+
+
+def _fit_song_stem(
+    output_dir: Path,
+    raw_stem: str,
+    *,
+    dir_suffix: str = "",
+    reserved_rel_len: int = 36,
+    deliver_mp3_temp: bool = False,
+    max_path: int = _WINDOWS_SAFE_MAX_PATH,
+    force_limit: Optional[bool] = None,
+) -> str:
+    """按 Windows 路径预算返回安全曲名前缀；常规短路径原样保留，超限时附加短哈希截断。"""
+    should_limit = (os.name == "nt") if force_limit is None else bool(force_limit)
+    if not should_limit:
+        return raw_stem
+
+    out_abs = str(output_dir.resolve()).rstrip("\\/")
+    # 最终文件形如：<output_dir>\<stem><dir_suffix>\<stem><最长相对后缀>
+    pair_budget = (max_path - len(out_abs) - 2 - len(dir_suffix) - reserved_rel_len) // 2
+    # NTFS 单段文件名上限 255 字符
+    single_budget = 255 - max(len(dir_suffix), reserved_rel_len)
+    budget = min(pair_budget, single_budget)
+
+    if deliver_mp3_temp:
+        # 联动转谱交付 MP3 时，无损中转轨放在 <output_dir>\_m2i_tmp\<8位id>\l\<stem><最长后缀>
+        mp3_temp_overhead = 1 + len(_STAGE_ROOT_NAME) + 1 + 8 + 1 + 1 + 1
+        budget = min(budget, max_path - len(out_abs) - mp3_temp_overhead - 27)
+
+    if budget < 8:
+        raise ValueError(
+            f"输出目录路径过长（{len(out_abs)} 字符），无法在 Windows 260 字符限制内安全写入分轨文件。"
+            "请将程序或输出目录移动到更短的路径（例如 D:\\MusicToIdea）。"
+        )
+
+    if len(raw_stem) <= budget:
+        return raw_stem
+
+    digest = hashlib.sha256(raw_stem.encode("utf-8")).hexdigest()[:8]
+    prefix_len = budget - 1 - len(digest)
+    if prefix_len >= 1:
+        prefix = raw_stem[:prefix_len].rstrip(" .")
+        if prefix:
+            return f"{prefix}_{digest}"
+    return digest
+
+
+def _make_stage_dir(output_dir: Path) -> Tuple[Path, Path]:
+    """生成同盘短名临时工作目录（懒创建，确保同盘移动零拷贝且不重复拼接歌名）。"""
+    tmp_root = output_dir / _STAGE_ROOT_NAME
+    return tmp_root / uuid.uuid4().hex[:8], tmp_root
+
+
+def _cleanup_stage_dir(stage_dir: Path, tmp_root: Path) -> None:
+    """清理单曲临时工作目录；若外层汇总临时目录已空则一并删除。"""
+    if stage_dir.exists():
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    try:
+        if tmp_root.is_dir():
+            tmp_root.rmdir()
+    except OSError:
+        pass
+
+
+def _prepare_short_input_path(
+    input_path: Path,
+    stage_dir: Path,
+    log_cb: LogFn,
+    *,
+    threshold: int = _WINDOWS_INPUT_ALIAS_THRESHOLD,
+    force_check: Optional[bool] = None,
+) -> Path:
+    """Windows 下输入文件路径接近 MAX_PATH 时，在同盘临时目录建短名硬链接/副本供下游读取。"""
+    should_check = (os.name == "nt") if force_check is None else bool(force_check)
+    if not should_check:
+        return input_path
+
+    src_abs = input_path.resolve()
+    if len(str(src_abs)) < threshold:
+        return input_path
+
+    ext_src = _to_win_extended_path(src_abs)
+    if os.path.isfile(str(src_abs)):
+        fs_src = str(src_abs)
+    elif os.path.isfile(ext_src):
+        fs_src = ext_src
+    else:
+        return input_path
+
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    suffix = input_path.suffix.lower() or ".audio"
+    alias = stage_dir / f"src_in{suffix}"
+    if alias.exists():
+        alias.unlink(missing_ok=True)
+
+    try:
+        os.link(fs_src, str(alias))
+    except OSError:
+        if fs_src != ext_src:
+            try:
+                os.link(ext_src, str(alias))
+            except OSError:
+                shutil.copy2(ext_src, str(alias))
+        else:
+            shutil.copy2(fs_src, str(alias))
+    log_cb("    [路径保护] 输入文件路径较长，已创建短名临时引用以避免 Windows 路径限制。")
+    return alias
+
+
 def _write_lossless_wav(path: Path, audio, sr: int) -> Path:
     """将 float32 数组写为无损 24-bit WAV（自动防止峰值溢出削波）。"""
     import numpy as np
@@ -989,7 +1113,12 @@ def _write_lossless_wav(path: Path, audio, sr: int) -> Path:
     if peak > 0.999:
         arr = arr * (0.999 / peak)
     path.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(path), arr, int(sr), subtype="PCM_24")
+    try:
+        sf.write(str(path), arr, int(sr), subtype="PCM_24")
+    except Exception as exc:
+        raise OSError(
+            f"写入无损音轨失败（可能为路径超过 Windows 长度限制、磁盘空间不足或目录无权限）：{path} ({exc})"
+        ) from exc
     return path
 
 
@@ -1097,14 +1226,14 @@ class SeparationRunner:
         spec = MODEL_SPECS[model_id]
 
         if model_id == "subroformer_base":
-            from core.subroformer import separate
+            from core.subroformer import SubRoformerWriteError, separate
 
             try:
                 return separate(
                     input_file, self.base_dir, get_model_status(model_id, self.models_dir).ckpt_path,
                     target_dir, custom_output_names, overlap, use_autocast, self._check_cancelled, log_cb,
                 )
-            except SeparationCancelledError:
+            except (SeparationCancelledError, SubRoformerWriteError):
                 raise
             except (RuntimeError, ImportError, ValueError, OSError) as exc:
                 if not get_model_status("leap_xe", self.models_dir).is_ready:
@@ -1287,10 +1416,15 @@ class SeparationRunner:
         """执行人声与伴奏分离，返回中间轨及已导出的文件。"""
         ext = config.output_format.lower()
         stage_fmt = "WAV" if (lossless_stage and config.output_format == "MP3") else config.output_format
-        names = {
-            "vocals": f"{song_stem}_({vocal_tag})",
-            "other": f"{song_stem}_(Instrumental)",
-        }
+        use_short_stage = stage_dir.resolve() != track_dir.resolve()
+        names = (
+            {"vocals": "vocals", "other": "inst"}
+            if use_short_stage
+            else {
+                "vocals": f"{song_stem}_({vocal_tag})",
+                "other": f"{song_stem}_(Instrumental)",
+            }
+        )
         out_map = self._run_model_step(
             model_id=vocal_separator_id(self.models_dir),
             input_file=input_file,
@@ -1365,14 +1499,20 @@ class SeparationRunner:
         ext = config.output_format.lower()
         refine = config.refine_other_stems and config.mode_id in OTHER_REFINE_SUPPORTED_MODES
         stage_fmt = "WAV" if (refine and config.output_format == "MP3") else config.output_format
-        names = {
-            "vocals": f"{song_stem}_(Vocals_SW_Debug)",
-            "bass": f"{song_stem}_(Bass)",
-            "drums": f"{song_stem}_(Drums)",
-            "guitar": f"{song_stem}_(Guitar)",
-            "piano": f"{song_stem}_(Piano)",
-            "other": f"{song_stem}_(Other)",
-        }
+        role_labels = (
+            ("vocals", "Vocals_SW_Debug"),
+            ("bass", "Bass"),
+            ("drums", "Drums"),
+            ("guitar", "Guitar"),
+            ("piano", "Piano"),
+            ("other", "Other"),
+        )
+        use_short_stage = stage_dir.resolve() != track_dir.resolve()
+        names = (
+            {role: ("sw_vocals" if role == "vocals" else role) for role, _ in role_labels}
+            if use_short_stage
+            else {role: f"{song_stem}_({label})" for role, label in role_labels}
+        )
         out_map = self._run_model_step(
             model_id="sw_fixed",
             input_file=input_file,
@@ -1390,8 +1530,14 @@ class SeparationRunner:
         other_stage_path: Optional[Path] = None
         bass_stage_path: Optional[Path] = None
 
-        for stem_label in ("Bass", "Drums", "Guitar", "Piano", "Other"):
-            key = f"{song_stem}_({stem_label})"
+        for role, stem_label in (
+            ("bass", "Bass"),
+            ("drums", "Drums"),
+            ("guitar", "Guitar"),
+            ("piano", "Piano"),
+            ("other", "Other"),
+        ):
+            key = names[role]
             if key not in out_map or not out_map[key].is_file():
                 continue
             src_path = out_map[key]
@@ -1408,7 +1554,7 @@ class SeparationRunner:
             )
             generated.append(dst)
 
-        debug_key = f"{song_stem}_(Vocals_SW_Debug)"
+        debug_key = names["vocals"]
         if config.keep_debug_stems and debug_key in out_map and out_map[debug_key].is_file():
             debug_suffix = "残余人声对照" if config.hybrid_strategy == "cascade" else "SW人声参考"
             dst = self._export_final_audio(
@@ -1436,7 +1582,12 @@ class SeparationRunner:
         log_cb: LogFn,
     ) -> Path:
         """运行单目标分离模型（如 Bowed Strings V2 / Wind Mega-53），可选声道互换+反相 TTA 平均。"""
-        pass1_dir = stage_dir / f"_{model_id}_p1"
+        short_tag = (
+            "s"
+            if model_id == "bowed_strings"
+            else ("w" if model_id == "wind_mega53" else hashlib.sha1(model_id.encode("utf-8")).hexdigest()[:4])
+        )
+        pass1_dir = stage_dir / f"{short_tag}1"
         out1 = self._run_model_step(
             model_id=model_id,
             input_file=input_file,
@@ -1461,10 +1612,10 @@ class SeparationRunner:
         log_cb(f"    [TTA] {MODEL_SPECS[model_id].short_name} 启用声道翻转 + 反相二次推理平均...")
         orig_audio, orig_sr = _read_stereo_audio_for_projection(input_file, self.base_dir)
         tta_in_audio = -orig_audio[:, ::-1] if orig_audio.shape[1] >= 2 else -orig_audio
-        tta_in_path = stage_dir / f"_{model_id}_tta_input.wav"
+        tta_in_path = stage_dir / f"{short_tag}_t.wav"
         _write_lossless_wav(tta_in_path, tta_in_audio, orig_sr)
 
-        pass2_dir = stage_dir / f"_{model_id}_p2"
+        pass2_dir = stage_dir / f"{short_tag}2"
         out2 = self._run_model_step(
             model_id=model_id,
             input_file=tta_in_path,
@@ -1487,7 +1638,7 @@ class SeparationRunner:
         a2_restored = -a2[:, ::-1] if a2.shape[1] >= 2 else -a2
         n_min = min(a1.shape[0], a2_restored.shape[0])
         avg = 0.5 * (a1[:n_min] + a2_restored[:n_min])
-        avg_path = stage_dir / f"{output_basename}_tta.wav"
+        avg_path = stage_dir / f"{short_tag}_avg.wav"
         return _write_lossless_wav(avg_path, avg, sr1)
 
     def _run_other_refinement_stage(
@@ -1518,7 +1669,7 @@ class SeparationRunner:
         strings_raw_path = self._run_single_stem_with_optional_tta(
             model_id="bowed_strings",
             primary_stem="strings",
-            output_basename=f"{song_stem}_(Strings_Raw)",
+            output_basename="strings_raw",
             input_file=in_domain_input,
             stage_dir=stage_dir,
             overlap=overlap,
@@ -1535,7 +1686,7 @@ class SeparationRunner:
         wind_raw_path = self._run_single_stem_with_optional_tta(
             model_id="wind_mega53",
             primary_stem="wind",
-            output_basename=f"{song_stem}_(Wind_Raw)",
+            output_basename="wind_raw",
             input_file=in_domain_input,
             stage_dir=stage_dir,
             overlap=overlap,
@@ -1604,7 +1755,7 @@ class SeparationRunner:
             ("wind", "Wind", wind_out),
             ("synth_misc", "Synth_Misc", synth_misc_out),
         ):
-            tmp_wav = _write_lossless_wav(stage_dir / f"{song_stem}_({label})_proj.wav", arr, sr)
+            tmp_wav = _write_lossless_wav(stage_dir / f"{key}_proj.wav", arr, sr)
             final_path = self._export_final_audio(
                 tmp_wav,
                 track_dir / f"{song_stem}_({label}).{ext}",
@@ -1783,18 +1934,25 @@ class SeparationRunner:
         for track_idx, input_path in enumerate(config.input_files, start=1):
             self._check_cancelled()
             t0 = time.monotonic()
-            song_stem = input_path.stem
+            song_stem = _fit_song_stem(
+                config.output_dir,
+                input_path.stem,
+                reserved_rel_len=36,
+                deliver_mp3_temp=deliver_mp3,
+            )
             track_dir = config.output_dir / song_stem
-            track_dir.mkdir(parents=True, exist_ok=True)
             output_dir = track_dir
-            stage_dir = output_dir / "_tmp_stage"
+            stage_dir, tmp_root = _make_stage_dir(config.output_dir)
             if deliver_mp3:
-                track_dir = stage_dir / "lossless"
+                track_dir = stage_dir / "l"
                 track_dir.mkdir(parents=True, exist_ok=True)
+            output_dir.mkdir(parents=True, exist_ok=True)
             ext = config.output_format.lower()
 
             log_cb("")
             log_cb(f"=== [{track_idx}/{total_tracks}] 处理文件：{input_path.name} ===")
+            if song_stem != input_path.stem:
+                log_cb(f"    [路径保护] 文件名较长，输出目录与分轨前缀已安全缩短为：{song_stem}")
 
             def emit_step(step_no: int) -> None:
                 if progress_cb:
@@ -1814,11 +1972,12 @@ class SeparationRunner:
 
             generated: List[Path] = []
             try:
+                effective_input = _prepare_short_input_path(input_path, stage_dir, log_cb)
                 if config.mode_id == "vocal_inst":
                     emit_step(1)
                     _, _, exported = self._run_leap_stage(
                         song_stem=song_stem,
-                        input_file=input_path,
+                        input_file=effective_input,
                         stage_dir=track_dir,
                         track_dir=track_dir,
                         config=config,
@@ -1833,17 +1992,22 @@ class SeparationRunner:
                     refine_direct = config.refine_other_stems
                     sw_target_dir = stage_dir if refine_direct else track_dir
                     sw_stage_fmt = "WAV" if (refine_direct and config.output_format == "MP3") else config.output_format
-                    names = {
-                        "vocals": f"{song_stem}_(Vocals)",
-                        "bass": f"{song_stem}_(Bass)",
-                        "drums": f"{song_stem}_(Drums)",
-                        "guitar": f"{song_stem}_(Guitar)",
-                        "piano": f"{song_stem}_(Piano)",
-                        "other": f"{song_stem}_(Other)",
-                    }
+                    direct_roles = (
+                        ("vocals", "Vocals"),
+                        ("bass", "Bass"),
+                        ("drums", "Drums"),
+                        ("guitar", "Guitar"),
+                        ("piano", "Piano"),
+                        ("other", "Other"),
+                    )
+                    names = (
+                        {role: ("sw_vocals" if role == "vocals" else role) for role, _ in direct_roles}
+                        if refine_direct
+                        else {role: f"{song_stem}_({label})" for role, label in direct_roles}
+                    )
                     out_map = self._run_model_step(
                         model_id="sw_fixed",
-                        input_file=input_path,
+                        input_file=effective_input,
                         target_dir=sw_target_dir,
                         output_format=sw_stage_fmt,
                         overlap=config.overlap,
@@ -1855,15 +2019,9 @@ class SeparationRunner:
                     )
 
                     inst_sources = [
-                        out_map[k]
-                        for k in (
-                            f"{song_stem}_(Bass)",
-                            f"{song_stem}_(Drums)",
-                            f"{song_stem}_(Guitar)",
-                            f"{song_stem}_(Piano)",
-                            f"{song_stem}_(Other)",
-                        )
-                        if k in out_map
+                        out_map[names[role]]
+                        for role in ("bass", "drums", "guitar", "piano", "other")
+                        if names[role] in out_map
                     ]
 
                     if refine_direct:
@@ -1871,7 +2029,7 @@ class SeparationRunner:
                         # 先用 5 条乐器轨合成无损纯伴奏作为弦乐/管乐 In-Domain 满血推理输入
                         in_domain_wav = self._merge_accompaniment(
                             inst_sources,
-                            stage_dir / f"{song_stem}_(Instrumental_Stage).wav",
+                            stage_dir / "inst_stage.wav",
                             "WAV",
                             log_cb=log_cb,
                         )
@@ -1887,8 +2045,14 @@ class SeparationRunner:
                                     self._export_final_audio(in_domain_wav, merged_dst, config.output_format)
                                 generated.append(merged_dst)
 
-                        for stem_label in ("Vocals", "Bass", "Drums", "Guitar", "Piano"):
-                            key = f"{song_stem}_({stem_label})"
+                        for role, stem_label in (
+                            ("vocals", "Vocals"),
+                            ("bass", "Bass"),
+                            ("drums", "Drums"),
+                            ("guitar", "Guitar"),
+                            ("piano", "Piano"),
+                        ):
+                            key = names[role]
                             if key not in out_map or not out_map[key].is_file():
                                 continue
                             if config.symphonic_merge_bass and stem_label == "Bass":
@@ -1901,13 +2065,13 @@ class SeparationRunner:
                                 )
                             )
 
-                        other_p = out_map.get(f"{song_stem}_(Other)")
-                        bass_p = out_map.get(f"{song_stem}_(Bass)") if config.symphonic_merge_bass else None
+                        other_p = out_map.get(names["other"])
+                        bass_p = out_map.get(names["bass"]) if config.symphonic_merge_bass else None
                         if other_p is not None and other_p.is_file():
                             refined = self._run_other_refinement_stage(
                                 song_stem=song_stem,
-                                in_domain_input=in_domain_wav or input_path,
-                                mix_audio_path=input_path,
+                                in_domain_input=in_domain_wav or effective_input,
+                                mix_audio_path=effective_input,
                                 other_stage_path=other_p,
                                 bass_stage_path=bass_p,
                                 stage_dir=stage_dir,
@@ -1943,7 +2107,7 @@ class SeparationRunner:
                     emit_step(1)
                     _, inst_stage, exported = self._run_leap_stage(
                         song_stem=song_stem,
-                        input_file=input_path,
+                        input_file=effective_input,
                         stage_dir=stage_dir,
                         track_dir=track_dir,
                         config=config,
@@ -1954,7 +2118,7 @@ class SeparationRunner:
                     generated.extend(exported)
 
                     emit_step(2)
-                    sw_input = inst_stage if is_cascade else input_path
+                    sw_input = inst_stage if is_cascade else effective_input
                     sw_gen, other_stage, bass_stage = self._run_sw_instruments_stage(
                         song_stem=song_stem,
                         input_file=sw_input,
@@ -1969,7 +2133,7 @@ class SeparationRunner:
                         refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_stage,
-                            mix_audio_path=input_path,
+                            mix_audio_path=effective_input,
                             other_stage_path=other_stage,
                             bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
@@ -1993,7 +2157,7 @@ class SeparationRunner:
                         generated.extend(
                             self._run_karaoke_stage(
                                 song_stem=song_stem,
-                                input_file=input_path,
+                                input_file=effective_input,
                                 track_dir=track_dir,
                                 config=config,
                                 log_cb=log_cb,
@@ -2004,7 +2168,7 @@ class SeparationRunner:
                         emit_step(1)
                         voc_stage, _, exported = self._run_leap_stage(
                             song_stem=song_stem,
-                            input_file=input_path,
+                            input_file=effective_input,
                             stage_dir=stage_dir,
                             track_dir=track_dir,
                             config=config,
@@ -2030,7 +2194,7 @@ class SeparationRunner:
                     emit_step(1)
                     voc_stage, inst_stage, exported = self._run_leap_stage(
                         song_stem=song_stem,
-                        input_file=input_path,
+                        input_file=effective_input,
                         stage_dir=stage_dir,
                         track_dir=track_dir,
                         config=config,
@@ -2052,7 +2216,7 @@ class SeparationRunner:
                     )
 
                     emit_step(3)
-                    sw_input = inst_stage if config.hybrid_strategy == "cascade" else input_path
+                    sw_input = inst_stage if config.hybrid_strategy == "cascade" else effective_input
                     sw_gen, other_stage, bass_stage = self._run_sw_instruments_stage(
                         song_stem=song_stem,
                         input_file=sw_input,
@@ -2067,7 +2231,7 @@ class SeparationRunner:
                         refined = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_stage,
-                            mix_audio_path=input_path,
+                            mix_audio_path=effective_input,
                             other_stage_path=other_stage,
                             bass_stage_path=bass_stage,
                             stage_dir=stage_dir,
@@ -2103,13 +2267,12 @@ class SeparationRunner:
                         track_dir=output_dir,
                         config=config,
                         log_cb=log_cb,
-                        source_audio_path=input_path,
+                        source_audio_path=effective_input,
                     )
                     generated.extend(midi_files)
 
             finally:
-                if stage_dir.exists():
-                    shutil.rmtree(stage_dir, ignore_errors=True)
+                _cleanup_stage_dir(stage_dir, tmp_root)
 
             elapsed = time.monotonic() - t0
             log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
@@ -2208,53 +2371,88 @@ class SeparationRunner:
         for idx, input_path in enumerate(config.input_files, start=1):
             self._check_cancelled()
             t0 = time.monotonic()
-            song_stem = input_path.stem
-            track_dir = config.output_dir / (f"{song_stem}（联合转谱）" if fusion else song_stem)
+            dir_suffix = "（联合转谱）" if fusion else ""
+            song_stem = _fit_song_stem(
+                config.output_dir,
+                input_path.stem,
+                dir_suffix=dir_suffix,
+                reserved_rel_len=32,
+            )
+            track_dir = config.output_dir / f"{song_stem}{dir_suffix}"
             track_dir.mkdir(parents=True, exist_ok=True)
+            stage_dir, tmp_root = _make_stage_dir(config.output_dir)
             generated: List[Path] = []
 
             log_cb("")
             log_cb(f"=== [{idx}/{total}] 转写音频：{input_path.name} ===")
+            if song_stem != input_path.stem:
+                log_cb(f"    [路径保护] 文件名较长，输出目录与乐谱前缀已安全缩短为：{song_stem}")
 
-            if auto_sota_mode:
-                total_steps = (5 if config.refine_other_stems else 3) + int(fusion)
-                stems_dir = (track_dir / "stems") if config.keep_separated_stems else (track_dir / "_tmp_sep")
-                stems_dir.mkdir(parents=True, exist_ok=True)
-                refine_stage_dir = stems_dir / "_tmp_other_refine"
-                low_vram_flag = config.segment_size_override == 512
+            try:
+                effective_input = _prepare_short_input_path(input_path, stage_dir, log_cb)
+                if auto_sota_mode:
+                    total_steps = (5 if config.refine_other_stems else 3) + int(fusion)
+                    stems_dir = (track_dir / "stems") if config.keep_separated_stems else (stage_dir / "st")
+                    stems_dir.mkdir(parents=True, exist_ok=True)
+                    refine_stage_dir = stage_dir / "rf"
+                    low_vram_flag = config.segment_size_override == 512
 
-                def _emit_auto_step(step_no: int, title: str) -> None:
-                    if progress_cb:
-                        done_u = (idx - 1) * total_steps + (step_no - 1)
-                        pct = int((done_u / max(total * total_steps, 1)) * 100)
-                        progress_cb(
-                            BatchProgress(
-                                overall_percent=min(pct, 99),
-                                track_index=idx,
-                                total_tracks=total,
-                                step_index=step_no,
-                                total_steps=total_steps,
-                                track_name=input_path.name,
-                                stage_title=title,
+                    leap_names = (
+                        {
+                            "vocals": f"{song_stem}_(Vocals)",
+                            "other": f"{song_stem}_(Instrumental)",
+                        }
+                        if config.keep_separated_stems
+                        else {"vocals": "vocals", "other": "inst"}
+                    )
+                    sw_names = (
+                        {
+                            "vocals": f"{song_stem}_(Vocals_SW_Debug)",
+                            "bass": f"{song_stem}_(Bass)",
+                            "drums": f"{song_stem}_(Drums)",
+                            "guitar": f"{song_stem}_(Guitar)",
+                            "piano": f"{song_stem}_(Piano)",
+                            "other": f"{song_stem}_(Other)",
+                        }
+                        if config.keep_separated_stems
+                        else {
+                            "vocals": "sw_vocals",
+                            "bass": "bass",
+                            "drums": "drums",
+                            "guitar": "guitar",
+                            "piano": "piano",
+                            "other": "other",
+                        }
+                    )
+
+                    def _emit_auto_step(step_no: int, title: str) -> None:
+                        if progress_cb:
+                            done_u = (idx - 1) * total_steps + (step_no - 1)
+                            pct = int((done_u / max(total * total_steps, 1)) * 100)
+                            progress_cb(
+                                BatchProgress(
+                                    overall_percent=min(pct, 99),
+                                    track_index=idx,
+                                    total_tracks=total,
+                                    step_index=step_no,
+                                    total_steps=total_steps,
+                                    track_name=input_path.name,
+                                    stage_title=title,
+                                )
                             )
-                        )
 
-                try:
                     # 两个模型分别读取原曲，伴奏仅作为可选交付文件。
                     _emit_auto_step(1, "第 1 步：提取人声与伴奏")
                     leap_out = self._run_model_step(
                         model_id=vocal_separator_id(self.models_dir, for_midi=True),
-                        input_file=input_path,
+                        input_file=effective_input,
                         target_dir=stems_dir,
                         output_format="WAV",
                         overlap=config.overlap,
                         use_autocast=config.use_autocast,
                         low_vram_mode=low_vram_flag,
                         segment_size_override=config.segment_size_override,
-                        custom_output_names={
-                            "vocals": f"{song_stem}_(Vocals)",
-                            "other": f"{song_stem}_(Instrumental)",
-                        },
+                        custom_output_names=leap_names,
                         log_cb=log_cb,
                     )
 
@@ -2262,42 +2460,35 @@ class SeparationRunner:
                     _emit_auto_step(2, "第 2 步：SW-Fixed 拆分钢琴/鼓/吉他/贝斯/其他")
                     sw_out = self._run_model_step(
                         model_id="sw_fixed",
-                        input_file=input_path,
+                        input_file=effective_input,
                         target_dir=stems_dir,
                         output_format="WAV",
                         overlap=config.overlap,
                         use_autocast=config.use_autocast,
                         low_vram_mode=low_vram_flag,
                         segment_size_override=config.segment_size_override,
-                        custom_output_names={
-                            "vocals": f"{song_stem}_(Vocals_SW_Debug)",
-                            "bass": f"{song_stem}_(Bass)",
-                            "drums": f"{song_stem}_(Drums)",
-                            "guitar": f"{song_stem}_(Guitar)",
-                            "piano": f"{song_stem}_(Piano)",
-                            "other": f"{song_stem}_(Other)",
-                        },
+                        custom_output_names=sw_names,
                         log_cb=log_cb,
                     )
 
                     stem_route_list: List[Tuple[str, Optional[Path], str]] = [
-                        ("vocals", leap_out.get(f"{song_stem}_(Vocals)"), "Vocals_GAME"),
-                        ("piano", sw_out.get(f"{song_stem}_(Piano)"), "Piano_Transkun"),
-                        ("drums", sw_out.get(f"{song_stem}_(Drums)"), "Drums_Dettato" if get_model_status("dettato_drums", self.models_dir).is_ready else "Drums_ADTOF"),
-                        ("guitar", sw_out.get(f"{song_stem}_(Guitar)"), "Guitar_MuScriptor"),
+                        ("vocals", leap_out.get(leap_names["vocals"]), "Vocals_GAME"),
+                        ("piano", sw_out.get(sw_names["piano"]), "Piano_Transkun"),
+                        ("drums", sw_out.get(sw_names["drums"]), "Drums_Dettato" if get_model_status("dettato_drums", self.models_dir).is_ready else "Drums_ADTOF"),
+                        ("guitar", sw_out.get(sw_names["guitar"]), "Guitar_MuScriptor"),
                     ]
 
-                    if config.refine_other_stems and sw_out.get(f"{song_stem}_(Other)") is not None:
+                    if config.refine_other_stems and sw_out.get(sw_names["other"]) is not None:
                         refine_stage_dir.mkdir(parents=True, exist_ok=True)
-                        inst_for_refine = leap_out.get(f"{song_stem}_(Instrumental)") or input_path
-                        other_wav = sw_out[f"{song_stem}_(Other)"]
-                        bass_wav = sw_out.get(f"{song_stem}_(Bass)")
+                        inst_for_refine = leap_out.get(leap_names["other"]) or effective_input
+                        other_wav = sw_out[sw_names["other"]]
+                        bass_wav = sw_out.get(sw_names["bass"])
                         if not config.symphonic_merge_bass:
                             stem_route_list.append(("bass", bass_wav, "Bass_MuScriptor"))
                         refined_map = self._run_other_refinement_stage(
                             song_stem=song_stem,
                             in_domain_input=inst_for_refine,
-                            mix_audio_path=input_path,
+                            mix_audio_path=effective_input,
                             other_stage_path=other_wav,
                             bass_stage_path=(bass_wav if config.symphonic_merge_bass else None),
                             stage_dir=refine_stage_dir,
@@ -2329,13 +2520,13 @@ class SeparationRunner:
                     else:
                         stem_route_list.extend(
                             [
-                                ("bass", sw_out.get(f"{song_stem}_(Bass)"), "Bass_MuScriptor"),
-                                ("other", sw_out.get(f"{song_stem}_(Other)"), "Other_MuScriptor"),
+                                ("bass", sw_out.get(sw_names["bass"]), "Bass_MuScriptor"),
+                                ("other", sw_out.get(sw_names["other"]), "Other_MuScriptor"),
                             ]
                         )
                         _emit_auto_step(3, "第 3 步：各轨分别路由至专属 SOTA 模型转写 MIDI")
 
-                    debug_sw = sw_out.get(f"{song_stem}_(Vocals_SW_Debug)")
+                    debug_sw = sw_out.get(sw_names["vocals"])
                     if debug_sw is not None and debug_sw.is_file():
                         debug_sw.unlink(missing_ok=True)
 
@@ -2343,14 +2534,14 @@ class SeparationRunner:
                         for _, sp, _ in stem_route_list:
                             if sp is not None and sp.is_file():
                                 generated.append(sp)
-                        inst_p = leap_out.get(f"{song_stem}_(Instrumental)")
+                        inst_p = leap_out.get(leap_names["other"])
                         if inst_p is not None and inst_p.is_file():
                             generated.append(inst_p)
 
                     # 在原曲混音上统一分析一次主节拍，确保 6 条分轨与总谱共享同一拍速网格且严格对齐
-                    reference = MixReference(input_path, self.base_dir)
+                    reference = MixReference(effective_input, self.base_dir)
                     master_tempo = estimate_audio_master_tempo(
-                        input_path,
+                        effective_input,
                         reference=reference,
                         tempo_mode=tempo_mode,
                         models_dir=self.models_dir,
@@ -2398,10 +2589,10 @@ class SeparationRunner:
                                 merged_path,
                                 tempo_grid=master_tempo,
                                 stem_audio_paths=stem_audio_map,
-                                mix_audio_path=input_path,
+                                mix_audio_path=effective_input,
                                 prepared_stems=True,
                                 score_reviewer=make_score_reviewer(
-                                    input_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
+                                    effective_input, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
                                     reference=reference, fusion=fusion, palette=config.palette,
                                 ),
                             )
@@ -2409,51 +2600,50 @@ class SeparationRunner:
                                 generated.append(merged)
                                 log_cb(f"    [MIDI +] 已合成多轨 SOTA 总谱：{merged.name}")
                         generated = apply_palette(generated, config.palette, log_cb, track_dir)
-                finally:
-                    if not config.keep_separated_stems and stems_dir.exists():
-                        shutil.rmtree(stems_dir, ignore_errors=True)
-            else:
-                with score_directory(track_dir, config.palette) as score_dir:
-                    out_mid = score_dir / f"{song_stem}_({config.target_profile}).mid"
-                    if progress_cb:
-                        progress_cb(
-                            BatchProgress(
-                                overall_percent=int(((idx - 1) / max(total, 1)) * 100),
-                                track_index=idx,
-                                total_tracks=total,
-                                step_index=1,
-                                total_steps=1,
-                                track_name=input_path.name,
-                                stage_title=f"转写 {config.target_profile} MIDI",
+                else:
+                    with score_directory(track_dir, config.palette) as score_dir:
+                        out_mid = score_dir / f"{song_stem}_({config.target_profile}).mid"
+                        if progress_cb:
+                            progress_cb(
+                                BatchProgress(
+                                    overall_percent=int(((idx - 1) / max(total, 1)) * 100),
+                                    track_index=idx,
+                                    total_tracks=total,
+                                    step_index=1,
+                                    total_steps=1,
+                                    track_name=input_path.name,
+                                    stage_title=f"转写 {config.target_profile} MIDI",
+                                )
                             )
-                        )
-                    try:
-                        master_tempo = estimate_audio_master_tempo(
-                            input_path,
-                            tempo_mode=tempo_mode,
-                            models_dir=self.models_dir,
-                            base_dir=self.base_dir,
-                            log_cb=log_cb,
-                        )
-                        written = transcribe_stem_to_midi(
-                            audio_path=input_path,
-                            stem_role=config.target_profile,
-                            out_midi_path=out_mid,
-                            models_dir=self.models_dir,
-                            base_dir=self.base_dir,
-                            precision=config.precision,
-                            palette=config.palette,
-                            muscriptor_variant=config.muscriptor_variant,
-                            game_language=config.game_language,
-                            piano_pedal_mode=config.piano_pedal_mode,
-                            tempo_grid=master_tempo,
-                            log_cb=log_cb,
-                        )
-                        generated.append(written)
-                    except MidiCancelledError as exc:
-                        raise SeparationCancelledError(str(exc)) from exc
+                        try:
+                            master_tempo = estimate_audio_master_tempo(
+                                effective_input,
+                                tempo_mode=tempo_mode,
+                                models_dir=self.models_dir,
+                                base_dir=self.base_dir,
+                                log_cb=log_cb,
+                            )
+                            written = transcribe_stem_to_midi(
+                                audio_path=effective_input,
+                                stem_role=config.target_profile,
+                                out_midi_path=out_mid,
+                                models_dir=self.models_dir,
+                                base_dir=self.base_dir,
+                                precision=config.precision,
+                                palette=config.palette,
+                                muscriptor_variant=config.muscriptor_variant,
+                                game_language=config.game_language,
+                                piano_pedal_mode=config.piano_pedal_mode,
+                                tempo_grid=master_tempo,
+                                log_cb=log_cb,
+                            )
+                            generated.append(written)
+                        except MidiCancelledError as exc:
+                            raise SeparationCancelledError(str(exc)) from exc
 
-                    generated = apply_palette(generated, config.palette, log_cb, track_dir)
+                        generated = apply_palette(generated, config.palette, log_cb, track_dir)
+            finally:
+                _cleanup_stage_dir(stage_dir, tmp_root)
             elapsed = time.monotonic() - t0
             log_cb(f"[+] 完成《{input_path.name}》，共输出 {len(generated)} 个文件，用时 {elapsed:.1f}s")
             res = TrackResult(

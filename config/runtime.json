@@ -21,6 +21,27 @@
     "probeSampleBytes": 524288,
     "officialLockHint": "已启用代理或身处海外时，锁定官方源通常更快更稳"
   },
+  "update": {
+    "enabled": true,
+    "branch": "main",
+    "checkTimeoutMs": 8000,
+    "remotes": [
+      {
+        "id": "origin",
+        "name": "GitHub 官方源",
+        "region": "global",
+        "url": "https://github.com/1deaaa/MusicToIdea.git",
+        "probeUrl": "https://github.com/1deaaa/MusicToIdea.git/info/refs?service=git-upload-pack"
+      },
+      {
+        "id": "gitee",
+        "name": "Gitee 国内源",
+        "region": "cn",
+        "url": "https://gitee.com/aideaaa/audio-separation.git",
+        "probeUrl": "https://gitee.com/aideaaa/audio-separation.git/info/refs?service=git-upload-pack"
+      }
+    ]
+  },
   "python": {
     "minor": "3.11",
     "archivePattern": "^cpython-({minor}\\.\\d+)\\+(\\d+)-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$",

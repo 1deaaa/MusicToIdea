@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QPointF, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import (
+    QAction,
+    QActionGroup,
     QCloseEvent,
     QColor,
     QGuiApplication,
@@ -21,6 +24,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QPushButton,
     QMessageBox,
     QSizePolicy,
@@ -28,9 +32,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.app_prefs import AppPrefs, load_app_prefs, save_app_prefs
 from core.pipeline import HardwareInfo
+from core.updater import (
+    UpdateCheckResult,
+    apply_fast_forward_update,
+    check_for_updates,
+    launch_deferred_update_and_restart,
+)
 from ui.ai_guide import GuideDialog, practice_score
-from ui.icons import SvgIconLabel
+from ui.icons import SvgIconLabel, svg_icon
 from ui.midi_editor_page import MidiEditorPage
 from ui.model_manager_page import ModelManagerPage
 from ui.theme import PALETTE, resolve_serif_font
@@ -162,6 +173,7 @@ class MainWindow(QMainWindow):
     TAB_WORKSPACE = 0
     TAB_EDITOR = 1
     TAB_MODELS = 2
+    _update_check_done = Signal(object)
 
     def __init__(
         self,
@@ -177,8 +189,11 @@ class MainWindow(QMainWindow):
         self.hw_info = hw_info
         self._sep_busy = False
         self._dl_busy = False
+        self._checking_update = False
         self._editor_maximized = False
         self._pre_max_was_maximized = False
+        self._app_prefs: AppPrefs = load_app_prefs(self.base_dir)
+        self._update_check_done.connect(self._on_update_check_done)
 
         self.setWindowTitle("Music2Idea")
         self.setMinimumSize(880, 620)
@@ -294,6 +309,18 @@ class MainWindow(QMainWindow):
         self.hw_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.hw_pill.setToolTip(self._format_hw_tooltip())
         st_layout.addWidget(self.hw_pill)
+
+        # 极简齿轮设置菜单（常驻顶栏最右端，仅 28px，收纳自动更新/立即检查/更新源/锁定官方源）
+        self.settings_button = QPushButton()
+        self.settings_button.setObjectName("HeaderGearButton")
+        self.settings_button.setFixedSize(28, 28)
+        self.settings_button.setIcon(svg_icon("settings", PALETTE["ink_sub"], size=15))
+        self.settings_button.setIconSize(QSize(15, 15))
+        self.settings_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.settings_button.setToolTip("设置与更新（自动更新、更新源、网络偏好）")
+        self._settings_menu = self._build_settings_menu()
+        self.settings_button.setMenu(self._settings_menu)
+        st_layout.addWidget(self.settings_button)
 
         header.set_header_slots(brand_plate, self.nav_selector, stamp_tray)
         root.addWidget(header)
@@ -532,6 +559,151 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         if hasattr(self, "hw_pill"):
             self._adapt_header()
+
+    def _build_settings_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.aboutToShow.connect(self._sync_settings_menu_state)
+
+        self._act_auto_update = QAction("启动时自动更新", menu)
+        self._act_auto_update.setCheckable(True)
+        self._act_auto_update.setToolTip("开启后每次启动自动检查 GitHub / Gitee 上游更新，依赖变更时自动升级")
+        self._act_auto_update.toggled.connect(self._on_toggle_auto_update)
+        menu.addAction(self._act_auto_update)
+
+        self._act_check_update = QAction("立即检查更新", menu)
+        self._act_check_update.triggered.connect(self._on_check_update_clicked)
+        menu.addAction(self._act_check_update)
+
+        src_menu = menu.addMenu("更新源")
+        src_group = QActionGroup(src_menu)
+        src_group.setExclusive(True)
+        self._src_actions = {}
+        for key, label in (("auto", "自动测速（GitHub / Gitee）"), ("github", "优先 GitHub"), ("gitee", "优先 Gitee")):
+            act = QAction(label, src_menu)
+            act.setCheckable(True)
+            act.triggered.connect(lambda checked, k=key: self._on_select_update_source(k) if checked else None)
+            src_group.addAction(act)
+            src_menu.addAction(act)
+            self._src_actions[key] = act
+
+        menu.addSeparator()
+
+        self._act_lock_official = QAction("锁定官方源（代理 / 海外）", menu)
+        self._act_lock_official.setCheckable(True)
+        self._act_lock_official.toggled.connect(self._on_toggle_lock_official)
+        menu.addAction(self._act_lock_official)
+
+        menu.addSeparator()
+
+        act_open_dir = QAction("打开程序目录", menu)
+        act_open_dir.triggered.connect(self._open_app_dir)
+        menu.addAction(act_open_dir)
+        return menu
+
+    def _sync_settings_menu_state(self) -> None:
+        self._app_prefs = load_app_prefs(self.base_dir)
+        self._act_auto_update.blockSignals(True)
+        self._act_auto_update.setChecked(self._app_prefs.auto_update)
+        self._act_auto_update.blockSignals(False)
+
+        self._act_lock_official.blockSignals(True)
+        self._act_lock_official.setChecked(self._app_prefs.lock_official_source)
+        self._act_lock_official.blockSignals(False)
+
+        for key, act in self._src_actions.items():
+            act.blockSignals(True)
+            act.setChecked(self._app_prefs.update_source == key)
+            act.blockSignals(False)
+
+        self._act_check_update.setEnabled(not self._checking_update)
+        self._act_check_update.setText("正在检查更新…" if self._checking_update else "立即检查更新")
+
+    def _on_toggle_auto_update(self, checked: bool) -> None:
+        self._app_prefs.auto_update = bool(checked)
+        save_app_prefs(self.base_dir, self._app_prefs)
+        state = "已开启（下次启动自动检测 GitHub / Gitee，依赖变更时自动升级）" if checked else "已关闭（启动时不再自动检查更新）"
+        self.workspace_page.append_log(f"[更新] 启动时自动更新{state}。")
+
+    def _on_toggle_lock_official(self, checked: bool) -> None:
+        self._app_prefs.lock_official_source = bool(checked)
+        save_app_prefs(self.base_dir, self._app_prefs)
+        msg = "已锁定官方源（启动器与更新检测将优先直连官方源）" if checked else "已恢复自动测速选源"
+        self.workspace_page.append_log(f"[网络] {msg}。")
+
+    def _on_select_update_source(self, source_key: str) -> None:
+        self._app_prefs.update_source = source_key
+        save_app_prefs(self.base_dir, self._app_prefs)
+        labels = {"auto": "自动测速", "github": "优先 GitHub", "gitee": "优先 Gitee"}
+        self.workspace_page.append_log(f"[更新] 上游更新源已切换为：{labels.get(source_key, source_key)}。")
+
+    def _open_app_dir(self) -> None:
+        try:
+            os.startfile(str(self.base_dir))
+        except OSError:
+            pass
+
+    def _on_check_update_clicked(self) -> None:
+        if self._checking_update:
+            return
+        self._checking_update = True
+        self.workspace_page.append_log("[更新] 正在检查 GitHub / Gitee 上游更新...")
+        prefs_snap = AppPrefs(
+            auto_update=self._app_prefs.auto_update,
+            update_source=self._app_prefs.update_source,
+            lock_official_source=self._app_prefs.lock_official_source,
+        )
+
+        def _worker() -> None:
+            result = check_for_updates(self.base_dir, prefs=prefs_snap)
+            self._update_check_done.emit(result)
+
+        threading.Thread(target=_worker, name="m2i-update-check", daemon=True).start()
+
+    def _on_update_check_done(self, result: UpdateCheckResult) -> None:
+        self._checking_update = False
+        self.workspace_page.append_log(f"[更新] {result.message}")
+
+        if result.status == "up_to_date":
+            QMessageBox.information(self, "检查更新", result.message)
+            return
+
+        if result.status != "update_available":
+            QMessageBox.information(self, "检查更新", result.message)
+            return
+
+        details = [f"来源：{result.remote_name}", f"新增提交：{result.behind_count} 个"]
+        if result.latest_summary:
+            details.append(f"最新说明：{result.latest_summary}")
+        if result.needs_dep_sync:
+            details.append("注意：本次更新涉及依赖清单变化，拉取后重启将自动升级环境。")
+        if result.needs_exe_replace:
+            details.append("注意：本次更新包含启动器 Music2Idea.exe，需退出软件后拉取并自动重启。")
+
+        ans = QMessageBox.question(
+            self,
+            "发现新版本",
+            "\n".join(details) + "\n\n是否立即更新？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        if result.needs_exe_replace or result.needs_dep_sync:
+            ok, msg = launch_deferred_update_and_restart(self.base_dir, result, pid=os.getpid())
+            if ok:
+                self.workspace_page.append_log(f"[更新] {msg}")
+                self.close()
+            else:
+                QMessageBox.warning(self, "更新失败", msg)
+            return
+
+        ok, msg = apply_fast_forward_update(self.base_dir, result)
+        if ok:
+            self.workspace_page.append_log(f"[更新] {msg}")
+            QMessageBox.information(self, "更新完成", "已拉取最新代码，重启软件后新功能完全生效。")
+        else:
+            QMessageBox.warning(self, "更新失败", msg)
 
     def _adapt_header(self):
         # 窄屏优先保留导航和入门入口，硬件信息折入组件提示。

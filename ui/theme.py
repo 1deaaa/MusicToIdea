@@ -542,6 +542,64 @@ QMessageBox QPushButton:hover {
     background-color: #F2EBDC;
     border-color: #6B6252;
 }
+
+/* 顶部极简齿轮设置按钮与下拉菜单 */
+QPushButton#HeaderGearButton {
+    background-color: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+QPushButton#HeaderGearButton:hover {
+    background-color: #EFE7D5;
+    border-color: #C4B9A3;
+}
+
+QPushButton#HeaderGearButton:pressed, QPushButton#HeaderGearButton::menu-indicator {
+    image: none;
+    width: 0px;
+}
+
+QMenu {
+    background-color: #FAF6EB;
+    color: #171512;
+    border: 1px solid #B5AA94;
+    border-radius: 4px;
+    padding: 4px;
+}
+
+QMenu::item {
+    padding: 6px 24px 6px 26px;
+    border-radius: 3px;
+    font-size: 12px;
+}
+
+QMenu::item:selected {
+    background-color: #EFE7D5;
+    color: #171512;
+}
+
+QMenu::separator {
+    height: 1px;
+    background-color: #DDD4C1;
+    margin: 4px 8px;
+}
+
+QMenu::indicator {
+    width: 13px;
+    height: 13px;
+    margin-left: 6px;
+    border: 1px solid #8E8472;
+    border-radius: 2px;
+    background-color: #FBF8F0;
+}
+
+QMenu::indicator:checked {
+    background-color: #1E1B17;
+    border-color: #1E1B17;
+    image: url("__CHECKBOX_CHECK_SVG__");
+}
 """.replace("__CHECKBOX_CHECK_SVG__", _CHECKBOX_CHECK_SVG).replace(
     "__CHECKBOX_CHECK_DISABLED_SVG__", _CHECKBOX_CHECK_DISABLED_SVG
 )

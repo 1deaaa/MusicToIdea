@@ -74,6 +74,13 @@ _SVG_SPECS: Dict[str, Tuple[str, str]] = {
         "0 0 16 16",
         '<circle cx="8" cy="8" r="3.4" fill="{color}"/>',
     ),
+    "settings": (
+        "0 0 16 16",
+        '<g transform="translate(0 0.65)">'
+        '<circle cx="8" cy="7.35" r="2.3" stroke="{color}" stroke-width="1.35" fill="none"/>'
+        '<path d="M6.7 1.8H9.3L9.7 3.3C10.1 3.45 10.5 3.68 10.85 3.96L12.3 3.45L13.6 5.7L12.45 6.72C12.52 7.14 12.52 7.56 12.45 7.98L13.6 9.0L12.3 11.25L10.85 10.74C10.5 11.02 10.1 11.25 9.7 11.4L9.3 12.9H6.7L6.3 11.4C5.9 11.25 5.5 11.02 5.15 10.74L3.7 11.25L2.4 9.0L3.55 7.98C3.48 7.56 3.48 7.14 3.55 6.72L2.4 5.7L3.7 3.45L5.15 3.96C5.5 3.68 5.9 3.45 6.3 3.3Z" stroke="{color}" stroke-width="1.25" stroke-linejoin="round" fill="none"/>'
+        '</g>',
+    ),
 }
 
 _PIXMAP_CACHE: Dict[Tuple[str, str, int, int], QPixmap] = {}

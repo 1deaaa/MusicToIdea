@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import threading
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from PySide6.QtCore import QEasingCurve, QObject, QRectF, QSize, QThread, QUrl, QVariantAnimation, Qt, Signal
 from PySide6.QtGui import (
@@ -80,65 +82,67 @@ def _format_eta(seconds: Optional[float]) -> str:
     return f"剩余 {mins}m{rem:02d}s"
 
 
-class _DownloadWorker(QObject):
-    """在后台线程顺序执行一个或多个模型的断点下载任务。"""
+class _ModelDownloadWorker(QObject):
+    """在独立后台线程执行单个模型的断点下载任务，支持多模型并发与单独暂停。"""
 
     progress_changed = Signal(object)  # DownloadProgress
-    model_finished = Signal(str, bool, str)  # (model_id, success, message)
-    batch_finished = Signal(bool, str)  # (all_ok, summary)
+    finished = Signal(str, bool, bool, str)  # (model_id, success, cancelled, message)
     log_message = Signal(str)
 
     def __init__(
         self,
-        model_ids: List[str],
+        model_id: str,
         models_dir: Path,
         route_mode: str,
         cancel_event: threading.Event,
     ) -> None:
         super().__init__()
-        self.model_ids = model_ids
+        self.model_id = model_id
         self.models_dir = models_dir
         self.route_mode = route_mode
         self.cancel_event = cancel_event
 
     def run(self) -> None:
-        all_ok = True
-        cancelled = False
-        error_notes: List[str] = []
+        if self.cancel_event.is_set():
+            self.finished.emit(self.model_id, False, True, "下载已暂停（断点进度已保存，可随时继续）")
+            return
+        try:
+            download_model(
+                model_id=self.model_id,
+                models_dir=self.models_dir,
+                route_mode=self.route_mode,
+                progress_cb=lambda prog: self.progress_changed.emit(prog),
+                log_cb=lambda msg: self.log_message.emit(msg),
+                cancel_event=self.cancel_event,
+            )
+            self.finished.emit(self.model_id, True, False, "下载并校验完成")
+        except DownloadCancelledError as exc:
+            self.finished.emit(self.model_id, False, True, str(exc))
+        except Exception as exc:
+            self.finished.emit(self.model_id, False, False, str(exc))
 
-        for mid in self.model_ids:
-            if self.cancel_event.is_set():
-                cancelled = True
-                all_ok = False
-                break
 
-            try:
-                download_model(
-                    model_id=mid,
-                    models_dir=self.models_dir,
-                    route_mode=self.route_mode,
-                    progress_cb=lambda prog: self.progress_changed.emit(prog),
-                    log_cb=lambda msg: self.log_message.emit(msg),
-                    cancel_event=self.cancel_event,
-                )
-                self.model_finished.emit(mid, True, "下载并校验完成")
-            except DownloadCancelledError as exc:
-                cancelled = True
-                all_ok = False
-                self.model_finished.emit(mid, False, str(exc))
-                break
-            except Exception as exc:
-                all_ok = False
-                msg = str(exc)
-                error_notes.append(f"{MODEL_SPECS[mid].short_name}: {msg}")
-                self.model_finished.emit(mid, False, msg)
+@dataclass
+class _ActiveDownload:
+    """单个正在运行的并发下载任务句柄。"""
 
-        if cancelled:
-            self.batch_finished.emit(False, "下载已暂停（断点进度已保存，可随时继续）")
-        elif all_ok:
-            self.batch_finished.emit(True, "所选模型已全部下载并校验就绪")
-        else:
-            self.batch_finished.emit(False, "\n\n".join(error_notes) or "部分模型下载失败")
+    model_id: str
+    worker: _ModelDownloadWorker
+    thread: QThread
+    cancel_event: threading.Event
+    cancelling: bool = False
+    progress: Optional[DownloadProgress] = None
+
+
+@dataclass
+class _DownloadBatch:
+    """用于跟踪一次下载请求（如按用途下载或解锁模式）的完成聚合状态。"""
+
+    remaining_ids: Set[str]
+    failed_notes: List[str] = field(default_factory=list)
+    cancelled: bool = False
+    unlock_mode_id: Optional[str] = None
+    silent_finish: bool = False
 
 
 class ModelCardWidget(QFrame):
@@ -160,9 +164,10 @@ class ModelCardWidget(QFrame):
         self._hover_t = 0.0
         self._last_statuses: Dict[str, ModelStatus] = {}
         self._last_part_bytes: Dict[str, int] = {}
-        self._last_downloading_id: Optional[str] = None
-        self._last_any_downloading: bool = False
+        self._last_downloading_ids: Set[str] = set()
+        self._last_cancelling_ids: Set[str] = set()
         self._last_default_variant_id: Optional[str] = None
+        self._progress_by_variant: Dict[str, DownloadProgress] = {}
 
         self._hover_anim = QVariantAnimation(self)
         self._hover_anim.setDuration(180)
@@ -316,10 +321,13 @@ class ModelCardWidget(QFrame):
             self.refresh_from_statuses(
                 statuses=self._last_statuses,
                 part_bytes_map=self._last_part_bytes,
-                active_model_id=self._last_downloading_id,
-                any_downloading=self._last_any_downloading,
+                downloading_ids=self._last_downloading_ids,
+                cancelling_ids=self._last_cancelling_ids,
                 default_variant_id=self._last_default_variant_id,
             )
+        cached_prog = self._progress_by_variant.get(model_id)
+        if cached_prog is not None and model_id in self._last_downloading_ids:
+            self._render_progress(cached_prog)
 
     def _on_variant_changed(self, variant_id: object) -> None:
         self._user_picked_variant = True
@@ -330,10 +338,13 @@ class ModelCardWidget(QFrame):
             self.refresh_from_statuses(
                 statuses=self._last_statuses,
                 part_bytes_map=self._last_part_bytes,
-                active_model_id=self._last_downloading_id,
-                any_downloading=self._last_any_downloading,
+                downloading_ids=self._last_downloading_ids,
+                cancelling_ids=self._last_cancelling_ids,
                 default_variant_id=self._last_default_variant_id,
             )
+        cached_prog = self._progress_by_variant.get(self._active_model_id)
+        if cached_prog is not None and self._active_model_id in self._last_downloading_ids:
+            self._render_progress(cached_prog)
 
     def _sync_spec_texts(self) -> None:
         spec = self.spec
@@ -426,30 +437,34 @@ class ModelCardWidget(QFrame):
         *,
         statuses: Dict[str, ModelStatus],
         part_bytes_map: Dict[str, int],
-        active_model_id: Optional[str],
-        any_downloading: bool,
+        active_model_id: Optional[str] = None,
+        any_downloading: bool = False,
         default_variant_id: Optional[str] = None,
+        downloading_ids: Optional[Set[str]] = None,
+        cancelling_ids: Optional[Set[str]] = None,
     ) -> None:
         """根据当前选中变体刷新状态印章、已装与默认摘要、以及右侧操作按钮。"""
+        del any_downloading
+        dl_ids: Set[str] = set(downloading_ids) if downloading_ids is not None else (
+            {active_model_id} if active_model_id else set()
+        )
+        cl_ids: Set[str] = set(cancelling_ids) if cancelling_ids is not None else set()
+
         self._last_statuses = statuses
         self._last_part_bytes = part_bytes_map
-        self._last_downloading_id = active_model_id
-        self._last_any_downloading = any_downloading
+        self._last_downloading_ids = dl_ids
+        self._last_cancelling_ids = cl_ids
         self._last_default_variant_id = default_variant_id
+        for vid in list(self._progress_by_variant):
+            if vid not in dl_ids:
+                self._progress_by_variant.pop(vid, None)
 
-        # 若下载中的正好是同族其它尺寸，自动跟随展示该尺寸进度
-        if active_model_id in self.group.variant_ids and active_model_id != self._active_model_id:
-            self._active_model_id = active_model_id
-            self.spec = MODEL_SPECS[active_model_id]
-            if self.variant_selector is not None:
-                self.variant_selector.set_current_value(active_model_id, emit=False, animate=False)
-            self._sync_spec_texts()
-        elif (
+        # 首次加载时自动对齐到当前工作默认已装尺寸，避免覆盖用户正在浏览或切换的变体
+        if (
             not self._user_picked_variant
             and default_variant_id in self.group.variant_ids
             and default_variant_id != self._active_model_id
         ):
-            # 首次加载时自动对齐到当前工作默认已装尺寸，方便一眼确认生效档位
             self._active_model_id = default_variant_id
             self.spec = MODEL_SPECS[default_variant_id]
             if self.variant_selector is not None:
@@ -462,6 +477,12 @@ class ModelCardWidget(QFrame):
                 for vid in self.group.variant_ids
                 if statuses[vid].is_ready
             ]
+            other_dl_names = [
+                self._variant_short_tag(vid)
+                for vid in self.group.variant_ids
+                if vid in dl_ids and vid != self._active_model_id
+            ]
+            parts: List[str] = []
             if ready_names:
                 default_tag = (
                     self._variant_short_tag(default_variant_id)
@@ -469,13 +490,15 @@ class ModelCardWidget(QFrame):
                     else None
                 )
                 if default_tag and len(ready_names) > 1:
-                    self.installed_variants_pill.setText(
-                        f"已装：{' / '.join(ready_names)} · 默认：{default_tag}"
-                    )
+                    parts.append(f"已装：{' / '.join(ready_names)} · 默认：{default_tag}")
                 elif default_tag:
-                    self.installed_variants_pill.setText(f"已装：{default_tag}（默认）")
+                    parts.append(f"已装：{default_tag}（默认）")
                 else:
-                    self.installed_variants_pill.setText(f"自动选择 · 已装 {' / '.join(ready_names)}")
+                    parts.append(f"自动选择 · 已装 {' / '.join(ready_names)}")
+            if other_dl_names:
+                parts.append(f"下载中：{' / '.join(other_dl_names)}")
+            if parts:
+                self.installed_variants_pill.setText(" · ".join(parts))
                 self.installed_variants_pill.setVisible(True)
             else:
                 self.installed_variants_pill.setVisible(False)
@@ -491,8 +514,8 @@ class ModelCardWidget(QFrame):
             is_ready=st.is_ready,
             reason=st.reason,
             part_bytes=part_bytes,
-            active_model_id=active_model_id,
-            any_downloading=any_downloading,
+            is_downloading=self._active_model_id in dl_ids,
+            is_cancelling=self._active_model_id in cl_ids,
             is_default=is_default,
         )
 
@@ -502,25 +525,33 @@ class ModelCardWidget(QFrame):
         is_ready: bool,
         reason: str,
         part_bytes: int,
-        active_model_id: Optional[str],
-        any_downloading: bool,
+        active_model_id: Optional[str] = None,
+        any_downloading: bool = False,
+        is_downloading: Optional[bool] = None,
+        is_cancelling: bool = False,
         is_default: bool = False,
     ) -> None:
-        """同步本地权重状态、工作默认状态、断点缓存与右侧操作按钮。"""
-        self._is_downloading = active_model_id == self._active_model_id
+        """同步本地权重状态、工作默认状态、断点缓存与右侧操作按钮（不禁用其他模型下载）。"""
+        del any_downloading
+        self._is_downloading = (
+            is_downloading if is_downloading is not None else (active_model_id == self._active_model_id)
+        )
         is_builtin = self.spec.model_format == "builtin_pt"
         is_multi = len(self.group.variant_ids) > 1
 
         if self._is_downloading:
             self._action_mode = "cancel"
             self.status_pill.set_leading_icon(None)
-            self.status_pill.setText("下载中")
+            self.status_pill.setText("正在暂停" if is_cancelling else "下载中")
             self.status_pill.setObjectName("BadgeInfo")
             self.progress_wrap.setVisible(True)
             self.action_btn.setVisible(True)
-            self.action_btn.setEnabled(True)
-            self.action_btn.set_running_visual(True, "暂停下载")
+            self.action_btn.setEnabled(not is_cancelling)
+            self.action_btn.set_running_visual(not is_cancelling, "正在暂停…" if is_cancelling else "暂停下载")
             self.delete_btn.setVisible(False)
+            cached_prog = self._progress_by_variant.get(self._active_model_id)
+            if cached_prog is not None:
+                self._render_progress(cached_prog)
         elif is_ready:
             self.progress_wrap.setVisible(False)
             self.progress_bar.setAnimatedPercent(100, immediate=True)
@@ -544,7 +575,7 @@ class ModelCardWidget(QFrame):
                         self.action_btn.setText("恢复自动选择")
                         self.action_btn.setToolTip("分离优先用 SubRoformer，转谱优先用已下载的 Leap Xe。")
                         self.action_btn.setVisible(True)
-                        self.action_btn.setEnabled(not any_downloading)
+                        self.action_btn.setEnabled(True)
                 elif is_multi:
                     self._action_mode = "set_default"
                     self.status_pill.set_leading_icon("check", PALETTE["ink_body"], size=11, gap=4)
@@ -564,7 +595,7 @@ class ModelCardWidget(QFrame):
                 self.delete_btn.setText("删除")
                 self.delete_btn.setToolTip(f"删除本机 {self.spec.short_name} 权重文件以释放空间")
                 self.delete_btn.setVisible(True)
-                self.delete_btn.setEnabled(not any_downloading)
+                self.delete_btn.setEnabled(True)
         else:
             self.status_pill.set_leading_icon(None)
             self.progress_wrap.setVisible(False)
@@ -585,11 +616,11 @@ class ModelCardWidget(QFrame):
                 self.action_btn.setText(f"继续下载 ({self.spec.size_mb_text})")
                 self.action_btn.setToolTip("从上次中断的位置继续下载")
                 self.action_btn.setVisible(True)
-                self.action_btn.setEnabled(not any_downloading)
+                self.action_btn.setEnabled(True)
                 self.delete_btn.setText("清缓存")
                 self.delete_btn.setToolTip(f"清除 {self.spec.short_name} 未下载完成的缓存文件")
                 self.delete_btn.setVisible(True)
-                self.delete_btn.setEnabled(not any_downloading)
+                self.delete_btn.setEnabled(True)
             else:
                 self._action_mode = "download"
                 self.status_pill.setText(reason if "缺少配置文件" in reason else "尚未获取")
@@ -597,17 +628,12 @@ class ModelCardWidget(QFrame):
                 self.action_btn.setText(f"下载 ({self.spec.size_mb_text})")
                 self.action_btn.setToolTip(f"下载 {self.spec.short_name} ({self.spec.size_mb_text})")
                 self.action_btn.setVisible(True)
-                self.action_btn.setEnabled(not any_downloading)
+                self.action_btn.setEnabled(True)
                 self.delete_btn.setVisible(False)
 
         repolish(self.status_pill)
 
-    def apply_progress(self, prog: DownloadProgress) -> None:
-        """更新卡片内实时下载进度与速率提示。"""
-        if prog.model_id not in self.group.variant_ids:
-            return
-        if prog.model_id != self._active_model_id:
-            self.select_variant(prog.model_id)
+    def _render_progress(self, prog: DownloadProgress) -> None:
         self.progress_wrap.setVisible(True)
         total = max(prog.total_bytes, 1)
         pct = min((prog.downloaded_bytes / total) * 100.0, 100.0)
@@ -620,6 +646,14 @@ class ModelCardWidget(QFrame):
             f"{dl_mb:.1f} / {total_mb:.1f} MB ({pct:.1f}%)  |  "
             f"{speed_mb:.2f} MB/s  |  {_format_eta(prog.eta_seconds)}"
         )
+
+    def apply_progress(self, prog: DownloadProgress) -> None:
+        """更新卡片内对应变体的实时下载进度与速率提示，不强制跳回其他变体。"""
+        if prog.model_id not in self.group.variant_ids:
+            return
+        self._progress_by_variant[prog.model_id] = prog
+        if prog.model_id == self._active_model_id:
+            self._render_progress(prog)
 
 
 class ModelManagerPage(QWidget):
@@ -643,14 +677,10 @@ class ModelManagerPage(QWidget):
         self._recommended_variant = recommended_variant
         self._variant = "auto"
         self._plans: Dict[str, List[ModelSpec]] = {}
-        self._queue_ids: List[str] = []
-        self._active_model_id: Optional[str] = None
-        self._is_busy = False
-        self._pending_unlock_mode: Optional[str] = None
-        self._silent_finish = False
-        self._thread: Optional[QThread] = None
-        self._worker: Optional[_DownloadWorker] = None
-        self._cancel_event = threading.Event()
+        self._active_tasks: Dict[str, _ActiveDownload] = {}
+        self._retiring_threads: List[tuple[QThread, _ModelDownloadWorker]] = []
+        self._batches: List[_DownloadBatch] = []
+        self._was_busy = False
         self._group_cards: Dict[str, ModelCardWidget] = {}
         self._cards: Dict[str, ModelCardWidget] = {}
 
@@ -685,7 +715,7 @@ class ModelManagerPage(QWidget):
         queue_row.addWidget(self.queue_bar, 1)
         self.queue_pause = QPushButton("暂停下载")
         self.queue_pause.setObjectName("SecondaryButton")
-        self.queue_pause.clicked.connect(self.cancel_download)
+        self.queue_pause.clicked.connect(lambda _checked=False: self.cancel_download())
         queue_row.addWidget(self.queue_pause)
         self.queue_panel.hide()
         outer.addWidget(self.queue_panel)
@@ -791,7 +821,7 @@ class ModelManagerPage(QWidget):
         def _register_group_card(group: ModelCardGroup, grid_layout: AdaptiveCardGridLayout) -> None:
             card = ModelCardWidget(group)
             card.download_clicked.connect(self._on_download_single)
-            card.cancel_clicked.connect(lambda _mid: self.cancel_download())
+            card.cancel_clicked.connect(self.cancel_download)
             card.set_default_clicked.connect(self._on_set_default_variant)
             card.delete_clicked.connect(self._on_delete_single)
             self._group_cards[group.group_id] = card
@@ -889,13 +919,80 @@ class ModelManagerPage(QWidget):
         QMessageBox.information(self, "已复制", f"123 网盘地址已复制到剪贴板：\n{NETDISK_URL}")
 
     def is_downloading(self) -> bool:
-        """返回后台是否正在下载模型。"""
-        return self._is_busy
+        """返回后台是否仍有正在进行的模型下载任务。"""
+        return bool(self._active_tasks)
+
+    def active_download_ids(self) -> Set[str]:
+        """返回当前正在下载的模型 ID 集合。"""
+        return set(self._active_tasks.keys())
+
+    def _sync_activity_state(self) -> None:
+        busy = self.is_downloading()
+        if busy != self._was_busy:
+            self._was_busy = busy
+            self.activity_changed.emit(busy)
+
+    def _update_summary_bar(self) -> None:
+        tasks = list(self._active_tasks.values())
+        if not tasks:
+            self.queue_panel.setVisible(False)
+            return
+        self.queue_panel.setVisible(True)
+        all_cancelling = all(t.cancelling for t in tasks)
+        if len(tasks) == 1:
+            task = tasks[0]
+            spec = MODEL_SPECS[task.model_id]
+            prog = task.progress
+            if prog is not None:
+                pct = min(100.0, 100.0 * prog.downloaded_bytes / max(prog.total_bytes, 1))
+                self.queue_label.setText(
+                    f"正在下载：{spec.short_name} · {prog.stage_text} {pct:.0f}% · {prog.speed_bps / 1024**2:.1f} MB/s"
+                )
+                self.queue_bar.setAnimatedPercent(pct)
+                self.queue_label.setToolTip(prog.filename)
+            else:
+                self.queue_label.setText(f"正在准备下载：{spec.short_name}")
+                self.queue_bar.setAnimatedPercent(0)
+                self.queue_label.setToolTip(spec.filename)
+            self.queue_pause.setText("正在暂停…" if all_cancelling else "暂停下载")
+        else:
+            total_dl = 0
+            total_all = 0
+            total_speed = 0.0
+            tips: List[str] = []
+            for task in tasks:
+                spec = MODEL_SPECS[task.model_id]
+                prog = task.progress
+                if prog is not None:
+                    dl = min(prog.downloaded_bytes, max(prog.total_bytes, 1))
+                    tot = max(prog.total_bytes, 1)
+                    total_dl += dl
+                    total_all += tot
+                    if not task.cancelling:
+                        total_speed += prog.speed_bps
+                    pct = min(100.0, 100.0 * dl / tot)
+                    tips.append(
+                        f"{spec.short_name}：{pct:.0f}% · {prog.speed_bps / 1024**2:.1f} MB/s"
+                        + ("（正在暂停）" if task.cancelling else "")
+                    )
+                else:
+                    total_all += max(spec.size_bytes, 1)
+                    tips.append(f"{spec.short_name}：准备中")
+            agg_pct = min(100.0, 100.0 * total_dl / max(total_all, 1))
+            self.queue_label.setText(
+                f"正在同时下载 {len(tasks)} 个模型 · {agg_pct:.0f}% · 合计 {total_speed / 1024**2:.1f} MB/s"
+            )
+            self.queue_bar.setAnimatedPercent(agg_pct)
+            self.queue_label.setToolTip("\n".join(tips))
+            self.queue_pause.setText("正在暂停…" if all_cancelling else "暂停全部")
+        self.queue_pause.setEnabled(not all_cancelling)
 
     def refresh_all_statuses(self) -> None:
-        """重新扫描本地 models 目录并刷新全部卡片和批量下载按钮状态。"""
+        """重新扫描本地 models 目录并刷新全部卡片与任务列表状态。"""
         statuses = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True)
         busy = self.is_downloading()
+        downloading_ids = self.active_download_ids()
+        cancelling_ids = {mid for mid, t in self._active_tasks.items() if t.cancelling}
         part_bytes_map: Dict[str, int] = {}
         for mid in statuses:
             part_path = get_part_file_path(mid, self.models_dir)
@@ -911,8 +1008,15 @@ class ModelManagerPage(QWidget):
             recommended_variant=self._recommended_variant, variant=self._variant,
         )
         warnings = task_license_warnings(self.models_dir, self._plans, self._variant, self._recommended_variant)
-        self.tasks.refresh(self._plans, part_bytes_map, busy, self._upgrades, warnings)
-        self.queue_panel.setVisible(busy)
+        self.tasks.refresh(
+            self._plans,
+            part_bytes_map,
+            busy,
+            self._upgrades,
+            warnings,
+            downloading_ids=downloading_ids,
+        )
+        self._update_summary_bar()
         for card in self._group_cards.values():
             default_vid = resolve_effective_default_variant(
                 self.models_dir,
@@ -924,8 +1028,8 @@ class ModelManagerPage(QWidget):
             card.refresh_from_statuses(
                 statuses=statuses,
                 part_bytes_map=part_bytes_map,
-                active_model_id=self._active_model_id,
-                any_downloading=busy,
+                downloading_ids=downloading_ids,
+                cancelling_ids=cancelling_ids,
                 default_variant_id=default_vid,
             )
 
@@ -940,7 +1044,7 @@ class ModelManagerPage(QWidget):
     def _download_upgrade(self, model_id: str) -> None:
         """点击时复核同一版本，避免设置变化后下载不同大小的文件。"""
         self.refresh_all_statuses()
-        if not self.is_downloading() and any(spec.model_id == model_id for spec in self._upgrades.values()):
+        if model_id not in self._active_tasks and any(spec.model_id == model_id for spec in self._upgrades.values()):
             self.start_download_queue([model_id])
 
     def _download_task(self, key: str) -> None:
@@ -972,9 +1076,9 @@ class ModelManagerPage(QWidget):
         self.models_changed.emit()
 
     def _on_delete_single(self, model_id: str) -> None:
-        """二次确认后安全删除当前选中尺寸的本地权重或断点缓存。"""
-        if self.is_downloading():
-            QMessageBox.information(self, "正在下载", "当前有下载任务进行中，请等待或暂停后再删除本地文件。")
+        """二次确认后安全删除当前选中尺寸的本地权重或断点缓存（仅拦截正在下载的同一模型）。"""
+        if model_id in self._active_tasks:
+            QMessageBox.information(self, "正在下载", "该模型正在下载中，请先暂停该模型后再删除本地文件。")
             return
         spec = MODEL_SPECS.get(model_id)
         if spec is None or spec.model_format == "builtin_pt":
@@ -1007,124 +1111,168 @@ class ModelManagerPage(QWidget):
         *,
         silent_finish: bool = False,
     ) -> None:
-        """启动后台线程按顺序断点下载指定模型列表。"""
-        if self.is_downloading():
-            if not silent_finish:
-                QMessageBox.information(self, "下载进行中", "当前已有下载任务正在运行，请等待完成或先暂停。")
-            return
-
+        """为指定模型列表启动并发断点下载任务，已下载中或已就绪项自动去重跳过。"""
         statuses = get_all_model_statuses(self.models_dir, include_midi=True, include_soundfonts=True)
-        pending = [mid for mid in dict.fromkeys(model_ids)
-                   if not statuses[mid].is_ready and MODEL_SPECS[mid].model_format != "builtin_pt"]
+        pending = [
+            mid for mid in dict.fromkeys(model_ids)
+            if mid in MODEL_SPECS
+            and not statuses[mid].is_ready
+            and MODEL_SPECS[mid].model_format != "builtin_pt"
+        ]
         if not pending:
             self.refresh_all_statuses()
             if unlock_mode_id:
                 self.mode_unlocked_requested.emit(unlock_mode_id)
             return
 
-        self._pending_unlock_mode = unlock_mode_id
-        self._silent_finish = bool(silent_finish)
-        self._cancel_event.clear()
-        self._queue_ids = pending
-        self.queue_pause.setEnabled(True)
-        self.queue_pause.setText("暂停下载")
-        self.queue_label.setText(f"正在准备下载，共 {len(pending)} 项")
-        self.queue_bar.setAnimatedPercent(0)
-        self._active_model_id = pending[0]
-        self._is_busy = True
-        self.activity_changed.emit(True)
+        cancelling_ids = [mid for mid in pending if mid in self._active_tasks and self._active_tasks[mid].cancelling]
+        for mid in cancelling_ids:
+            self.log_message.emit(f"[组件下载] {MODEL_SPECS[mid].short_name} 正在暂停，请稍候再重新下载。")
 
-        self._thread = QThread(self)
-        self._worker = _DownloadWorker(
-            model_ids=pending,
+        already_active = [mid for mid in pending if mid in self._active_tasks and not self._active_tasks[mid].cancelling]
+        to_start = [mid for mid in pending if mid not in self._active_tasks]
+
+        if not to_start and not already_active:
+            self.refresh_all_statuses()
+            return
+
+        batch_ids = set(to_start) | set(already_active)
+        if to_start or unlock_mode_id:
+            self._batches.append(
+                _DownloadBatch(
+                    remaining_ids=batch_ids,
+                    unlock_mode_id=unlock_mode_id,
+                    silent_finish=bool(silent_finish),
+                )
+            )
+
+        for mid in to_start:
+            self._spawn_model_download(mid)
+
+        self._sync_activity_state()
+        self.refresh_all_statuses()
+
+    def _spawn_model_download(self, model_id: str) -> None:
+        cancel_event = threading.Event()
+        thread = QThread(self)
+        worker = _ModelDownloadWorker(
+            model_id=model_id,
             models_dir=self.models_dir,
             route_mode=self._route_mode,
-            cancel_event=self._cancel_event,
+            cancel_event=cancel_event,
         )
-        self._worker.moveToThread(self._thread)
+        worker.moveToThread(thread)
+        task = _ActiveDownload(
+            model_id=model_id,
+            worker=worker,
+            thread=thread,
+            cancel_event=cancel_event,
+        )
+        self._active_tasks[model_id] = task
 
-        self._thread.started.connect(self._worker.run)
-        self._worker.progress_changed.connect(self._on_progress_changed)
-        self._worker.model_finished.connect(self._on_single_model_finished)
-        self._worker.batch_finished.connect(self._on_batch_finished)
-        self._worker.log_message.connect(self.log_message.emit)
-        self._worker.batch_finished.connect(self._thread.quit)
-        self._thread.finished.connect(self._cleanup_thread)
+        thread.started.connect(worker.run)
+        worker.progress_changed.connect(self._on_progress_changed)
+        worker.finished.connect(
+            lambda mid, ok, cancelled, msg, _t=task: self._on_model_finished(_t, mid, ok, cancelled, msg)
+        )
+        worker.log_message.connect(self.log_message.emit)
+        worker.finished.connect(thread.quit)
+        thread.finished.connect(lambda _th=thread, _wk=worker: self._cleanup_retired_thread(_th, _wk))
+        thread.start()
 
-        self.refresh_all_statuses()
-        self._thread.start()
+    def _cleanup_retired_thread(self, thread: QThread, worker: _ModelDownloadWorker) -> None:
+        self._retiring_threads = [(th, wk) for th, wk in self._retiring_threads if th is not thread]
+        worker.deleteLater()
+        thread.deleteLater()
 
     def _on_progress_changed(self, prog: DownloadProgress) -> None:
-        if self._active_model_id != prog.model_id:
-            self._active_model_id = prog.model_id
-            self.refresh_all_statuses()
-        if prog.model_id in self._queue_ids:
-            index = self._queue_ids.index(prog.model_id)
-            total = len(self._queue_ids)
-            pct = min(100.0, 100 * prog.downloaded_bytes / max(prog.total_bytes, 1))
-            self.queue_label.setText(
-                f"第 {index + 1}/{total} 项 · {prog.stage_text} {pct:.0f}% · {prog.speed_bps / 1024**2:.1f} MB/s"
-            )
-            self.queue_label.setToolTip(prog.filename)
-            self.queue_bar.setAnimatedPercent((100 * index + pct) / total)
+        task = self._active_tasks.get(prog.model_id)
+        if task is not None:
+            task.progress = prog
+        self._update_summary_bar()
         card = self._cards.get(prog.model_id)
         if card is not None:
             card.apply_progress(prog)
 
-    def _on_single_model_finished(self, model_id: str, success: bool, message: str) -> None:
-        self.log_message.emit(
-            f"[下载馆] {MODEL_SPECS[model_id].short_name}: {'完成' if success else message}"
-        )
-        self.refresh_all_statuses()
-        self.models_changed.emit()
+    def _on_model_finished(
+        self,
+        task: _ActiveDownload,
+        model_id: str,
+        success: bool,
+        cancelled: bool,
+        message: str,
+    ) -> None:
+        if self._active_tasks.get(model_id) is task:
+            self._active_tasks.pop(model_id, None)
+            self._retiring_threads.append((task.thread, task.worker))
 
-    def _on_batch_finished(self, all_ok: bool, summary: str) -> None:
-        self._active_model_id = None
-        self._queue_ids = []
-        self._is_busy = False
-        self.activity_changed.emit(False)
-        unlock_mode = self._pending_unlock_mode
-        silent_finish = self._silent_finish
-        self._pending_unlock_mode = None
-        self._silent_finish = False
-
-        self.refresh_all_statuses()
-        self.models_changed.emit()
-
-        if all_ok:
-            if unlock_mode:
-                self.mode_unlocked_requested.emit(unlock_mode)
-            elif not silent_finish:
-                QMessageBox.information(self, "下载完成", summary)
+        spec = MODEL_SPECS[model_id]
+        if success:
+            self.log_message.emit(f"[下载馆] {spec.short_name}: 完成")
+        elif cancelled:
+            self.log_message.emit(f"[下载馆] {spec.short_name}: 已暂停（断点进度已保存）")
         else:
-            if "暂停" in summary or "取消" in summary:
-                QMessageBox.information(self, "已暂停下载", summary)
+            self.log_message.emit(f"[下载馆] {spec.short_name}: {message}")
+
+        completed_batches: List[_DownloadBatch] = []
+        remaining_batches: List[_DownloadBatch] = []
+        for batch in self._batches:
+            if model_id in batch.remaining_ids:
+                batch.remaining_ids.discard(model_id)
+                if cancelled:
+                    batch.cancelled = True
+                elif not success:
+                    batch.failed_notes.append(f"{spec.short_name}: {message}")
+            if not batch.remaining_ids:
+                completed_batches.append(batch)
             else:
-                QMessageBox.warning(
-                    self,
-                    "模型下载未完全成功",
-                    f"{summary}\n\n提示：国内用户可尝试切换“国内镜像”或前往全部模型中的 123 网盘下载，"
-                    "放入 models 目录后点击「刷新装载」；海外/全局代理用户可切换“海外官方”。",
-                )
+                remaining_batches.append(batch)
+        self._batches = remaining_batches
 
-    def _cleanup_thread(self) -> None:
-        self._is_busy = False
-        if self._worker is not None:
-            self._worker.deleteLater()
-            self._worker = None
-        if self._thread is not None:
-            self._thread.deleteLater()
-            self._thread = None
-        self._active_model_id = None
+        self._sync_activity_state()
         self.refresh_all_statuses()
+        self.models_changed.emit()
 
-    def cancel_download(self) -> None:
-        """优雅取消当前下载任务并保留断点缓存。"""
-        if self.is_downloading():
-            self._cancel_event.set()
-            self.queue_pause.setEnabled(False)
-            self.queue_pause.setText("正在暂停…")
-            self.log_message.emit("[组件下载] 正在暂停，稍后可以继续下载。")
+        for batch in completed_batches:
+            self._finalize_batch(batch)
+
+    def _finalize_batch(self, batch: _DownloadBatch) -> None:
+        if batch.failed_notes:
+            summary = "\n\n".join(batch.failed_notes)
+            QMessageBox.warning(
+                self,
+                "模型下载未完全成功",
+                f"{summary}\n\n提示：国内用户可尝试切换“国内镜像”或前往全部模型中的 123 网盘下载，"
+                "放入 models 目录后点击「刷新装载」；海外/全局代理用户可切换“海外官方”。",
+            )
+            return
+        if batch.cancelled:
+            return
+        if batch.unlock_mode_id:
+            self.mode_unlocked_requested.emit(batch.unlock_mode_id)
+        elif not batch.silent_finish and not self._active_tasks:
+            QMessageBox.information(self, "下载完成", "所选模型已全部下载并校验就绪")
+
+    def cancel_download(self, model_id: Optional[str] = None) -> None:
+        """优雅暂停指定模型或全部正在下载的模型，保留断点缓存。"""
+        if model_id is not None:
+            task = self._active_tasks.get(model_id)
+            if task is not None and not task.cancelling:
+                task.cancelling = True
+                task.cancel_event.set()
+                self.log_message.emit(
+                    f"[组件下载] 正在暂停「{MODEL_SPECS[model_id].short_name}」，稍后可以继续下载。"
+                )
+                self.refresh_all_statuses()
+            return
+
+        targets = [t for t in self._active_tasks.values() if not t.cancelling]
+        if targets:
+            for task in targets:
+                task.cancelling = True
+                task.cancel_event.set()
+            self.log_message.emit("[组件下载] 正在暂停全部下载，稍后可以继续下载。")
+            self.refresh_all_statuses()
 
     def rescan_local_assets(self) -> None:
         """扫描 models 目录并自动校验、归位和装载用户自行下载的本地模型与音源文件。"""
@@ -1162,8 +1310,17 @@ class ModelManagerPage(QWidget):
             )
 
     def shutdown(self) -> None:
-        """关闭窗口前清理后台下载线程。"""
-        if self._thread is not None and self._thread.isRunning():
-            self._cancel_event.set()
-            self._thread.quit()
-            self._thread.wait(3000)
+        """关闭窗口前清理全部并发下载线程。"""
+        tasks = list(self._active_tasks.values())
+        for task in tasks:
+            task.cancelling = True
+            task.cancel_event.set()
+        threads = [t.thread for t in tasks] + [th for th, _wk in self._retiring_threads]
+        deadline = time.monotonic() + 3.0
+        for th in threads:
+            if th.isRunning():
+                th.quit()
+        for th in threads:
+            if th.isRunning():
+                remaining_ms = max(100, int((deadline - time.monotonic()) * 1000))
+                th.wait(remaining_ms)

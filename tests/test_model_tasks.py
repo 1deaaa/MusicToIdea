@@ -1,17 +1,19 @@
 """覆盖按用途补齐组件、返回工作台和整曲转谱方式。"""
 
+import threading
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
-from PySide6.QtWidgets import QApplication, QPushButton
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 
 from core import model_catalog as catalog
-from core.downloader import DownloadProgress
+from core.downloader import DownloadCancelledError, DownloadProgress
 from core.model_tasks import download_size
 from core.pipeline import HardwareInfo
 from ui.main_window import MainWindow
+from ui.model_manager_page import _ActiveDownload, _ModelDownloadWorker
 from ui.widgets import MissingModelsDialog
 
 
@@ -120,19 +122,110 @@ class ModelTaskTests(TestCase):
         toggle.click()
         self.assertIn("查看", toggle.text())
 
+    def _wait_until(self, predicate, timeout_s=3.0):
+        import time
+
+        deadline = time.monotonic() + timeout_s
+        while time.monotonic() < deadline:
+            self.app.processEvents()
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
     def test_queue_pause(self):
-        self.mp._queue_ids = list(catalog.DETTATO_STAGES)
-        self.mp._is_busy = True
-        mid = self.mp._queue_ids[1]
-        self.mp._on_progress_changed(DownloadProgress(mid, "test", 5, 10, 1024, 1, "", "下载中"))
+        # 并发下载场景：多个模型同时进行时，顶栏显示汇总与“暂停全部”，
+        # 与进行中任务部分重叠的任务按钮变为“下载其余”并保持可点击，完全重合的按钮禁用为“下载中”。
+        from PySide6.QtCore import QThread
+
+        tasks = {}
+        for mid in catalog.DETTATO_STAGES:
+            ev = threading.Event()
+            th = QThread(self.mp)
+            wk = _ModelDownloadWorker(mid, self.mp.models_dir, "auto", ev)
+            tasks[mid] = _ActiveDownload(mid, wk, th, ev)
+        self.mp._active_tasks = tasks
+        self.mp._was_busy = True
+        mid = catalog.DETTATO_STAGES[1]
+        self.mp.refresh_all_statuses()
+        self.mp._on_progress_changed(DownloadProgress(mid, "test", 5, 10, 1024**2, 1, "", "下载中"))
         self.assertFalse(self.mp.queue_panel.isHidden())
-        self.assertIn("2/4", self.mp.queue_label.text())
-        self.assertIn("50%", self.mp.queue_label.text())
-        self.assertFalse(self.mp.tasks.buttons["auto"].isEnabled())
+        self.assertIn("4 个模型", self.mp.queue_label.text())
+        self.assertFalse(self.mp.tasks.buttons["dettato"].isEnabled())
+        self.assertIn("下载中", self.mp.tasks.buttons["dettato"].text())
+        self.assertTrue(self.mp.tasks.buttons["auto"].isEnabled())
+        self.assertIn("下载其余", self.mp.tasks.buttons["auto"].text())
+        self.assertTrue(self.mp.tasks.buttons["soundfont"].isEnabled())
+        self.assertEqual(self.mp.queue_pause.text(), "暂停全部")
         self.mp.queue_pause.click()
-        self.assertTrue(self.mp._cancel_event.is_set())
+        self.assertTrue(all(t.cancel_event.is_set() for t in tasks.values()))
         self.assertFalse(self.mp.queue_pause.isEnabled())
-        self.mp._is_busy = False
+        self.mp._active_tasks = {}
+        self.mp._was_busy = False
+
+    def test_concurrent_downloads_and_single_pause(self):
+        started = {}
+        release = {}
+        for mid in ("sw_fixed", "beat_this"):
+            started[mid] = threading.Event()
+            release[mid] = threading.Event()
+
+        def fake_download(model_id, models_dir, route_mode, progress_cb, log_cb, cancel_event):
+            started[model_id].set()
+            progress_cb(DownloadProgress(model_id, f"{model_id}.ckpt", 5, 10, 2 * 1024**2, 1, "测试源", "正在下载..."))
+            while not release[model_id].is_set():
+                if cancel_event.is_set():
+                    raise DownloadCancelledError("已暂停")
+                cancel_event.wait(0.02)
+            return Path(models_dir) / f"{model_id}.ckpt"
+
+        self.enterContext(mock.patch("ui.model_manager_page.download_model", side_effect=fake_download))
+        self.enterContext(mock.patch.object(QMessageBox, "information"))
+        self.enterContext(mock.patch.object(QMessageBox, "warning"))
+
+        # 先启动 sw_fixed，验证其他模型按钮未被禁用
+        self.mp.start_download_queue(["sw_fixed"])
+        self.assertTrue(self._wait_until(lambda: started["sw_fixed"].is_set()))
+        self.assertTrue(self.mp._cards["beat_this"].action_btn.isEnabled())
+        self.assertTrue(self.mp.tasks.buttons["beat_this"].isEnabled())
+
+        # 在 sw_fixed 下载中同时启动 beat_this，验证真正并发运行
+        self.mp.start_download_queue(["beat_this"])
+        self.assertTrue(self._wait_until(lambda: started["beat_this"].is_set()))
+        self.assertEqual(self.mp.active_download_ids(), {"sw_fixed", "beat_this"})
+        self.assertIn("同时下载 2 个模型", self.mp.queue_label.text())
+
+        # 仅暂停 sw_fixed，beat_this 必须继续保持运行不受影响
+        self.mp.cancel_download("sw_fixed")
+        self.assertTrue(self._wait_until(lambda: "sw_fixed" not in self.mp._active_tasks))
+        self.assertIn("beat_this", self.mp._active_tasks)
+        self.assertFalse(self.mp._active_tasks["beat_this"].cancel_event.is_set())
+        self.assertTrue(self.mp._cards["sw_fixed"].action_btn.isEnabled())
+
+        # 放行 beat_this 完成
+        release["beat_this"].set()
+        self.assertTrue(self._wait_until(lambda: not self.mp.is_downloading()))
+        self.assertTrue(self.mp.queue_panel.isHidden())
+
+    def test_multi_variant_card_allows_concurrent_sizes(self):
+        card = self.mp._group_cards["muscriptor_group"]
+        card.select_variant("muscriptor_small")
+        self.mp.refresh_all_statuses()
+        card.refresh_from_statuses(
+            statuses=card._last_statuses,
+            part_bytes_map=card._last_part_bytes,
+            downloading_ids={"muscriptor_small"},
+            default_variant_id=None,
+        )
+        card.apply_progress(
+            DownloadProgress("muscriptor_small", "small.safetensors", 3, 10, 1024**2, 2, "测试源", "正在下载...")
+        )
+        # 切换到同卡片内的 medium 版本，不能被强制弹回 small，且 medium 下载按钮必须可用
+        card.select_variant("muscriptor_medium")
+        self.assertEqual(card.active_model_id(), "muscriptor_medium")
+        self.assertTrue(card.action_btn.isEnabled())
+        self.assertIn("下载中", card.installed_variants_pill.text())
+        self.assertFalse(card.installed_variants_pill.isHidden())
 
     def install_small_pack(self):
         base = [

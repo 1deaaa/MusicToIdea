@@ -644,6 +644,8 @@ def handle_download_model(ctx: CommandContext, args: argparse.Namespace) -> Comm
                 "yaml_ready": (not spec.requires_yaml) or (models_dir / spec.yaml_filename).is_file(),
                 "cn_rtt_ms": probe["cn_rtt_ms"],
                 "global_rtt_ms": probe["global_rtt_ms"],
+                "cn_speed_mbps": probe.get("cn_speed_mbps"),
+                "global_speed_mbps": probe.get("global_speed_mbps"),
                 "selected_primary_route": probe["selected_primary"],
                 "candidate_urls": [{"route": lbl, "url": url} for lbl, url in probe["candidates"]],
                 "hardware_fit": hw_fit,

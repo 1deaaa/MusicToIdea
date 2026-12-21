@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "app": {
     "name": "Music2Idea",
     "subtitle": "",
@@ -15,6 +15,12 @@
     "require64Bit": true,
     "minDiskFreeGb": 6
   },
+  "network": {
+    "autoProbeEnabled": true,
+    "probeTimeoutMs": 3500,
+    "probeSampleBytes": 524288,
+    "officialLockHint": "已启用代理或身处海外时，锁定官方源通常更快更稳"
+  },
   "python": {
     "minor": "3.11",
     "archivePattern": "^cpython-({minor}\\.\\d+)\\+(\\d+)-x86_64-pc-windows-msvc-install_only\\.tar\\.gz$",
@@ -22,66 +28,163 @@
       {
         "name": "南京大学镜像",
         "type": "html_index",
+        "region": "cn",
         "url": "https://mirrors.nju.edu.cn/github-release/astral-sh/python-build-standalone/LatestRelease/"
       },
       {
         "name": "GitHub 官方源",
         "type": "github_release",
+        "region": "global",
         "url": "https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest"
       }
     ]
   },
+  "profiles": [
+    {
+      "id": "cuda132",
+      "label": "CUDA 13.2",
+      "badgeSuffix": "CUDA 13.2 加速",
+      "description": "SM75 及以上架构且驱动 >= 580",
+      "mode": "gpu",
+      "match": {
+        "hasNvidia": true,
+        "minSm": 75,
+        "minDriverMajor": 580,
+        "minCudaDriver": 13.0
+      }
+    },
+    {
+      "id": "cuda126",
+      "label": "CUDA 12.6",
+      "badgeSuffix": "CUDA 12.6 兼容加速",
+      "description": "SM50–SM74 老架构或驱动低于 580",
+      "mode": "gpu",
+      "match": {
+        "hasNvidia": true,
+        "minSm": 50,
+        "minCudaDriver": 12.0
+      }
+    },
+    {
+      "id": "cpu",
+      "label": "CPU",
+      "badgeSuffix": "CPU 兼容模式",
+      "description": "未检测到满足 SM50 与 CUDA 12 要求的显卡",
+      "mode": "cpu",
+      "match": {}
+    }
+  ],
   "installSteps": [
     {
-      "id": "torch-gpu",
-      "title": "安装核心计算引擎（CUDA 加速版）",
-      "hint": "检测到 NVIDIA 显卡，PyTorch CUDA 与 ONNX GPU 组件体积较大（约 3 GB），首次安装请耐心等待。",
-      "condition": "gpu",
+      "id": "torch-gpu-cuda132",
+      "title": "安装核心计算引擎（CUDA 13.2 加速版）",
+      "hint": "检测到 SM75+ 显卡且驱动满足 CUDA 13 要求，首次安装体积较大（约 3 GB），请耐心等待。",
+      "condition": "profile:cuda132",
       "type": "pip",
       "candidates": [
         {
           "name": "清华 + 阿里云镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cu132/",
           "args": [
             "-i", "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu118/",
-            "torch==2.4.1+cu118",
-            "torchaudio==2.4.1+cu118",
-            "torchvision==0.19.1+cu118",
-            "onnxruntime-gpu==1.22.0",
-            "nvidia-cublas-cu12",
-            "nvidia-cuda-runtime-cu12",
-            "nvidia-cufft-cu12",
-            "nvidia-cudnn-cu12"
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu132/",
+            "torch==2.15.0+cu132",
+            "torchaudio==2.11.1+cu132",
+            "onnxruntime-gpu==1.32.0",
+            "nvidia-cublas>=13.2,<13.3",
+            "nvidia-cuda-runtime>=13.2,<13.3",
+            "nvidia-cufft>=12.2,<12.3",
+            "nvidia-cudnn-cu13>=9.0,<10"
           ]
         },
         {
           "name": "阿里云镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cu132/",
           "args": [
             "-i", "https://mirrors.aliyun.com/pypi/simple/",
-            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu118/",
-            "torch==2.4.1+cu118",
-            "torchaudio==2.4.1+cu118",
-            "torchvision==0.19.1+cu118",
-            "onnxruntime-gpu==1.22.0",
-            "nvidia-cublas-cu12",
-            "nvidia-cuda-runtime-cu12",
-            "nvidia-cufft-cu12",
-            "nvidia-cudnn-cu12"
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu132/",
+            "torch==2.15.0+cu132",
+            "torchaudio==2.11.1+cu132",
+            "onnxruntime-gpu==1.32.0",
+            "nvidia-cublas>=13.2,<13.3",
+            "nvidia-cuda-runtime>=13.2,<13.3",
+            "nvidia-cufft>=12.2,<12.3",
+            "nvidia-cudnn-cu13>=9.0,<10"
           ]
         },
         {
           "name": "PyTorch 官方源",
+          "region": "global",
+          "probeUrl": "https://download.pytorch.org/whl/cu132/torch/",
           "args": [
-            "--index-url", "https://download.pytorch.org/whl/cu118",
+            "--index-url", "https://download.pytorch.org/whl/cu132",
             "--extra-index-url", "https://pypi.org/simple",
-            "torch==2.4.1+cu118",
-            "torchaudio==2.4.1+cu118",
-            "torchvision==0.19.1+cu118",
-            "onnxruntime-gpu==1.22.0",
-            "nvidia-cublas-cu12",
-            "nvidia-cuda-runtime-cu12",
-            "nvidia-cufft-cu12",
-            "nvidia-cudnn-cu12"
+            "torch==2.15.0+cu132",
+            "torchaudio==2.11.1+cu132",
+            "onnxruntime-gpu==1.32.0",
+            "nvidia-cublas>=13.2,<13.3",
+            "nvidia-cuda-runtime>=13.2,<13.3",
+            "nvidia-cufft>=12.2,<12.3",
+            "nvidia-cudnn-cu13>=9.0,<10"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "torch-gpu-cuda126",
+      "title": "安装核心计算引擎（CUDA 12.6 兼容版）",
+      "hint": "当前显卡为 SM50–SM74 老架构或驱动低于 580，自动选用 CUDA 12.6 兼容加速版（约 2.8 GB）。",
+      "condition": "profile:cuda126",
+      "type": "pip",
+      "candidates": [
+        {
+          "name": "清华 + 阿里云镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cu126/",
+          "args": [
+            "-i", "https://pypi.tuna.tsinghua.edu.cn/simple",
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu126/",
+            "torch==2.14.1+cu126",
+            "torchaudio==2.11.0+cu126",
+            "onnxruntime-gpu==1.26.0",
+            "nvidia-cublas-cu12>=12.6,<13",
+            "nvidia-cuda-runtime-cu12>=12.6,<13",
+            "nvidia-cufft-cu12>=11.0,<12",
+            "nvidia-cudnn-cu12>=9.0,<10"
+          ]
+        },
+        {
+          "name": "阿里云镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cu126/",
+          "args": [
+            "-i", "https://mirrors.aliyun.com/pypi/simple/",
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cu126/",
+            "torch==2.14.1+cu126",
+            "torchaudio==2.11.0+cu126",
+            "onnxruntime-gpu==1.26.0",
+            "nvidia-cublas-cu12>=12.6,<13",
+            "nvidia-cuda-runtime-cu12>=12.6,<13",
+            "nvidia-cufft-cu12>=11.0,<12",
+            "nvidia-cudnn-cu12>=9.0,<10"
+          ]
+        },
+        {
+          "name": "PyTorch 官方源",
+          "region": "global",
+          "probeUrl": "https://download.pytorch.org/whl/cu126/torch/",
+          "args": [
+            "--index-url", "https://download.pytorch.org/whl/cu126",
+            "--extra-index-url", "https://pypi.org/simple",
+            "torch==2.14.1+cu126",
+            "torchaudio==2.11.0+cu126",
+            "onnxruntime-gpu==1.26.0",
+            "nvidia-cublas-cu12>=12.6,<13",
+            "nvidia-cuda-runtime-cu12>=12.6,<13",
+            "nvidia-cufft-cu12>=11.0,<12",
+            "nvidia-cudnn-cu12>=9.0,<10"
           ]
         }
       ]
@@ -89,41 +192,44 @@
     {
       "id": "torch-cpu",
       "title": "安装核心计算引擎（CPU 兼容版）",
-      "hint": "正在安装轻量 CPU 兼容版 PyTorch 与 ONNX 运行时，适合无 NVIDIA 显卡环境。",
+      "hint": "正在安装轻量 CPU 兼容版 PyTorch 与 ONNX 运行时，适合无兼容 NVIDIA 显卡环境。",
       "condition": "cpu",
       "type": "pip",
       "candidates": [
         {
-          "name": "清华 + 官方 CPU 源",
+          "name": "清华 + 阿里云 CPU 镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cpu/",
           "args": [
             "-i", "https://pypi.tuna.tsinghua.edu.cn/simple",
-            "--extra-index-url", "https://download.pytorch.org/whl/cpu",
-            "torch==2.4.1+cpu",
-            "torchaudio==2.4.1+cpu",
-            "torchvision==0.19.1+cpu",
-            "onnxruntime==1.22.0"
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cpu/",
+            "torch==2.15.0+cpu",
+            "torchaudio==2.11.1+cpu",
+            "onnxruntime==1.32.0"
           ]
         },
         {
-          "name": "阿里云 + 官方 CPU 源",
+          "name": "阿里云 CPU 镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pytorch-wheels/cpu/",
           "args": [
             "-i", "https://mirrors.aliyun.com/pypi/simple/",
-            "--extra-index-url", "https://download.pytorch.org/whl/cpu",
-            "torch==2.4.1+cpu",
-            "torchaudio==2.4.1+cpu",
-            "torchvision==0.19.1+cpu",
-            "onnxruntime==1.22.0"
+            "--find-links", "https://mirrors.aliyun.com/pytorch-wheels/cpu/",
+            "torch==2.15.0+cpu",
+            "torchaudio==2.11.1+cpu",
+            "onnxruntime==1.32.0"
           ]
         },
         {
           "name": "PyTorch 官方 CPU 源",
+          "region": "global",
+          "probeUrl": "https://download.pytorch.org/whl/cpu/torch/",
           "args": [
             "--index-url", "https://download.pytorch.org/whl/cpu",
             "--extra-index-url", "https://pypi.org/simple",
-            "torch==2.4.1+cpu",
-            "torchaudio==2.4.1+cpu",
-            "torchvision==0.19.1+cpu",
-            "onnxruntime==1.22.0"
+            "torch==2.15.0+cpu",
+            "torchaudio==2.11.1+cpu",
+            "onnxruntime==1.32.0"
           ]
         }
       ]
@@ -137,14 +243,20 @@
       "candidates": [
         {
           "name": "清华 PyPI 镜像",
+          "region": "cn",
+          "probeUrl": "https://pypi.tuna.tsinghua.edu.cn/simple/pip/",
           "args": ["-i", "https://pypi.tuna.tsinghua.edu.cn/simple", "-r", "${BASE_DIR}\\requirements.txt"]
         },
         {
           "name": "阿里云 PyPI 镜像",
+          "region": "cn",
+          "probeUrl": "https://mirrors.aliyun.com/pypi/simple/pip/",
           "args": ["-i", "https://mirrors.aliyun.com/pypi/simple/", "-r", "${BASE_DIR}\\requirements.txt"]
         },
         {
           "name": "PyPI 官方源",
+          "region": "global",
+          "probeUrl": "https://pypi.org/simple/pip/",
           "args": ["-i", "https://pypi.org/simple", "-r", "${BASE_DIR}\\requirements.txt"]
         }
       ]

@@ -106,8 +106,55 @@ def get_part_file_path(model_id: str, models_dir: str | Path) -> Path:
     return get_model_target_dir(spec, root) / f"{spec.filename}.part"
 
 
+def _probe_route_metrics(url: str, timeout: float = 4.5, sample_bytes: int = 524_288) -> Dict[str, Any]:
+    """探测单个地址的连通性、首包耗时（TTFB）与小样本真实下行吞吐速率（剔除建连/跳转握手干扰）。"""
+    metrics: Dict[str, Any] = {
+        "reachable": False,
+        "ttfb_s": None,
+        "speed_bps": 0.0,
+        "sample_bytes": 0,
+    }
+    if not url:
+        return metrics
+
+    headers = {"User-Agent": _USER_AGENT}
+    if sample_bytes > 0:
+        headers["Range"] = f"bytes=0-{sample_bytes - 1}"
+
+    start = time.monotonic()
+    try:
+        with requests.get(
+            url,
+            headers=headers,
+            stream=True,
+            allow_redirects=True,
+            timeout=(timeout, timeout),
+        ) as resp:
+            if resp.status_code not in (200, 206):
+                return metrics
+
+            metrics["reachable"] = True
+            metrics["ttfb_s"] = time.monotonic() - start
+
+            if sample_bytes > 0:
+                downloaded = 0
+                transfer_start = time.monotonic()
+                for chunk in resp.iter_content(chunk_size=32_768):
+                    if not chunk:
+                        continue
+                    downloaded += len(chunk)
+                    elapsed = max(time.monotonic() - transfer_start, 0.005)
+                    metrics["sample_bytes"] = downloaded
+                    metrics["speed_bps"] = downloaded / elapsed
+                    if downloaded >= sample_bytes or elapsed >= timeout:
+                        break
+    except requests.RequestException:
+        pass
+    return metrics
+
+
 def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
-    """探测单个地址的连通性与响应耗时（秒），不可用时返回 None。"""
+    """探测单个地址的连通性与首包响应耗时（秒），不可用时返回 None。"""
     headers = {"User-Agent": _USER_AGENT}
     start = time.monotonic()
     try:
@@ -126,8 +173,32 @@ def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:
     return None
 
 
+def _select_faster_route(cn_metrics: Dict[str, Any], global_metrics: Dict[str, Any]) -> bool:
+    """比较国内镜像与官方源探测结果，返回是否应优先使用官方源（无任何偏向国内的硬编码阈值）。"""
+    cn_ok = bool(cn_metrics.get("reachable"))
+    gl_ok = bool(global_metrics.get("reachable"))
+    if gl_ok and not cn_ok:
+        return True
+    if cn_ok and not gl_ok:
+        return False
+    if not cn_ok and not gl_ok:
+        return False
+
+    min_sample = 32 * 1024
+    cn_bps = float(cn_metrics.get("speed_bps") or 0.0) if int(cn_metrics.get("sample_bytes") or 0) >= min_sample else 0.0
+    gl_bps = float(global_metrics.get("speed_bps") or 0.0) if int(global_metrics.get("sample_bytes") or 0) >= min_sample else 0.0
+    if cn_bps > 0.0 and gl_bps > 0.0:
+        return gl_bps > cn_bps
+
+    cn_rtt = cn_metrics.get("ttfb_s")
+    gl_rtt = global_metrics.get("ttfb_s")
+    if gl_rtt is not None and cn_rtt is not None:
+        return float(gl_rtt) < float(cn_rtt)
+    return gl_rtt is not None and cn_rtt is None
+
+
 def probe_model_routes(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> Dict[str, Any]:
-    """探测并生成指定模型的候选下载线路及双端延迟信息。"""
+    """探测并生成指定模型的候选下载线路及双端延迟与吞吐速率信息。"""
     cn_label = "国内镜像"
     global_label = "官方源"
     cn_entries = [(cn_label, url) for url in spec.cn_urls]
@@ -138,6 +209,8 @@ def probe_model_routes(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> Dict[st
             "route_mode": route_mode,
             "cn_rtt_ms": None,
             "global_rtt_ms": None,
+            "cn_speed_mbps": None,
+            "global_speed_mbps": None,
             "selected_primary": cn_label if cn_entries else None,
             "candidates": cn_entries,
         }
@@ -146,32 +219,39 @@ def probe_model_routes(spec: ModelSpec, route_mode: str = ROUTE_AUTO) -> Dict[st
             "route_mode": route_mode,
             "cn_rtt_ms": None,
             "global_rtt_ms": None,
+            "cn_speed_mbps": None,
+            "global_speed_mbps": None,
             "selected_primary": global_label if global_entries else None,
             "candidates": global_entries,
         }
 
-    # 智能双线模式：并发快速探测双端延迟，响应更快的一方排在最前，另一方作为自动回退
+    # 智能双线模式：并发测速（优先比较剔除握手延迟后的真实下行吞吐速率，无样本时比较 TTFB；去除 150ms 国内偏向）
     cn_probe = spec.cn_urls[0] if spec.cn_urls else ""
     global_probe = spec.global_urls[0] if spec.global_urls else ""
 
-    cn_rtt: Optional[float] = None
-    global_rtt: Optional[float] = None
+    cn_metrics: Dict[str, Any] = {"reachable": False, "ttfb_s": None, "speed_bps": 0.0, "sample_bytes": 0}
+    global_metrics: Dict[str, Any] = {"reachable": False, "ttfb_s": None, "speed_bps": 0.0, "sample_bytes": 0}
     if cn_probe or global_probe:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            cn_future = pool.submit(_head_latency, cn_probe) if cn_probe else None
-            global_future = pool.submit(_head_latency, global_probe) if global_probe else None
-            cn_rtt = cn_future.result() if cn_future else None
-            global_rtt = global_future.result() if global_future else None
+            cn_future = pool.submit(_probe_route_metrics, cn_probe) if cn_probe else None
+            global_future = pool.submit(_probe_route_metrics, global_probe) if global_probe else None
+            cn_metrics = cn_future.result() if cn_future else cn_metrics
+            global_metrics = global_future.result() if global_future else global_metrics
 
-    if global_rtt is not None and (cn_rtt is None or global_rtt + 0.15 < cn_rtt):
-        candidates = global_entries + cn_entries
-    else:
-        candidates = cn_entries + global_entries
+    prefer_global = _select_faster_route(cn_metrics, global_metrics)
+    candidates = (global_entries + cn_entries) if prefer_global else (cn_entries + global_entries)
+
+    cn_rtt = cn_metrics.get("ttfb_s")
+    gl_rtt = global_metrics.get("ttfb_s")
+    cn_bps = float(cn_metrics.get("speed_bps") or 0.0) if int(cn_metrics.get("sample_bytes") or 0) >= 32 * 1024 else 0.0
+    gl_bps = float(global_metrics.get("speed_bps") or 0.0) if int(global_metrics.get("sample_bytes") or 0) >= 32 * 1024 else 0.0
 
     return {
         "route_mode": route_mode,
-        "cn_rtt_ms": round(cn_rtt * 1000.0, 1) if cn_rtt is not None else None,
-        "global_rtt_ms": round(global_rtt * 1000.0, 1) if global_rtt is not None else None,
+        "cn_rtt_ms": round(float(cn_rtt) * 1000.0, 1) if cn_rtt is not None else None,
+        "global_rtt_ms": round(float(gl_rtt) * 1000.0, 1) if gl_rtt is not None else None,
+        "cn_speed_mbps": round(cn_bps / (1024.0 * 1024.0), 2) if cn_bps > 0 else None,
+        "global_speed_mbps": round(gl_bps / (1024.0 * 1024.0), 2) if gl_bps > 0 else None,
         "selected_primary": candidates[0][0] if candidates else None,
         "candidates": candidates,
     }
@@ -285,8 +365,15 @@ def _extract_zip_onnx_archive(
             shutil.rmtree(staging, ignore_errors=True)
 
 
-def _ensure_companion_files(spec: ModelSpec, target_dir: Path, route_mode: str, log_cb: Optional[LogCallback]) -> None:
-    """下载或补齐模型同级辅助文件（如 MuScriptor 的 config.json）。"""
+def _ensure_companion_files(
+    spec: ModelSpec,
+    target_dir: Path,
+    route_mode: str,
+    log_cb: Optional[LogCallback],
+    *,
+    prefer_global: bool = False,
+) -> None:
+    """下载或补齐模型同级辅助文件（如 MuScriptor 的 config.json），沿用主权重胜出线路顺序。"""
     if not spec.companion_files:
         return
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -294,7 +381,14 @@ def _ensure_companion_files(spec: ModelSpec, target_dir: Path, route_mode: str, 
         dest = target_dir / rel_name
         if dest.is_file() and dest.stat().st_size > 0:
             continue
-        urls = list(cn_urls if route_mode == ROUTE_CN_MIRROR else (global_urls if route_mode == ROUTE_GLOBAL else cn_urls + global_urls))
+        if route_mode == ROUTE_CN_MIRROR:
+            urls = list(cn_urls)
+        elif route_mode == ROUTE_GLOBAL:
+            urls = list(global_urls)
+        elif prefer_global:
+            urls = list(global_urls) + list(cn_urls)
+        else:
+            urls = list(cn_urls) + list(global_urls)
         fetched = False
         for url in urls:
             try:
@@ -392,7 +486,10 @@ def download_model(
         if resume_offset >= spec.size_bytes:
             ok, _ = _validate_single_file(spec, part_path, verify_onnx=True)
             if ok:
-                final_out = _finalize_downloaded_part(spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb)
+                final_out = _finalize_downloaded_part(
+                spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb,
+                prefer_global=(route_label == "官方源"),
+            )
                 if log_cb:
                     log_cb(f"[模型] 已从完整缓存恢复并就绪: {spec.filename}")
                 return final_out
@@ -457,7 +554,10 @@ def download_model(
                 part_path.unlink(missing_ok=True)
                 raise RuntimeError(f"下载内容校验未通过: {reason}")
 
-            final_out = _finalize_downloaded_part(spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb)
+            final_out = _finalize_downloaded_part(
+                spec, part_path, status.ckpt_path, target_dir, root, route_mode, log_cb,
+                prefer_global=(route_label == "官方源"),
+            )
             if progress_cb:
                 final_size = final_out.stat().st_size if final_out.is_file() else spec.size_bytes
                 progress_cb(
@@ -497,6 +597,8 @@ def _finalize_downloaded_part(
     models_root: Path,
     route_mode: str,
     log_cb: Optional[LogCallback],
+    *,
+    prefer_global: bool = False,
 ) -> Path:
     """将校验合格的 .part 文件原子部署为最终可用的模型路径。"""
     if spec.model_format == "zip_onnx":
@@ -508,7 +610,7 @@ def _finalize_downloaded_part(
     os.replace(part_path, dest_path)
 
     if spec.model_format == "safetensors":
-        _ensure_companion_files(spec, target_dir, route_mode, log_cb)
+        _ensure_companion_files(spec, target_dir, route_mode, log_cb, prefer_global=prefer_global)
 
     if spec.category == CATEGORY_SEPARATION:
         auto_register_models(models_root)

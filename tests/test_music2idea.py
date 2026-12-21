@@ -175,11 +175,35 @@ class DownloaderTests(unittest.TestCase):
         global_only = build_candidate_urls(spec, ROUTE_GLOBAL)
         self.assertTrue(all("huggingface.co" in u for _, u in global_only))
 
-        with mock.patch("core.downloader._head_latency", side_effect=[1.5, 0.2]):
+        # 吞吐速率优先：即使官方源首包延迟更高，只要真实下载速率更快就应选中官方源（且无 150ms 偏向）
+        with mock.patch(
+            "core.downloader._probe_route_metrics",
+            side_effect=[
+                {"reachable": True, "ttfb_s": 0.08, "speed_bps": 1_500_000.0, "sample_bytes": 524_288},
+                {"reachable": True, "ttfb_s": 0.35, "speed_bps": 8_000_000.0, "sample_bytes": 524_288},
+            ],
+        ):
             auto_urls = build_candidate_urls(spec, ROUTE_AUTO)
             self.assertIn("huggingface.co", auto_urls[0][1])
 
-        with mock.patch("core.downloader._head_latency", side_effect=[0.1, 2.0]):
+        # 无吞吐样本时直接比 TTFB，去掉原有 150ms 国内偏向（官方源快 50ms 也应胜出）
+        with mock.patch(
+            "core.downloader._probe_route_metrics",
+            side_effect=[
+                {"reachable": True, "ttfb_s": 0.25, "speed_bps": 0.0, "sample_bytes": 0},
+                {"reachable": True, "ttfb_s": 0.20, "speed_bps": 0.0, "sample_bytes": 0},
+            ],
+        ):
+            auto_urls_ttfb = build_candidate_urls(spec, ROUTE_AUTO)
+            self.assertIn("huggingface.co", auto_urls_ttfb[0][1])
+
+        with mock.patch(
+            "core.downloader._probe_route_metrics",
+            side_effect=[
+                {"reachable": True, "ttfb_s": 0.10, "speed_bps": 5_000_000.0, "sample_bytes": 524_288},
+                {"reachable": True, "ttfb_s": 0.40, "speed_bps": 1_000_000.0, "sample_bytes": 524_288},
+            ],
+        ):
             auto_urls_cn = build_candidate_urls(spec, ROUTE_AUTO)
             self.assertIn("hf-mirror.com", auto_urls_cn[0][1])
 
@@ -233,7 +257,10 @@ class DownloaderTests(unittest.TestCase):
             with (
                 mock.patch.dict("core.model_catalog.MODEL_SPECS", {"leap_xe": patched_spec}),
                 mock.patch.dict("core.downloader.MODEL_SPECS", {"leap_xe": patched_spec}),
-                mock.patch("core.downloader._head_latency", return_value=0.1),
+                mock.patch(
+                    "core.downloader._probe_route_metrics",
+                    return_value={"reachable": True, "ttfb_s": 0.1, "speed_bps": 2_000_000.0, "sample_bytes": 524_288},
+                ),
                 mock.patch("core.downloader.requests.get", side_effect=fake_get),
             ):
                 out = download_model("leap_xe", mdir, route_mode=ROUTE_AUTO)

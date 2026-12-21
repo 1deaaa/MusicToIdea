@@ -60,8 +60,8 @@ def ensure_ort_cuda_dlls() -> None:
         import onnxruntime as ort
 
         if hasattr(ort, "preload_dlls"):
-            # 若进程内 PyTorch 已载入 cuDNN 9（如 torch 2.4+cu118 自带 cuDNN 9.1），严禁再加载
-            # site-packages/nvidia/cudnn/bin 中不同小版本的 cudnn*_9.dll，仅预加载 CUDA 12 运行库！
+            # 若进程内 PyTorch 已载入 cuDNN 9（CUDA 11.8/12.x/13.x 均自带 cudnn64_9.dll），严禁再加载
+            # site-packages/nvidia/cudnn/bin 中不同小版本的 cudnn*_9.dll，仅预加载对应 CUDA 运行库。
             need_cudnn = not _is_cudnn9_already_loaded()
             with (
                 suppress_windows_dll_error_dialogs(),

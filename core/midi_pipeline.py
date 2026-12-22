@@ -1419,13 +1419,16 @@ def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
 
 def _load_muscriptor_model(weights_path: Path, device: str, dtype: torch.dtype):
     """在 CPU 完成权重加载和类型转换，再将单份模型送入 CUDA。"""
-    from muscriptor import TranscriptionModel
+    from core.midi.muscriptor_loader import load_cpu
 
-    if torch.device(device).type != "cuda":
+    target = torch.device(device)
+    if target.type not in ("cuda", "cpu"):
+        from muscriptor import TranscriptionModel
         return TranscriptionModel.load_model(weights_path=weights_path, device=device, dtype=dtype)
 
-    model = TranscriptionModel.load_model(weights_path=weights_path, device="cpu", dtype=dtype)
-    target = torch.device(device)
+    model = load_cpu(weights_path, dtype)
+    if target.type == "cpu":
+        return model
     model._model.to(target)
     # muscriptor 0.4.0 的条件编码器另外保存设备，Module.to 不会更新这些字段。
     model._device = target

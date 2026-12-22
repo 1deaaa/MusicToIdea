@@ -66,6 +66,132 @@ class FastScoreTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "覆盖"):
                 handle_transcribe(None, Namespace(audio=path, out=Path(root)))
 
+    def test_follow_five_beats_trusts_stable_downbeats(self):
+        beats = np.arange(100) * .5
+        grid = estimate_master_tempo_from_beats(beats, beats[2::5], tempo_mode="follow")
+        self.assertEqual(grid.beats_per_bar, 5)
+        self.assertEqual(grid.meters, ((0., 2, 4), (2., 5, 4)))
+
+    def test_follow_five_beats_requires_repetition_and_consistent_bass_phase(self):
+        from core.midi.meter import five_beat_grid
+
+        beats = np.arange(200) * .4
+        time = np.arange(6400) / 16000
+        def phrase(phase):
+            freqs = np.roll([84, 330, 478, 625, 775], phase)
+            return np.tile(np.sin(2 * np.pi * freqs[:, None] * time).ravel(), 10)
+
+        wave = np.tile(phrase(1), 4)
+        incomplete = np.delete(beats, np.arange(12, 198, 13))
+        grid = estimate_master_tempo_from_beats(
+            incomplete, incomplete, tempo_mode="follow", waveform=wave
+        )
+        self.assertEqual(grid.beats_per_bar, 5)
+        self.assertEqual(grid.meters, ((0., 1, 4), (1., 5, 4)))
+        restored, downbeats = five_beat_grid(incomplete, incomplete, wave, 16000)
+        np.testing.assert_allclose(restored, beats)
+        np.testing.assert_allclose(downbeats, beats[1::5])
+        self.assertIsNone(five_beat_grid(beats, beats[::4], wave, 16000))
+        self.assertIsNone(five_beat_grid(beats, beats, np.zeros_like(wave), 16000))
+        mixed = np.tile(np.r_[phrase(1), phrase(2)], 2)
+        self.assertIsNone(five_beat_grid(beats, beats, mixed, 16000))
+        self.assertEqual(estimate_master_tempo_from_beats(beats, waveform=wave).beats_per_bar, 4)
+
+    def test_follow_repeated_double_time(self):
+        ticks = np.arange(480)
+        # 每段先以慢拍开始，再把八分音符也检出为拍点。
+        beats = ticks[((ticks % 160) >= 56) | (ticks % 2 == 0)] * .5
+        downbeats = beats[::4]
+        grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode="follow")
+        self.assertEqual(grid.bpm, 60)
+        self.assertEqual(grid.beats_per_bar, 4)
+        self.assertEqual(estimate_master_tempo_from_beats(beats, downbeats).bpm, 120)
+        self.assertEqual(estimate_master_tempo_from_beats(beats, tempo_mode="follow").bpm, 120)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "meter.mid"
+            track = SimpleNamespace(name="p", program=0, is_drum=False, notes=[(238.25, 239.5, 62, 91)])
+            export_canonical_tracks_to_midi(
+                _canonical_tracks(SimpleNamespace(tracks=[track])), path, tempo_grid=grid
+            )
+            score = pretty_midi.PrettyMIDI(str(path))
+            np.testing.assert_allclose(score.get_downbeats(), np.arange(0, 240, 4))
+            self.assertAlmostEqual(score.instruments[0].notes[0].start, 238.25, delta=.002)
+
+    def test_follow_folded_tempo_retains_pickup_and_note_times(self):
+        for raw, stride, expected, pickup in ((220, 4, 220, 2), (220, 8, 110, 1), (55, 2, 110, 2)):
+            beats = np.arange(128) * 60 / raw + .14
+            downbeats = beats[1::stride]
+            grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode="follow")
+            self.assertEqual(grid.bpm, expected)
+            self.assertEqual(grid.meters, ((0, pickup, 4), (pickup, 4, 4)))
+            self.assertEqual(estimate_master_tempo_from_beats(beats, downbeats).bpm, 110)
+            with TemporaryDirectory() as root:
+                path = Path(root) / "scaled.mid"
+                track = SimpleNamespace(name="p", program=0, is_drum=False, notes=[(.27, 13.78, 62, 91)])
+                export_canonical_tracks_to_midi(
+                    _canonical_tracks(SimpleNamespace(tracks=[track])), path, tempo_grid=grid
+                )
+                score = pretty_midi.PrettyMIDI(str(path))
+                np.testing.assert_allclose(score.get_downbeats()[1:5], downbeats[:4], atol=.002)
+                note = score.instruments[0].notes[0]
+                np.testing.assert_allclose([note.start, note.end], [.27, 13.78], atol=.002)
+
+    def test_follow_folded_tempo_rejects_uncertain_phase(self):
+        beats = np.arange(128) * 60 / 220 + .14
+        shifted = beats[1::4].copy()
+        shifted[16:] += .12
+        for downbeats in ([], beats[1:24:4], shifted):
+            grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode="follow")
+            self.assertEqual(grid.bpm, 110)
+            self.assertFalse(grid.meters)
+            self.assertEqual(grid.tempo_changes, ((0., 110.),))
+
+    def test_follow_preserves_fast_song_with_one_slow_intro(self):
+        ticks = np.arange(480)
+        beats = ticks[(ticks >= 160) | (ticks % 2 == 0)] * .5
+        grid = estimate_master_tempo_from_beats(beats, beats[::4], tempo_mode="follow")
+        self.assertEqual(grid.bpm, 120)
+
+    def test_follow_pickup_requires_consistent_downbeats(self):
+        beats = np.arange(100) * .5
+        downbeats = beats[3::4]
+        grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode="follow")
+        self.assertEqual(grid.meters, ((0, 3, 4), (3, 4, 4)))
+        self.assertFalse(estimate_master_tempo_from_beats(beats, downbeats).meters)
+        for ambiguous in (downbeats[:5], beats[::4], np.r_[downbeats[:12], beats[48::4]]):
+            self.assertFalse(estimate_master_tempo_from_beats(beats, ambiguous, tempo_mode="follow").meters)
+        with TemporaryDirectory() as root:
+            path = Path(root) / "pickup.mid"
+            track = SimpleNamespace(name="p", program=0, is_drum=False, notes=[(.25, 49.75, 62, 91)])
+            export_canonical_tracks_to_midi(
+                _canonical_tracks(SimpleNamespace(tracks=[track])), path, tempo_grid=grid
+            )
+            score = pretty_midi.PrettyMIDI(str(path))
+            np.testing.assert_allclose(score.get_downbeats(), np.r_[0., downbeats])
+            self.assertAlmostEqual(score.instruments[0].notes[0].start, .25)
+
+    def test_follow_short_bar_requires_stable_sections(self):
+        beats = np.arange(90) * .5
+        downbeats = np.r_[beats[:41:4], beats[42::4]]
+        grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode="follow")
+        self.assertEqual(grid.meters, ((0, 4, 4), (40, 2, 4), (42, 4, 4)))
+        partial = estimate_master_tempo_from_beats(beats, downbeats[:16], tempo_mode="follow")
+        self.assertFalse(partial.meters)
+        ambiguous = np.r_[beats[:41:4], beats[42:50:2], beats[50::4]]
+        grid = estimate_master_tempo_from_beats(beats, ambiguous, tempo_mode="follow")
+        self.assertFalse(grid.meters)
+
+    def test_sparse_beats_need_independent_bar_evidence(self):
+        from core.midi.tempo import _follow_sparse_beats
+
+        beats = np.arange(120) * .5
+        sparse = beats[(np.arange(120) % 14 < 4) | (np.arange(120) % 2 == 0)]
+        self.assertFalse(_follow_sparse_beats(sparse, beats[::8], 120, 4))
+        self.assertFalse(_follow_sparse_beats(sparse, [], 120, 4))
+        changes = _follow_sparse_beats(sparse, beats[::4], 120, 4)
+        self.assertTrue(changes)
+        self.assertTrue(all(rate == 120 for _, rate in changes))
+
     def test_grid_phase_and_drift(self):
         beats = np.arange(100) * 0.5
         steady = estimate_master_tempo_from_beats(beats, tempo_mode="follow")

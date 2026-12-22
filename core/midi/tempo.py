@@ -17,6 +17,7 @@ from typing import Callable, List, Optional, Sequence, Tuple
 import numpy as np
 import torch
 
+from core.midi.meter import five_beat_grid
 from core.midi.schema import MasterTempoGrid
 
 
@@ -219,6 +220,37 @@ def _build_conservative_dynamic_tempo(
     return tuple(changes) if len(changes) >= 2 else ()
 
 
+def _half_time_grid(
+    beats: np.ndarray, downbeats: np.ndarray, bpm: float, bar: int,
+) -> Optional[np.ndarray]:
+    """快慢拍反复交替时，用跨段稳定的下拍相位验证慢拍网格。"""
+    if bpm / 2 < _PREFERRED_BPM_MIN or len(downbeats) < 8:
+        return None
+    period = 120.0 / bpm
+    tolerance = min(.07, period * .1)
+    gaps = np.diff(beats)
+    slow = np.flatnonzero(abs(gaps - period) <= tolerance)
+    if len(slow) < max(2 * bar, .15 * len(gaps)):
+        return None
+    # 单次减速、零星漏拍和真正的快歌前奏均不足以改写整曲。
+    runs = np.split(slow, np.flatnonzero(np.diff(slow) > 1) + 1)
+    if sum(len(run) >= bar for run in runs) < 2:
+        return None
+    if np.count_nonzero(abs(np.diff(downbeats) - bar * period) <= 2 * tolerance) < 3:
+        return None
+    phase = np.angle(np.mean(np.exp(2j * np.pi * downbeats / period))) * period / (2 * np.pi)
+
+    def aligned(times):
+        return abs((times - phase + period / 2) % period - period / 2) <= tolerance
+
+    if aligned(downbeats).mean() < .9 or aligned(beats[slow]).mean() < .9:
+        return None
+    matched = beats[aligned(beats)]
+    # 同一网格落点的重复检测只计一次，防止少数稠密段代替整曲支持。
+    covered = np.unique(np.rint((matched - phase) / period)).size
+    return matched if covered >= .8 * (beats[-1] - beats[0]) / period else None
+
+
 def _follow_beats(beats: np.ndarray, bpm: float, bar: int, steady: bool) -> Tuple[Tuple[float, float], ...]:
     """按小节实际跨度反算拍速，避免将局部中位数的误差累计至曲尾。"""
     period = 60.0 / bpm
@@ -261,11 +293,104 @@ def _follow_beats(beats: np.ndarray, bpm: float, bar: int, steady: bool) -> Tupl
     return tuple(changes)
 
 
+def _follow_meters(
+    downbeats: np.ndarray, changes: Tuple[Tuple[float, float], ...], bar: int,
+) -> Tuple[Tuple[float, int, int], ...]:
+    """用短小节对齐稳定的下拍段落，不移动音符或改写速度。"""
+    if len(downbeats) < 8:
+        return ()
+    starts, rates = np.asarray(changes).T
+    offsets = np.r_[0., np.cumsum(np.diff(starts) * rates[:-1] / 60)]
+    segments = np.searchsorted(starts, downbeats, side="right") - 1
+    beats = offsets[segments] + (downbeats - starts[segments]) * rates[segments] / 60
+    nearest = np.rint(beats)
+    valid = (beats >= 0) & (abs(beats - nearest) <= .12)
+    anchors = np.unique(nearest[valid].astype(int))
+    votes = np.bincount(anchors % bar, minlength=bar)
+    pickup = int(votes.argmax())
+    if pickup and votes[pickup] >= .8 * len(downbeats):
+        return ((0., pickup, 4), (float(pickup), bar, 4))
+    # 四拍曲中途插入短小节时，后面整段的强拍都会偏移。两侧必须各有
+    # 至少八个连续、等距的下拍。只对齐后续段落，不猜测复杂拍号。
+    if bar != 4:
+        return ()
+    runs = np.split(anchors, np.flatnonzero(np.diff(anchors) != bar) + 1)
+    starts = [int(run[0]) for run in runs if len(run) >= 8]
+    if not starts or starts[0] % bar:
+        return ()
+    meters = [(0., bar, 4)]
+    for start in starts[1:]:
+        shift = int((start - meters[-1][0]) % bar)
+        # 恒速段若曾连续把半小节都报成下拍，恢复四拍时两种相位同样合理。
+        # 此处只允许回归原网格，避免整段尾奏错半小节。
+        if shift == 2 and start % bar and len(changes) <= 2:
+            recent = anchors[(anchors <= start) & (anchors >= start - 2 * bar)]
+            if len(recent) == 5 and np.all(np.diff(recent) == 2):
+                continue
+        if shift in (2, 3):
+            meters.extend(((float(start - shift), shift, 4), (float(start), bar, 4)))
+    return tuple(meters) if len(meters) > 1 else ()
+
+
+def _follow_sparse_beats(beats, downbeats, bpm, bar):
+    """跟拍因隔拍检测而失去连续段时，按已确认的小节跨度补回中间拍。"""
+    period = 60. / bpm
+    gaps = np.diff(beats)
+    missing = abs(gaps - 2 * period) < .16 * period
+    regular = abs(gaps - period) < .16 * period
+    bars = abs(np.diff(downbeats) - bar * period) < .25 * period
+    if (missing.mean() < .5 or regular.mean() < .2 or bars.sum() < 8
+            or bars.sum() < .5 * len(downbeats)):
+        return ()
+    expanded = np.sort(np.r_[beats, beats[:-1][missing] + gaps[missing] / 2])
+    return _follow_beats(expanded, bpm, bar, False)
+
+
+def _follow_scaled_grid(beats, downbeats, bpm, bar, scale):
+    """倍频折算后按稳定下拍恢复起拍位置，保留连续且明确的快四拍。"""
+    if scale not in (.5, 2.) or len(downbeats) < 8:
+        return None
+    period = 60. / bpm
+    # 只在原始快拍连续、下拍组成四拍小节时撤销折半。稀疏的倍速段沿用主速度。
+    if (scale == .5 and bar == 2 and bpm * 2 <= 300
+            and np.mean(abs(np.diff(beats) - period / 2) < .1 * period) >= .9):
+        bpm *= 2
+        bar = 4
+        period /= 2
+    regular = abs(np.diff(downbeats) - bar * period) < .2 * period
+    if regular.mean() < .6:
+        return None
+    phase = np.angle(np.mean(np.exp(2j * np.pi * downbeats / period))) * period / (2 * np.pi)
+
+    def aligned(times):
+        error = (times - phase + period / 2) % period - period / 2
+        return abs(error) <= min(.06, .15 * period)
+
+    # 折半时原拍列中每隔一拍应对齐；加倍时原有拍点都应对齐。
+    if aligned(downbeats).mean() < .85 or aligned(beats).mean() < (.45 if scale == .5 else .85):
+        return None
+    # 只用前后都构成完整小节的下拍投票，避免零星误检改变弱起。
+    centers = downbeats[1:-1][regular[:-1] & regular[1:]]
+    changes = _follow_beats(downbeats, bpm, bar, True)
+    if changes:
+        # 有弱起时在第一个完整小节前结束相位校正，避免首个下拍仍有半拍偏差。
+        meters = _follow_meters(centers, changes, bar)
+        if meters and meters[0][1] < bar:
+            pickup = meters[0][1]
+            end = pickup * period + phase
+            initial = 60. * pickup / end
+            if initial <= 300:
+                changes = ((0., initial), (end, bpm))
+    return bpm, bar, changes, centers
+
+
 def estimate_master_tempo_from_beats(
     beats: Sequence[float],
     downbeats: Sequence[float] = (),
     *,
     tempo_mode: str = TEMPO_MODE_STEADY,
+    waveform: Optional[np.ndarray] = None,
+    sr: int = 16000,
 ) -> MasterTempoGrid:
     """根据拍点与下拍时刻序列估算整首曲目的鲁棒 MasterTempoGrid（纯 NumPy，可离线单测）。"""
     b = np.asarray(beats, dtype=float)
@@ -309,13 +434,34 @@ def estimate_master_tempo_from_beats(
     first_downbeat = float(db[0]) if db.size else float(b[0])
 
     mode = (tempo_mode or TEMPO_MODE_STEADY).lower()
-    if mode == TEMPO_MODE_FOLLOW and total_scale == 1:
-        changes = _follow_beats(b, final_bpm, beats_per_bar, inlier_ratio >= 0.72)
-        if changes:
-            return MasterTempoGrid(
-                bpm=final_bpm, beats_per_bar=beats_per_bar, first_downbeat=first_downbeat,
-                steady=False, tempo_changes=changes, inlier_ratio=inlier_ratio, source="beat_this_follow",
-            )
+    if mode == TEMPO_MODE_FOLLOW:
+        if total_scale == 1:
+            five = five_beat_grid(b, db, waveform, sr)
+            if five is not None:
+                b, db = five
+                beats_per_bar = 5
+                first_downbeat = float(db[0])
+            slow = _half_time_grid(b, db, final_bpm, beats_per_bar) if five is None else None
+            if slow is not None:
+                b = slow
+                final_bpm /= 2
+                _, _, inlier_ratio = _ransac_constant_tempo(b, 60.0 / final_bpm)
+            changes = _follow_beats(b, final_bpm, beats_per_bar, inlier_ratio >= 0.72)
+            if not changes and inlier_ratio < .72:
+                changes = _follow_sparse_beats(b, db, final_bpm, beats_per_bar)
+        else:
+            scaled = _follow_scaled_grid(b, db, final_bpm, beats_per_bar, total_scale)
+            if scaled is None:
+                changes, db = (), np.array([])
+            else:
+                final_bpm, beats_per_bar, changes, db = scaled
+        timeline = changes or ((0., final_bpm),)
+        return MasterTempoGrid(
+            bpm=final_bpm, beats_per_bar=beats_per_bar, first_downbeat=first_downbeat,
+            steady=not changes, tempo_changes=timeline, inlier_ratio=inlier_ratio,
+            source="beat_this_follow" if changes else "beat_this_steady",
+            meters=_follow_meters(db, timeline, beats_per_bar),
+        )
     if mode == TEMPO_MODE_DYNAMIC and inlier_ratio < 0.72:
         changes = _build_conservative_dynamic_tempo(b, final_bpm, beats_per_bar, total_scale)
         if changes:
@@ -367,7 +513,9 @@ def estimate_master_tempo(
         with _local_beat_this_guard(models_dir, log_cb=log_cb):
             tracker = Audio2Beats(checkpoint_path="final0", device=device, dbn=False)
             beats, downbeats = tracker(np.asarray(audio_waveform_16k, dtype=np.float32), int(sr))
-        grid = estimate_master_tempo_from_beats(beats, downbeats, tempo_mode=tempo_mode)
+        grid = estimate_master_tempo_from_beats(
+            beats, downbeats, tempo_mode=tempo_mode, waveform=audio_waveform_16k, sr=sr,
+        )
         if log_cb:
             mode_tag = "恒速锁拍" if grid.steady else f"平滑变速({len(grid.tempo_changes)}段)"
             log_cb(

@@ -578,7 +578,9 @@ class PySide6UITests(unittest.TestCase):
             with mock.patch.dict("core.model_catalog.MODEL_SPECS", {"sw_fixed": patched_sw}):
                 win = MainWindow(base_dir=root, models_dir=mdir, hw_info=hw)
                 try:
-                    self.assertTrue(win.workspace_page.empty_model_banner.isHidden())
+                    # 分离组件已就绪，空音源目录仍应单独提示试听所需的音源。
+                    self.assertFalse(win.workspace_page.empty_model_banner.isHidden())
+                    self.assertIn("尚未下载 MIDI 试听音源", win.workspace_page.empty_model_banner_label.text())
                     self.assertEqual(win.workspace_page._selected_mode_id, "six_stem_direct")
                     self.assertIn("分离", win.header_model_pill.text())
 

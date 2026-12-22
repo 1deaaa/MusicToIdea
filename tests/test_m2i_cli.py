@@ -585,7 +585,11 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 self.assertEqual(r_detail.data["models"][0]["config_requirements"]["fits_current_hardware"], "tight_or_exceed")
 
             # 3) --probe-only 走智能双线并发测速探测链路（不写入文件）
-            with mock.patch("core.downloader._head_latency", side_effect=[1.8, 0.2]):
+            def probe(url):
+                # 并发探测的执行顺序不固定，按线路返回首字节耗时。
+                return {"reachable": True, "ttfb_s": .2 if url in MODEL_SPECS["leap_xe"].global_urls else 1.8}
+
+            with mock.patch("core.downloader._probe_route_metrics", side_effect=probe):
                 r_probe = run_cli(
                     ["download-model", "leap_xe", "--models-dir", str(mdir), "--probe-only", "--no-hw"],
                     repo_root=root,
@@ -639,7 +643,7 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 mock.patch.dict("core.model_catalog.MODEL_SPECS", patched_specs),
                 mock.patch.dict("core.downloader.MODEL_SPECS", patched_specs),
                 mock.patch.dict("core.m2i.commands.models_cmd.MODEL_SPECS", patched_specs),
-                mock.patch("core.downloader._head_latency", return_value=0.1),
+                mock.patch("core.downloader._probe_route_metrics", return_value={"reachable": True, "ttfb_s": .1}),
                 mock.patch("core.downloader.requests.get", side_effect=lambda url, **kw: FakeStreamResp(
                     weights if "safetensors" in url else ckpt_bytes
                 )),
@@ -665,7 +669,7 @@ class M2iCliAndLiveBridgeTests(unittest.TestCase):
                 mock.patch.dict("core.model_catalog.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
                 mock.patch.dict("core.downloader.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
                 mock.patch.dict("core.m2i.commands.models_cmd.MODEL_SPECS", {"sgm_yamaha_grand_sf2": patched_sf}),
-                mock.patch("core.downloader._head_latency", return_value=0.05),
+                mock.patch("core.downloader._probe_route_metrics", return_value={"reachable": True, "ttfb_s": .05}),
                 mock.patch("core.downloader.requests.get", side_effect=lambda *a, **kw: FakeStreamResp(sf_bytes)),
             ):
                 r_sf = run_cli(

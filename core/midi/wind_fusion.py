@@ -50,6 +50,13 @@ def _phrase_shift(notes, pairs, raw):
     proposed = {}
     for i, candidate in sorted(pairs.items()):
         note = notes[i]
+        start = candidate.start
+        # 在原声能定位、且不会跨过相邻起音中点时，允许修正短句内部的抢拍。
+        if (0 < i < len(notes) - 1 and note.start - notes[i - 1].end <= .6
+                and has_onset(raw, candidate, .04) and not has_onset(raw, note, .04)):
+            spacing = min(times[i + 1] - times[i], times[i] - times[i - 1])
+            if abs(start - note.start) <= min(.15, spacing / 2):
+                proposed[i] = start
         if has_onset(raw, note, .055):
             continue
         left = bisect_left(times, note.start - 2.5)
@@ -57,12 +64,12 @@ def _phrase_shift(notes, pairs, raw):
         local = [j for j in range(left, right) if j in pairs and j != i]
         if len(local) < 4:
             continue
-        start = candidate.start
         shift = median(pairs[j].start - times[j] for j in local)
         end = min(candidate.end, times[i + 1]) if i + 1 < len(times) else candidate.end
         if (i in confirmed and abs(shift) >= .08 and abs(start - note.start - shift) <= .05
                 and (not i or start > direct[i - 1] + .04) and end - start >= .04):
             direct[i] = start
+            proposed.pop(i, None)
             continue
 
         # 保留长休止后的首音及原声支持的起音。相邻锚点要明显优于原位置。

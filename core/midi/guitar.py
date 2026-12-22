@@ -64,9 +64,14 @@ def _path(windows: list[tuple[int, _Parts]], wave: np.ndarray) -> Iterator[tuple
         notes = [n for group in parts.values() for n in group]
         current = _spectrum(wave[index * _WINDOW_SAMPLES:(index + 1) * _WINDOW_SAMPLES])
         penalty = 0.0
+        electric = 0.0
         if previous is not None and current is not None and min(n.start for n in notes) - stop <= 1.4:
             distance = .5 * np.abs(previous - current).sum()
             penalty = 1.6 * float(np.clip((.22 - distance) / .14, 0, 1))
+            # 两侧都保留明显的高次泛音且频谱近似时，避免净音和过载来回切换。
+            if (index == windows[pos - 1][0] + 1 and len(parts) == len(windows[pos - 1][1]) == 1
+                    and distance < .1 and min(previous[5:].sum(), current[5:].sum()) > .16):
+                electric = .5 * penalty
         stop = max(stop, max(n.end for n in notes))
         previous = current
 
@@ -81,7 +86,10 @@ def _path(windows: list[tuple[int, _Parts]], wave: np.ndarray) -> Iterator[tuple
         updated = {}
         confidence = min(1.0, len({round(n.start, 1) for n in parts[owner]}) / 6)
         for p in choices:
-            cost, parent = min((v + penalty * (q != p), q) for q, v in costs.items())
+            cost, parent = min(
+                (v + penalty * (q != p) + electric * ({p, q} == {26, 29}), q)
+                for q, v in costs.items()
+            )
             # 同时扫响六根弦仍是一次起音，不能给孤立和弦六倍票数。
             updated[p] = cost + (p != owner) * confidence
             parents[p] = parent
@@ -93,6 +101,50 @@ def _path(windows: list[tuple[int, _Parts]], wave: np.ndarray) -> Iterator[tuple
         path.append((owner, state))
         state = parents[state]
     return reversed(path)
+
+
+def _electric_changes(windows, path, wave):
+    """在相邻的单音色窗口中定位净音与过载的实际交接点。"""
+    changes = {}
+    for j in range(1, len(windows)):
+        left, a = windows[j - 1]
+        right, b = windows[j]
+        before, after = path[j - 1][1], path[j][1]
+        if right != left + 1 or len(a) != 1 or len(b) != 1 or {before, after} != {26, 29}:
+            continue
+        section = wave[left * _WINDOW_SAMPLES:(right + 1) * _WINDOW_SAMPLES]
+        if len(section) != 2 * _WINDOW_SAMPLES:
+            continue
+        # 每帧 50 毫秒，忽略比强奏低 18 dB 以上的停顿。
+        frames = section.reshape(-1, _RATE // 20)
+        center = len(frames) // 2
+        flank = center // 2
+        level = frames.std(axis=1)
+        active = level > max(1e-5, np.quantile(level, .9) * .126)
+        if active[:flank].sum() < 16 or active[-flank:].sum() < 16:
+            continue
+        # 比较 2.5–7 kHz 和 0.1–2.5 kHz 两个频带。过载通常有更强的高次泛音。
+        spectrum = np.abs(np.fft.rfft(frames * np.hanning(frames.shape[1])))
+        tone = np.log((spectrum[:, 125:350].sum(1) + 1e-6) / (spectrum[:, 5:125].sum(1) + 1e-6))
+        if before == 29:
+            tone = -tone
+        low = np.median(tone[:flank][active[:flank]])
+        high = np.median(tone[-flank:][active[-flank:]])
+        if high - low < .8:
+            continue
+        # 比较各分割点两侧的累计偏差，限制在原边界前后半窗，避免单次强拨左右归属。
+        vote = np.clip((tone - low) / (high - low), 0., 1.) - .5
+        cost = np.cumsum(np.r_[0., vote * active])
+        split = int(np.argmin(cost))
+        if abs(split - center) > flank or cost[center] - cost[split] < 1.5:
+            continue
+        cut = left * _WINDOW_SECONDS + split * .05
+        # 留一帧起音误差，和弦的首音随其余声部一起换色。
+        if split < center:
+            changes.update((id(n), after) for n in a[path[j - 1][0]] if n.start >= cut - .05)
+        else:
+            changes.update((id(n), before) for n in b[path[j][0]] if n.start < cut - .05)
+    return changes
 
 
 def _doubled_line(chords: list[CanonicalNote], line: list[CanonicalNote]) -> bool:
@@ -191,10 +243,14 @@ def stabilize_guitar_tracks(tracks: list[CanonicalTrack], wave_16k: np.ndarray) 
     output: _Parts = {t.program: [] for t in tracks}
     path = list(_path(windows, wave_16k))
     parallel = _parallel_line(windows, path)
+    changes = _electric_changes(windows, path, wave_16k)
     for (i, parts), (owner, target) in zip(windows, path):
         moved = {id(n) for n in parallel.get(i, ())}
         for p, notes in parts.items():
-            output[target if p == owner else p].extend(n for n in notes if id(n) not in moved)
+            program = target if p == owner else p
+            for n in notes:
+                if id(n) not in moved:
+                    output[changes.get(id(n), program)].append(n)
 
     for notes in output.values():
         notes.sort(key=lambda n: (n.start, n.pitch))

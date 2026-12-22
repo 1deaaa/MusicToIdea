@@ -89,6 +89,99 @@ def balance_cymbals(notes: list[CanonicalNote], detected: list[CanonicalNote]) -
     return result
 
 
+def _match_stick_hats(wave, times, hats, target, strong, candidates, tail, opened):
+    """同曲内用踩镲和重镲两组音色对照，保护有歧义的重音。"""
+    pending = np.flatnonzero(candidates & (target == 49))
+    if not len(pending) or strong.sum() < 3 or candidates.sum() < 3 or len(hats) < 8:
+        return
+    references = _profiles(wave, hats)
+    profiles = _profiles(wave, times)
+    accents = profiles[strong]
+    for i in pending:
+        if np.any(abs(hats - times[i]) <= .05):
+            continue
+        near = candidates & (abs(times - times[i]) < 6)
+        if near.sum() < 3 or tail[i] > np.median(tail[near]) + 4:
+            continue
+        # 起音与尾响取较低的相似度。至少四个踩镲样本要胜过最相似的重镲。
+        similarity = (references * profiles[i]).sum(2).min(1)
+        closest = (accents * profiles[i]).sum(2).min(1).max()
+        if np.count_nonzero(similarity > max(.8, closest + .05)) >= 4:
+            target[i] = 46 if opened[i] else 42
+
+
+def _match_layered_hits(times, hats, target, pulse, tail, ride_hits, stick_hits, opened, protected):
+    """两路模型反复检出铃鼓叠击时，按脚踩和鼓棒证据区分伴奏镲片。"""
+    for i in np.flatnonzero(pulse & (target == 49) & ~protected):
+        distance = abs(times - times[i])
+        peers = pulse & (distance < 6) & (distance > .055)
+        if peers.sum() < 3 or tail[i] >= np.median(tail[peers]) + 5:
+            continue
+        if ride_hits[i]:
+            target[i] = 51
+        elif stick_hits[i] and not np.any(abs(hats - times[i]) <= .05):
+            target[i] = 46 if opened[i] else 42
+
+
+def _match_tambourine(times, target, pulse, protected):
+    """铃鼓持续主导宽类镲片时，保留混入其中的重音、踩镲与稀疏段。"""
+    if pulse.sum() < max(24, .6 * len(times)):
+        return
+    # 单击的铃鼓分数在真实 Ride 上也会很高，要求局部连奏与整段证据一致。
+    left = np.searchsorted(times, times - 3.)
+    right = np.searchsorted(times, times + 3., side="right")
+    counts = np.r_[0, np.cumsum(pulse)]
+    sustained = counts[right] - counts[left] >= np.maximum(12, .6 * (right - left))
+    target[pulse & sustained & ~protected & np.isin(target, (49, 51))] = 54
+
+
+def _match_dominant_rides(wave, times, target, repeated, tail, possible):
+    """摇摆节奏的间隔长短交替。要求整段与邻近击打都由两路一致的 Ride 主导。"""
+    if repeated.sum() < max(32, .7 * len(times)):
+        return
+    profiles = None
+    for i in np.flatnonzero((repeated | possible) & (target == 49)):
+        distance = abs(times - times[i])
+        near = (distance < 4) & (distance > .055)
+        peers = near & repeated
+        if peers.sum() < max(8, .65 * near.sum()):
+            continue
+        if tail[i] >= np.median(tail[peers]) + 4:
+            continue
+        if not repeated[i]:
+            # 重拍上的 Ride 偶有少量重镲分数。只接受夹在同音色连奏中的击打。
+            if min(peers[:i].sum(), peers[i + 1:].sum()) < 3:
+                continue
+            if profiles is None:
+                profiles = _profiles(wave, times)
+            similarity = (profiles[peers] * profiles[i]).sum(axis=2)
+            if np.count_nonzero(np.all(similarity > .9, axis=1)) < 3:
+                continue
+        target[i] = 51
+
+
+def _match_steady_rides(wave, times, target, repeated, tail, accents):
+    """连奏时尾音相接，用两路模型、稳定间隔及同曲音色共同验证叮叮镲。"""
+    if repeated.sum() < 12 or accents.sum() < 3:
+        return
+    profiles = None
+    for i in np.flatnonzero(repeated & (target == 49)):
+        distance = abs(times - times[i])
+        near = distance < 4
+        peers = near & repeated
+        if peers.sum() < max(8, .6 * near.sum()) or tail[i] >= np.median(tail[peers]) + 4:
+            continue
+        gaps = np.diff(times[near])
+        step = np.median(gaps)
+        if not .1 < step < .55 or np.mean(abs(gaps - step) < .15 * step) < .8:
+            continue
+        if profiles is None:
+            profiles = _profiles(wave, times)
+        similarity = (profiles[peers & (distance > .055)] * profiles[i]).sum(axis=2)
+        if np.count_nonzero(np.all(similarity > .9, axis=1)) >= 3:
+            target[i] = 51
+
+
 def refine_cymbals(
     notes: list[CanonicalNote], wave: np.ndarray, kit: np.ndarray, drum: np.ndarray,
     keys: Sequence[int], fps: int, *, dense_ride: bool = True, timbre: bool = True,
@@ -170,7 +263,8 @@ def refine_cymbals(
     if dense_ride:
         # 密集叮叮镲的尾响会连在一起。要求两个输出头连续指向 Ride，
         # 邻近至少四击有明显衰减，同时保护突出长尾及任一输出头认可的重镲。
-        joint = weak & (ride > .6) & (peaks(drum, rides_gm) > .7) & (ride > hat)
+        other_ride = peaks(drum, rides_gm)
+        joint = weak & (ride > .6) & (other_ride > .7) & (ride > hat)
         for i in np.flatnonzero(joint & (target == 49) & (crash < .01) & (alternate < .06)):
             distance = np.abs(times - times[i])
             peers = joint & (distance > .055) & (distance < 2)
@@ -180,9 +274,42 @@ def refine_cymbals(
                 target[i] = 51
 
     if timbre and dense_ride:
-        candidates = (weak & (crash < .01) & (alternate < .05)
-                      & (ride > .5) & (peaks(drum, rides_gm) > .5))
+        candidates = weak & (crash < .01) & (alternate < .05) & (ride > .5) & (other_ride > .5)
         _match_rides(wave, times, target, candidates, crash > .2)
+        accents = (crash > .2) & (alternate > .4)
+        # 相邻强拍上的底鼓与重镲常成组叠击。保留较弱的一击，避免被连续伴奏覆盖。
+        kicks = np.sort([n.start for n in notes if n.pitch in (35, 36)])
+        with_kick = (np.searchsorted(kicks, times + .05, side="right")
+                     > np.searchsorted(kicks, times - .05))
+        accent_times = times[accents]
+        near_accent = (np.searchsorted(accent_times, times + 1.)
+                       > np.searchsorted(accent_times, times - 1., side="right"))
+        protected = weak & (target == 49) & with_kick & near_accent
+        # 脚踩镲可能与真实 Crash 同时发生，两个分支都偏向鼓棒击打才允许改判。
+        stick = peaks(kit, (42, 46))
+        other_stick = peaks(drum, (42, 46))
+        pedal = peaks(kit, (44,))
+        stick_hits = (stick > pedal) & (other_stick > peaks(drum, (44,)))
+        faint = weak & (crash < .02) & (alternate < .08)
+        struck = faint & (decay > 4) & (stick > .5) & (other_stick > .7) & stick_hits
+        _match_stick_hats(wave, times, hats, target, (crash > .25) & (alternate > .5),
+                          struck, tail, peaks_open > peaks_closed)
+        # 弱铃鼓证据也常见于脚踩镲与 Ride 叠击，只用于辅助判断。
+        if 54 in lanes:
+            tamb = peaks(kit, (54,))
+            other_tamb = peaks(drum, (54,))
+            pulse = (faint & (tamb > .025) & (other_tamb > .1) & (other_stick > .55)
+                     & (tamb > 2 * crash) & (other_tamb > 2 * alternate))
+            _match_layered_hits(times, hats, target, pulse, tail, (pedal > stick) & (ride > .5),
+                                stick_hits, peaks_open > peaks_closed, protected)
+            sustained = faint & (tamb > .15) & (other_tamb > .35)
+            _match_tambourine(times, target, sustained, protected)
+        repeated = joint & candidates & ~protected
+        possible = joint & (ride > .8) & (other_ride > .85) & ~protected
+        # 底鼓、Ride 与水镲可能同时敲响。鼓件分支仍有重镲证据时，保留这次重音。
+        possible &= ~(with_kick & (alternate >= .05))
+        _match_dominant_rides(wave, times, target, repeated, tail, possible)
+        _match_steady_rides(wave, times, target, repeated, tail, accents)
 
     result = list(notes)
     for i in np.flatnonzero(target != 49):

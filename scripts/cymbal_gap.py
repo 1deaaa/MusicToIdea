@@ -2,8 +2,10 @@
 import csv
 import pickle
 from collections import defaultdict
+from contextlib import ExitStack, contextmanager
 from importlib import import_module
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import soundfile as sf
@@ -17,7 +19,17 @@ evaluation = import_module("review.orchestral-amt.cymbal_eval")
 root = Path("output/鼓件复核")
 
 
-def run(holdout=False, extra=False):
+@contextmanager
+def baseline_cymbals():
+    """保留旧版 Ride 音色复核，对所有评测关闭相同的新增判据。"""
+    with ExitStack() as stack:
+        for method in ("_match_stick_hats", "_match_layered_hits", "_match_steady_rides",
+                       "_match_dominant_rides", "_match_tambourine"):
+            stack.enter_context(patch("core.midi.cymbals." + method, return_value=None))
+        yield
+
+
+def run(holdout=False, extra=False, *, layered=False):
     totals = defaultdict(lambda: np.zeros(3, dtype=int))
     rows = []
     ids = set()
@@ -40,12 +52,17 @@ def run(holdout=False, extra=False):
             frames, cols = peaks(scores["kit" if kit else "drum"], .5)
             native = [CanonicalNote(KEYS[j], f/FPS, f/FPS+.1) for f, j in zip(frames, cols)]
             args = primary, wave, scores["kit"], scores["drum"], KEYS, FPS
-            old = refine_cymbals(*args, timbre=False)
+            if layered:
+                with baseline_cymbals():
+                    old = refine_cymbals(*args)
+            else:
+                old = refine_cymbals(*args, timbre=False)
             new = refine_cymbals(*args)
             covered = kit_coverage(primary, [(False, n.start, n.pitch, 1) for n in native]) >= .65
             current = refine_hats(old, native) if kit else old if covered else native
             proposed = refine_hats(new, native) if kit else new if covered else native
-            variants = {"原生": native, "现有": current, "音色": proposed}
+            variants = ({"原生": native, "改动前": current, "叠击复核": proposed}
+                        if layered else {"原生": native, "现有": current, "音色": proposed})
             for name, keys in evaluation.GROUPS.items():
                 ref = [t for k, t in truth if k in keys]
                 for method, notes in variants.items():
@@ -61,6 +78,8 @@ def run(holdout=False, extra=False):
     dest = "鼓件换音源" if holdout else "鼓件同场"
     if extra:
         dest = "鼓件第三组"
+    if layered:
+        dest += "叠击"
     with Path("output", dest+".csv").open("w", encoding="utf-8-sig", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["组", "录音", "路线", "鼓件", "参考", "预测", "命中"])
@@ -96,4 +115,4 @@ if __name__ == "__main__":
     if "--yuuhizaka" in sys.argv:
         check_yuuhizaka()
     else:
-        run("--holdout" in sys.argv, "--extra" in sys.argv)
+        run("--holdout" in sys.argv, "--extra" in sys.argv, layered="--layered" in sys.argv)

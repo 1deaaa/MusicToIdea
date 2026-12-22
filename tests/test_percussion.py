@@ -12,6 +12,155 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_ride_with_kick_keeps_possible_splash(self):
+        from unittest.mock import patch
+        from dettato.drums.infer import KEYS, FPS
+
+        notes = [CanonicalNote(49, i / 4, i / 4 + .08) for i in range(1, 49)]
+        kit = np.zeros((13 * FPS, len(KEYS)))
+        kit[[round(n.start * FPS) for n in notes], KEYS.index(51)] = .91
+        other = kit.copy()
+        other[round(notes[20].start * FPS), KEYS.index(55)] = .08
+        notes.append(CanonicalNote(36, notes[20].start, notes[20].end))
+        with patch("core.midi.cymbals._profiles", return_value=np.ones((48, 2, 1))):
+            result = refine_cymbals(notes, np.zeros(44100 * 13), kit, other, KEYS, FPS)
+        self.assertEqual([n.pitch for n in result], [51] * 20 + [49] + [51] * 27 + [36])
+
+    def test_swing_ride_requires_local_and_global_support(self):
+        from core.midi.cymbals import _match_dominant_rides
+
+        times = np.r_[np.arange(50) * .2 + .06 * (np.arange(50) % 2), 22., 22.4]
+        tail = np.zeros(len(times))
+        tail[2] = 5
+        repeated = np.ones(len(times), dtype=bool)
+        repeated[3] = False
+        initial = np.full(len(times), 49)
+        initial[:2] = [42, 54]
+        target = initial.copy()
+        _match_dominant_rides(None, times, target, repeated, tail, repeated)
+        self.assertEqual(target.tolist(), [42, 54, 49, 49] + [51] * 46 + [49, 49])
+        target = initial.copy()
+        _match_dominant_rides(None, times, target, times < 7, tail, repeated)
+        np.testing.assert_array_equal(target, initial)
+
+    def test_swing_ride_uncertain_accent_needs_matching_timbre_on_both_sides(self):
+        from unittest.mock import patch
+        from core.midi.cymbals import _match_dominant_rides
+
+        times = np.arange(48) * .2
+        target = np.full(48, 49)
+        repeated = np.ones(48, dtype=bool)
+        repeated[[10, 20, 47]] = False
+        profiles = np.ones((48, 2, 1))
+        profiles[20, 1] = -1
+        with patch("core.midi.cymbals._profiles", return_value=profiles):
+            _match_dominant_rides(None, times, target, repeated, times * 0, ~repeated)
+        self.assertEqual(np.flatnonzero(target == 49).tolist(), [20, 47])
+
+    def test_tambourine_requires_sustained_dual_support_and_preserves_accents(self):
+        from dettato.drums.infer import FPS, KEYS
+
+        times = np.arange(40) * .2 + 1
+        notes = [CanonicalNote(49, t, t + .08, 90) for t in times]
+        notes.append(CanonicalNote(36, 3.2, 3.3))
+        wave = np.zeros(10 * 44100)
+        scores = np.zeros((10 * FPS, len(KEYS)))
+        scores[:, KEYS.index(54)] = .7
+        scores[3 * FPS, KEYS.index(49)] = .8
+        result = refine_cymbals(notes, wave, scores, scores, KEYS, FPS)
+        self.assertEqual([n.pitch for n in result], [54] * 10 + [49, 49] + [54] * 28 + [36])
+        self.assertEqual([(n.start, n.end, n.velocity) for n in result],
+                         [(n.start, n.end, n.velocity) for n in notes])
+        for other in (np.zeros_like(scores), scores.copy()):
+            other[5 * FPS:, KEYS.index(54)] = 0
+            self.assertEqual(refine_cymbals(notes, wave, scores, other, KEYS, FPS), notes)
+
+    def test_sparse_ride_phrase_survives_dense_tambourine_elsewhere(self):
+        from core.midi.cymbals import _match_tambourine
+
+        times = np.r_[np.arange(30) * .2, 15., 16., 17.]
+        target = np.full(len(times), 51)
+        target[:2] = (42, 46)
+        _match_tambourine(times, target, times > 0, times < 0)
+        self.assertEqual(target.tolist(), [42, 46] + [54] * 28 + [51] * 3)
+
+    def test_layered_weak_crash_with_kick_next_to_accent(self):
+        from dettato.drums.infer import FPS, KEYS
+
+        times = np.arange(1., 4., .5)
+        notes = [CanonicalNote(49, t, t + .08) for t in times]
+        kit = np.zeros((5 * FPS, len(KEYS)))
+        kit[:, KEYS.index(54)] = .2
+        kit[:, KEYS.index(42)] = .65
+        kit[FPS, KEYS.index(49)] = .9
+        for kick in (35, 36):
+            # 紧随重音的底鼓叠击需保留。远处的底鼓或错开 60 ms 的底鼓不足以保护。
+            kicks = [CanonicalNote(kick, t, t + .08) for t in (1.54, 2.5)]
+            result = refine_cymbals(notes + kicks, np.zeros(5 * 44100), kit, kit, KEYS, FPS)
+            self.assertEqual([n.pitch for n in result], [49, 49, 42, 42, 42, 42, kick, kick])
+            self.assertEqual(result[1], notes[1])
+            kicks[0] = CanonicalNote(kick, 1.56, 1.64)
+            result = refine_cymbals(notes + kicks, np.zeros(5 * 44100), kit, kit, KEYS, FPS)
+            self.assertEqual(result[1].pitch, 42)
+
+    def test_steady_rides_need_stable_spacing_timbre_and_distinct_accents(self):
+        from unittest.mock import patch
+        from core.midi.cymbals import _match_steady_rides
+
+        times = np.arange(16) * .2 + 1
+        repeated = times < 3.6
+        tail = np.zeros(16)
+        tail[0] = 5
+        profiles = np.zeros((16, 2, 2))
+        profiles[:, :, 0] = 1
+        profiles[1, 0] = profiles[2, 1] = [0, 1]
+        for stamps, accents, expected in (
+            (times, ~repeated, [49] * 3 + [51] * 10 + [49] * 3),
+            (times, times > 3.7, [49] * 16),
+            (times + .04 * (np.arange(16) % 2), ~repeated, [49] * 16),
+        ):
+            target = np.full(16, 49)
+            with patch("core.midi.cymbals._profiles", return_value=profiles):
+                _match_steady_rides(None, stamps, target, repeated, tail, accents)
+            self.assertEqual(target.tolist(), expected)
+
+    def test_layered_cymbals_protect_accents_and_simultaneous_hats(self):
+        from dettato.drums.infer import FPS, KEYS
+
+        notes = [CanonicalNote(49, t, t + .08) for t in range(1, 7)]
+        notes.append(CanonicalNote(42, 4, 4.08))
+        kit = np.zeros((7 * FPS, len(KEYS)))
+        kit[:, KEYS.index(54)] = .2
+        kit[:, KEYS.index(42)] = .65
+        other = kit.copy()
+        kit[FPS, KEYS.index(44)] = .8
+        kit[FPS, KEYS.index(51)] = .75
+        # 真实叠击可能只有一个分支确认重镲，仍需原样保留。
+        other[5 * FPS, KEYS.index(57)] = .139
+        kit[6 * FPS, KEYS.index(49)] = .021
+        wave = np.zeros(7 * 44100)
+        result = refine_cymbals(notes, wave, kit, other, KEYS, FPS)
+        self.assertEqual([n.pitch for n in result], [51, 42, 42, 49, 49, 49, 42])
+        other[:, KEYS.index(54)] = 0
+        self.assertEqual(refine_cymbals(notes, wave, kit, other, KEYS, FPS), notes)
+
+    def test_stick_hat_requires_distinct_accent_and_no_existing_hit(self):
+        from core.midi.cymbals import _match_stick_hats
+
+        times = np.arange(1., 7.)
+        hats = np.r_[3., np.arange(7., 15.)]
+        strong = times > 3
+        wave = np.zeros(16 * 44100)
+        rng = np.random.default_rng(41)
+        stick, accent = rng.normal(size=(2, 9 * 882))
+        for ambiguous in (False, True):
+            for t in np.r_[times, hats]:
+                start = round(t * 44100) - 882
+                wave[start:start + len(stick)] = accent if 4 <= t <= 6 and not ambiguous else stick
+            target = np.full(6, 49)
+            _match_stick_hats(wave, times, hats, target, strong, ~strong, np.zeros(6), times == 2)
+            self.assertEqual(target.tolist(), [49] * 6 if ambiguous else [42, 46, 49, 49, 49, 49])
+
     def test_adjacent_phrase_preserves_similar_crash(self):
         from core.midi.cymbals import _match_rides
 

@@ -134,7 +134,7 @@ def detect_percussion(
             if log:
                 moved = sum(a.pitch != b.pitch for a, b in zip(primary, refined))
                 if moved:
-                    log(f"    [打击乐] 将 {moved} 次连续镲片击打细分为叮叮镲或踩镲")
+                    log(f"    [打击乐] 将 {moved} 次连续击打细分为叮叮镲、踩镲或铃鼓")
             if probs["router"] < model.th_router:
                 refined = balance_cymbals(refined, segment_kit)
                 primary = refine_hats(refined, segment_kit)

@@ -17,6 +17,7 @@ from core.midi.schema import CanonicalNote
 
 evaluation = import_module("review.orchestral-amt.cymbal_eval")
 root = Path("output/鼓件复核")
+long_folder = Path("output/同版验收/独立长录")
 
 
 @contextmanager
@@ -29,7 +30,21 @@ def baseline_cymbals():
         yield
 
 
-def run(holdout=False, extra=False, *, layered=False):
+def _read_cache(path, long_takes):
+    payload = pickle.loads(path.read_bytes())
+    if long_takes:
+        truth, scores, primary, hits = payload
+        native = [CanonicalNote(k, t, t + .1) for pitched, t, k, _ in hits if not pitched]
+    else:
+        truth, scores, hits = payload
+        primary = [CanonicalNote(k, t, t+.08) for k, pairs in hits.items() for t, _ in pairs]
+        frames, cols = peaks(scores["kit" if scores["router"] < .5 else "drum"], .5)
+        native = [CanonicalNote(KEYS[j], f/FPS, f/FPS+.1) for f, j in zip(frames, cols)]
+        hits = [(False, n.start, n.pitch, 1) for n in native]
+    return truth, scores, primary, native, kit_coverage(primary, hits) >= .65
+
+
+def run(holdout=False, extra=False, *, layered=False, long_takes=False):
     totals = defaultdict(lambda: np.zeros(3, dtype=int))
     rows = []
     ids = set()
@@ -37,20 +52,19 @@ def run(holdout=False, extra=False, *, layered=False):
     groups = [Path("output/独立鼓件")] if holdout else [root / d for d in ("dense", "hold", "blind", "gmd")]
     if extra:
         groups = [Path("output/鼓件第三组")]
+    if long_takes:
+        groups = [long_folder]
     for folder in groups:
         group = folder.name
         for path in sorted(folder.rglob("*.pkl")):
             assert path.stem not in ids
             ids.add(path.stem)
-            truth, scores, hits = pickle.loads(path.read_bytes())
+            truth, scores, primary, native, covered = _read_cache(path, long_takes)
             wave, sr = sf.read(path.with_suffix(".wav"), dtype="float32")
             assert sr == 44100
             if wave.ndim > 1:
                 wave = wave.mean(axis=1)
-            primary = [CanonicalNote(k, t, t+.08) for k, pairs in hits.items() for t, _ in pairs]
             kit = scores["router"] < .5
-            frames, cols = peaks(scores["kit" if kit else "drum"], .5)
-            native = [CanonicalNote(KEYS[j], f/FPS, f/FPS+.1) for f, j in zip(frames, cols)]
             args = primary, wave, scores["kit"], scores["drum"], KEYS, FPS
             if layered:
                 with baseline_cymbals():
@@ -58,7 +72,6 @@ def run(holdout=False, extra=False, *, layered=False):
             else:
                 old = refine_cymbals(*args, timbre=False)
             new = refine_cymbals(*args)
-            covered = kit_coverage(primary, [(False, n.start, n.pitch, 1) for n in native]) >= .65
             current = refine_hats(old, native) if kit else old if covered else native
             proposed = refine_hats(new, native) if kit else new if covered else native
             variants = ({"原生": native, "改动前": current, "叠击复核": proposed}
@@ -69,15 +82,22 @@ def run(holdout=False, extra=False, *, layered=False):
                     counts = evaluation.counts(ref, [n.start for n in notes if n.pitch in keys])
                     totals[method, name] += counts
                     rows.append([group, path.stem, method, name, *counts])
-                if name == "Crash" and rows[-1][-1] < rows[-2][-1]:
-                    lost.append(path.stem)
+                if name == "Crash":
+                    before, after = [[n.start for n in notes if n.pitch in keys] for notes in (current, proposed)]
+                    missing = [round(t, 3) for t in ref if any(abs(u-t) <= .05 for u in before)
+                               and not any(abs(u-t) <= .05 for u in after)]
+                    if missing or rows[-1][-1] < rows[-2][-1]:
+                        lost.append((path.stem, missing))
     for key, (r, n, h) in totals.items():
         print(*key, r, n, h, n-h, round(200*h/(r+n), 2))
-    assert len(rows) == (48 if holdout or extra else 200) * 9
-    print("逐段 Crash 命中下降", lost)
+    expected = 148 if long_takes else 48 if holdout or extra else 200
+    assert len(rows) == expected * 9
+    print("逐段 Crash 命中下降或丢失真击", lost)
     dest = "鼓件换音源" if holdout else "鼓件同场"
     if extra:
         dest = "鼓件第三组"
+    if long_takes:
+        dest = "鼓件长录"
     if layered:
         dest += "叠击"
     with Path("output", dest+".csv").open("w", encoding="utf-8-sig", newline="") as f:
@@ -115,4 +135,5 @@ if __name__ == "__main__":
     if "--yuuhizaka" in sys.argv:
         check_yuuhizaka()
     else:
-        run("--holdout" in sys.argv, "--extra" in sys.argv, layered="--layered" in sys.argv)
+        run("--holdout" in sys.argv, "--extra" in sys.argv, layered="--layered" in sys.argv,
+            long_takes="--long" in sys.argv)

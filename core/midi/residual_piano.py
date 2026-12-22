@@ -5,10 +5,12 @@ from collections import defaultdict
 from dataclasses import replace
 
 
-def review_piano(tracks, mix, side):
+def review_piano(tracks, mix, side, *, before_fusion=None):
     """复用已有的中置、侧声道起音，仅在有独立钢琴专轨时生成可恢复的暂存记录。"""
+    # 专轨起音是否可靠按拆分前的识别结果判断，齐奏保护仍看最终发声轨。
+    sources = tracks if before_fusion is None else before_fusion
     primary = [
-        t for t in tracks if t.role == "piano" and t.program == 0 and not t.default_muted and not t.is_drum
+        t for t in sources if t.role == "piano" and t.program == 0 and not t.default_muted and not t.is_drum
     ]
     residual = [
         t for t in tracks if t.role == "other" and t.program == 0 and not t.default_muted and not t.is_drum

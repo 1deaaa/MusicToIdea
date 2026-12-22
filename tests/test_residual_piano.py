@@ -13,6 +13,14 @@ from core.midi_editor_service import load_midi_document, save_midi_document
 
 
 class ResidualPianoTests(unittest.TestCase):
+    def test_split_does_not_change_primary_reliability(self):
+        source = [self.main, self.other]
+        split = [replace(self.main, notes=self.main.notes[:10]), self.other,
+                 CanonicalTrack("吉他", program=26, role="guitar", notes=self.main.notes[10:])]
+        _, held = review_piano(source, self.mix, [])
+        self.assertTrue(held)
+        self.assertEqual(review_piano(split, self.mix, [], before_fusion=source)[1], held)
+
     def setUp(self):
         self.main = CanonicalTrack(
             "钢琴", role="piano", notes=[CanonicalNote(60, i, i + 0.25) for i in range(24)]

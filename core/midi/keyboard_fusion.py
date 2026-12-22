@@ -1,0 +1,178 @@
+"""联合转谱中互证键盘与吉他专轨，保护原有齐奏及演奏控制。"""
+
+from bisect import bisect_left, bisect_right
+from dataclasses import replace
+from statistics import median
+
+from .postprocess import separate_phrases
+from .recovery import PitchTimeline, has_onset, index_onsets
+from .schema import CanonicalTrack
+
+
+def _active(tracks):
+    return [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+
+
+def _keyboard_support(notes, evidence, raw):
+    """速写和原声均需独立支持多个起音，避免一个大和弦决定整句归属。"""
+    hits = [n for n in notes if has_onset(evidence, n, .08) and has_onset(raw, n, .08)]
+    return len(hits) >= .8 * len(notes) and len({int(n.start) for n in hits}) >= 4
+
+
+def _keyboard_continuation(source, lead, keyboard, guitar, evidence, raw):
+    """分轨在休止后换了吉他音色，仅接回紧邻已确认键盘的下一整句。"""
+    if lead.program not in (26, 27) or lead.control_changes or lead.pitch_bends:
+        return None
+    # 真正持续演奏的吉他，即便局部与键盘节奏一致也保留。
+    supported = sum(has_onset(guitar, n, .08) for n in lead.notes)
+    if supported > .1 * len(lead.notes):
+        return None
+    boundary = max(n.end for n in source.notes)
+    for phrase in separate_phrases(lead.notes):
+        start = phrase[0].start
+        if not 0 <= start - boundary <= .5 or len(phrase) < 16:
+            continue
+        stop = max(n.end for n in phrase)
+        # 只有键盘完全缺席的空档才接续，保护同度和不同音高的真实齐奏。
+        if any(n.start < stop and n.end > start for t in keyboard for n in t.notes):
+            return None
+        # 独立吉他证据须来自留下的乐句，候选句中成组的吉他起音也必须保护。
+        shared = sum(has_onset(guitar, n, .08) for n in phrase)
+        if supported - shared < 6 or shared > 1 or shared > .03 * len(phrase):
+            return None
+        if _keyboard_support(phrase, evidence, raw):
+            return phrase
+    return None
+
+
+def restore_keyboard_track(tracks, mix, load_guide, palette):
+    """两种吉他并存时，检查整条原声吉他是否其实是未覆盖的键盘声部。"""
+    if not mix or palette.mode == "exact":
+        return tracks
+    active = _active(tracks)
+    guitars = [t for t in active if t.role == "guitar" and 24 <= t.program <= 31]
+    keyboard = [t for t in active if t.program < 8]
+    acoustic = [t for t in guitars if t.program in (24, 25)]
+    if len(acoustic) != 1 or len(guitars) < 2 or not any(
+        t.role == "piano" and len(t.notes) >= 16 for t in keyboard
+    ):
+        return tracks
+    source = acoustic[0]
+    if source.control_changes or source.pitch_bends or len(source.notes) < 16:
+        return tracks
+    occupied = PitchTimeline(n for t in keyboard for n in t.notes)
+    if any(occupied.overlaps(n.pitch, n.start - .05, n.end + .05) for n in source.notes):
+        return tracks
+    guide = _active(load_guide())
+    keys = [t for t in guide if t.program < 8]
+    strings = [t for t in guide if 24 <= t.program <= 31]
+    if len(keys) != 1 or keys[0].program not in (0, 4) or not strings:
+        return tracks
+    # 速写必须确实听到另一条吉他。任何同音吉他证据都保留整轨，避免拆散齐奏。
+    guitar = index_onsets((n.pitch, n.start) for t in strings for n in t.notes)
+    if any(has_onset(guitar, n, .08) for n in source.notes):
+        return tracks
+    if sum(has_onset(guitar, n, .08) for t in guitars if t is not source for n in t.notes) < 6:
+        return tracks
+    evidence = index_onsets((n.pitch, n.start) for n in keys[0].notes)
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    if not _keyboard_support(source.notes, evidence, raw):
+        return tracks
+    revised = replace(source, program=0, name=f"钢琴副声部 · {source.name}", role="recovered")
+    if len(guitars) == 2:
+        lead = next(t for t in guitars if t is not source)
+        phrase = _keyboard_continuation(source, lead, keyboard, guitar, evidence, raw)
+        if phrase:
+            moved = {id(n) for n in phrase}
+            remaining = replace(lead, notes=[n for n in lead.notes if id(n) not in moved])
+            revised = replace(revised, notes=[*source.notes, *phrase])
+            return [revised if t is source else remaining if t is lead else t for t in tracks]
+    return [revised if t is source else t for t in tracks]
+
+
+def split_missing_guitar(tracks, load_guide, palette):
+    """吉他全轨缺失时，检查钢琴专轨是否同时收进两条可独立验证的声部。"""
+    active = _active(tracks)
+    piano = [t for t in active if t.role == "piano" and t.program == 0]
+    if len(piano) != 1 or any(24 <= t.program <= 31 for t in active):
+        return tracks
+    source = piano[0]
+    if len(source.notes) < 48 or source.pitch_bends or any(
+        cc.number not in (64, 66, 67) for cc in source.control_changes
+    ):
+        return tracks
+    guide = _active(load_guide())
+    guitars = [t for t in guide if 24 <= t.program <= 31]
+    if len(guitars) != 1 or palette.target(guitars[0].program) != guitars[0].program:
+        return tracks
+    guitar = guitars[0]
+    keys = [n for t in guide if 0 <= t.program <= 7 for n in t.notes]
+    if len(keys) < 16 or len(guitar.notes) < 32:
+        return tracks
+    keyboard = index_onsets((n.pitch, n.start) for n in keys)
+    strings = index_onsets((n.pitch, n.start) for n in guitar.notes)
+    original = index_onsets((n.pitch, n.start) for n in source.notes)
+    # 速写中的键盘也必须独立命中原轨，防止把钢琴独奏整体换成吉他。
+    supported = sum(has_onset(original, n, .05) and not has_onset(strings, n, .08) for n in keys)
+    if supported < .6 * len(keys):
+        return tracks
+    kept, moved = [], []
+    for n in source.notes:
+        # 同度齐奏和密集同键重拨保留在原轨，只接受双向唯一的匹配。
+        times = strings.get(n.pitch, ())
+        i = bisect_left(times, n.start - .05)
+        if bisect_right(times, n.start + .05) != i + 1 or has_onset(keyboard, n, .08):
+            kept.append(n)
+            continue
+        onsets = original[n.pitch]
+        if bisect_right(onsets, times[i] + .05) - bisect_left(onsets, times[i] - .05) == 1:
+            moved.append(n)
+        else:
+            kept.append(n)
+    if len(moved) < .8 * len(guitar.notes) or len({int(n.start // 5) for n in moved}) < 3:
+        return tracks
+    result = [replace(t, notes=kept) if t is source else t for t in tracks]
+    result.append(CanonicalTrack("吉他副声部", guitar.program, notes=moved, role="guitar",
+                                 source_engine="consensus", has_native_velocity=source.has_native_velocity))
+    return result
+
+
+def recover_keyboard(tracks, mix, load_guide, palette):
+    """专轨能确认键盘但覆盖不足时，只补全谱无人演奏的同键空缺。"""
+    active = _active(tracks)
+    piano = [t for t in active if t.role == "piano" and t.program == 0]
+    if not mix or len(piano) != 1:
+        return tracks
+    source = piano[0]
+    if len(source.notes) < 16 or source.pitch_bends or source.control_changes:
+        return tracks
+    keys = [t for t in _active(load_guide()) if t.program < 8]
+    if len(keys) != 1 or keys[0].program not in (0, 4) or palette.target(keys[0].program) != keys[0].program:
+        return tracks
+    guide = keys[0]
+    if len(guide.notes) < 1.5 * len(source.notes) or guide.pitch_bends or guide.control_changes:
+        return tracks
+    # 仅用两版都弹到的音估计力度比例，避免把速写的整体响度带入分轨。
+    evidence = index_onsets((n.pitch, n.start) for n in guide.notes)
+    confirmed = [n for n in source.notes if has_onset(evidence, n, .05)]
+    if len(confirmed) < .8 * len(source.notes):
+        return tracks
+    original = index_onsets((n.pitch, n.start) for n in confirmed)
+    velocities = [n.velocity for n in guide.notes if has_onset(original, n, .05)]
+    if not velocities:
+        return tracks
+    scale = median(n.velocity for n in confirmed) / max(1, median(velocities))
+    onsets = index_onsets((n.pitch, n.start) for n in mix)
+    occupied = PitchTimeline(n for t in active for n in t.notes)
+    added = []
+    ends = {}
+    for n in sorted(guide.notes, key=lambda note: note.start):
+        if (not has_onset(onsets, n, .05) or n.start < ends.get(n.pitch, 0)
+                or occupied.overlaps(n.pitch, n.start - .05, n.end + .05)):
+            continue
+        added.append(replace(n, velocity=max(1, min(127, round(n.velocity * scale)))))
+        ends[n.pitch] = n.end + .05
+    if len(added) < 4 or len({int(n.start) for n in added}) < 3:
+        return tracks
+    notes = sorted([*source.notes, *added], key=lambda n: (n.start, n.pitch))
+    return [replace(t, notes=notes) if t is source else t for t in tracks]

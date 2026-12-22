@@ -11,6 +11,20 @@ from core.pipeline import configure_ffmpeg_env
 from scripts.palette_metrics import aligned, compare, inputs, labels, links, measures, root, songs
 
 
+def paired_inputs(source, orig):
+    """只让实际参与转谱的分轨提供响度证据，排除整首伴奏及诊断文件。"""
+    files = [(classify_stem_role(f.name), f) for f in sorted(orig.parent.glob("*.mid")) if f != orig]
+    stems = {}
+    for role, midi in files:
+        if role in ("full_mix", "diagnostic") or role in stems:
+            raise ValueError(f"分轨目录含额外或重复的谱面：{midi.name}")
+        wav = source / midi.with_suffix(".wav").name
+        if not wav.is_file():
+            raise FileNotFoundError(wav)
+        stems[role] = wav.resolve()
+    return files, stems
+
+
 def run(song="星际", *, measure_only=False):
     configure_ffmpeg_env(Path.cwd())
     folder = Path("output/声部验证")
@@ -26,15 +40,17 @@ def run(song="星际", *, measure_only=False):
         guide = root / "速写" / song / "自动"
         sketch = guide / (guide / "完成.txt").read_text(encoding="utf8")
         source = Path("output/交响复核") / audio.stem
-    target = folder / f"{song}联合.mid"
+    baseline_path = folder / f"{song}同版分轨.mid"
+    target = folder / f"{song}同版联合.mid"
     if not measure_only:
-        stems = {classify_stem_role(f.name): f.resolve() for f in source.glob("*.wav")}
-        files = [(classify_stem_role(f.name), f) for f in sorted(orig.parent.glob("*.mid")) if f != orig]
-        merge_midi_files(
-            files, target, tempo_grid=read_midi_score(orig)[1], stem_audio_paths=stems,
-            mix_audio_path=audio, prepared_stems=True,
-            score_reviewer=make_score_reviewer(audio, Path("models"), Path.cwd(), print, fusion=True),
-        )
+        files, stems = paired_inputs(source, orig)
+        grid = read_midi_score(orig)[1]
+        for fusion, output in ((False, baseline_path), (True, target)):
+            merge_midi_files(
+                files, output, tempo_grid=grid, stem_audio_paths=stems,
+                mix_audio_path=audio, prepared_stems=True,
+                score_reviewer=make_score_reviewer(audio, Path("models"), Path.cwd(), print, fusion=fusion),
+            )
 
     # 参考文件的 Organ 2 分谱导出时使用了三种程序号，按谱表统一为管风琴。
     if song == "星际":
@@ -46,8 +62,8 @@ def run(song="星际", *, measure_only=False):
         _, reference = inputs(song)
         warp = aligned(song, audio, reference)
     pairs = links(reference, warp)
-    baseline = labels(pairs, read_midi_score(orig)[0])
-    for version in (orig, sketch, target):
+    baseline = labels(pairs, read_midi_score(baseline_path)[0])
+    for version in (baseline_path, sketch, target):
         tracks = read_midi_score(version)[0]
         current = labels(pairs, tracks)
         print(version.name, measures(reference, warp, tracks))

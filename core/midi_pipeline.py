@@ -1889,6 +1889,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 tracks = tracks_after
                 del wind_wave, strings_wave
 
+        before_fusion = tracks
         if fusion:
             from core.midi.dettato import transcribe_mix
             from core.midi.score_fusion import fuse_score
@@ -1916,7 +1917,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb:
                     log_cb(f"    [MIDI] 证据较弱或疑似加倍的短音 {len(parked)} 个已静默保留，可在钢琴窗恢复原轨")
         if stereo and not ensemble and paths.get("piano") and paths.get("other"):
-            tracks, residual = review_piano(tracks, mix, side_hits)
+            tracks, residual = review_piano(tracks, mix, side_hits, before_fusion=before_fusion)
             if residual:
                 records.setdefault("held", []).extend(residual)
                 if log_cb:

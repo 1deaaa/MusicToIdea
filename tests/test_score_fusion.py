@@ -1,13 +1,43 @@
 """交响模式速写互证的触发、保护和去重。"""
 import unittest
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 from core.midi.instrumentation import Palette
-from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
+from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score
 
 
 class ScoreFusionTests(unittest.TestCase):
+    def test_single_wind_line_recovers_window_changes_without_replacing_attacks(self):
+        notes = [Note(60 + i % 8, i * .5, i * .5 + .35, 68) for i in range(60)]
+        parts = [Track("分窗", p, notes=[n for i, n in enumerate(notes) if i // 10 % 2 == j])
+                 for j, p in enumerate((52, 68))]
+        shifted = [replace(n, start=n.start + .12, end=n.end + .12) for n in notes]
+        guide = Track("独奏", 66, notes=shifted)
+        raw = [notes[20], *shifted]
+        result = fuse_score(parts, raw, lambda: [guide], Palette())
+        self.assertEqual([(t.program, len(t.notes)) for t in result], [(66, 60)])
+        self.assertEqual(result[0].notes[20], notes[20])
+        self.assertEqual(result[0].notes[21].start, shifted[21].start)
+        self.assertEqual([(n.pitch, n.velocity) for n in result[0].notes],
+                         [(n.pitch, 68) for n in notes])
+        self.assertEqual(parts[0].notes[11].start, 10.5)
+        for tracks, mix, guides, palette in (
+            (parts, raw, [guide], Palette("exact", (66,))),
+            (parts, raw, [guide], Palette("family", ("弦乐",))),
+            (parts, raw[:10], [guide], Palette()),
+            (parts, raw, [guide, replace(guide, program=56)], Palette()),
+            (parts, raw, [replace(guide, notes=shifted[:35])], Palette()),
+            ([replace(parts[0], role="vocals"), parts[1]], raw, [guide], Palette()),
+            ([parts[0], replace(parts[1], pitch_bends=[(0., 0)])], raw, [guide], Palette()),
+            (parts + [Track("齐奏", 56, notes=notes[:20])], raw, [guide], Palette()),
+            (parts + [Track("同度", 56, notes=notes[:1])], raw, [guide], Palette()),
+        ):
+            self.assertEqual(fuse_score(tracks, mix, lambda: guides, palette), tracks)
+
     def setUp(self):
         self.chords = [Note(p, t, t + 2) for t in (0, 3) for p in (48, 64)]
         self.piano = Track("钢琴", notes=[Note(72, i / 4, i / 4 + .2) for i in range(8)])
@@ -18,6 +48,126 @@ class ScoreFusionTests(unittest.TestCase):
         fuse_score([self.piano], self.chords[:2], guide, Palette())
         fuse_score([self.piano, self.pad], self.chords, guide, Palette("exact", (60,)))
         guide.assert_not_called()
+
+    def test_benchmark_uses_only_paired_stems(self):
+        from scripts.score_fusion import paired_inputs
+
+        with TemporaryDirectory() as folder:
+            source = Path(folder)
+            score = source / "Full_Score.mid"
+            piano = source / "曲_(Piano).mid"
+            for path in (score, piano, source / "曲_(Instrumental).wav"):
+                path.touch()
+            with self.assertRaises(FileNotFoundError):
+                paired_inputs(source, score)
+            audio = piano.with_suffix(".wav")
+            audio.touch()
+            self.assertEqual(paired_inputs(source, score), ([("piano", piano)], {"piano": audio.resolve()}))
+            (source / "重复_(Piano).mid").touch()
+            (source / "重复_(Piano).wav").touch()
+            with self.assertRaises(ValueError):
+                paired_inputs(source, score)
+
+    def test_keyboard_gap_preserves_other_voices_and_velocity_scale(self):
+        main = [Note(64, i, i + .25, 60) for i in range(16)]
+        source = Track("钢琴", notes=main, role="piano")
+        absent = [Note(67, i, i + .25, 100) for i in range(8)]
+        guide = Track("电钢琴", 4, notes=[Note(64, i, i + .25, 80) for i in range(16)] + absent * 2)
+        strings = Track("齐奏", 48, notes=[Note(67, 0, 1.5)])
+        tracks = [source, strings]
+        result = fuse_score(tracks, absent[:-1], lambda: [guide], Palette())
+        self.assertEqual([n for n in result[0].notes if n.pitch == 64], main)
+        self.assertEqual([(n.start, n.velocity) for n in result[0].notes if n.pitch == 67],
+                         [(i, 75) for i in range(2, 7)])
+        self.assertIs(result[1], strings)
+        self.assertEqual(len(source.notes), 16)
+        for evidence, mix, palette in (
+            ([guide, guide], absent, Palette()),
+            ([guide], absent[:4], Palette()),
+            ([guide], absent, Palette("exact", (0,))),
+            ([Track("不符", notes=absent * 4)], absent, Palette()),
+        ):
+            self.assertEqual(fuse_score(tracks, mix, lambda: evidence, palette), tracks)
+        source.control_changes = [CanonicalCC(64, 127, 1)]
+        self.assertEqual(fuse_score(tracks, absent, lambda: [guide], Palette()), tracks)
+
+    def test_missing_guitar_keeps_keyboard_unison_pedals_and_dynamics(self):
+        keys = [Note(72, i, i + .4) for i in range(20)]
+        line = [Note(52, i / 2, i / 2 + .3, 55 + i) for i in range(40)]
+        pedal = CanonicalCC(64, 127, 1)
+        piano = Track("钢琴", role="piano", notes=keys + line, control_changes=[pedal])
+        guitar = Track("清音", 26, notes=line)
+        guide = [Track("电钢琴", 4, notes=keys + line[:2]), guitar]
+        result = fuse_score([piano], [], lambda: guide, Palette())
+        self.assertEqual(result[0].notes, keys + line[:2])
+        self.assertEqual(result[0].control_changes, [pedal])
+        self.assertEqual(result[1].program, 26)
+        self.assertEqual(result[1].notes, line[2:])
+        self.assertFalse(result[1].control_changes)
+        self.assertEqual(piano.notes, keys + line)
+        for base, evidence, palette in (
+            ([piano], guide, Palette("exact", (0,))),
+            ([piano, guitar], guide, Palette()),
+            ([piano], [guitar], Palette()),
+            ([piano], [*guide, guitar], Palette()),
+            ([piano], [guide[0], Track("清音", 26, notes=line * 2)], Palette()),
+        ):
+            self.assertEqual(fuse_score(base, [], lambda: evidence, palette), base)
+        piano.pitch_bends = [(1, 20)]
+        self.assertEqual(fuse_score([piano], [], lambda: guide, Palette()), [piano])
+
+    def test_keyboard_inside_guitar_requires_independent_guitar_and_no_unison(self):
+        line = [Note(67, i / 2, i / 2 + .25, 60 + i) for i in range(20)]
+        lead = Track("清音", 26, role="guitar", notes=[Note(72, i, i + .4) for i in range(20)])
+        source = Track("木吉他", 24, role="guitar", notes=line)
+        keys = Track("钢琴", role="piano", notes=[Note(60, i, i + .3) for i in range(20)])
+        guide = Track("电钢琴", 4, notes=line)
+        tracks = [lead, source, keys]
+        result = fuse_score(tracks, line, lambda: [guide, lead], Palette())
+        self.assertEqual([t.program for t in result], [26, 0, 0])
+        self.assertEqual(result[1].notes, line)
+        self.assertEqual(source.program, 24)
+        unison = Track("齐奏", 27, notes=line[:1])
+        for evidence, mix, palette in (
+            ([guide], line, Palette()),
+            ([guide, lead, unison], line, Palette()),
+            ([guide, lead], line[:10], Palette()),
+            ([guide, lead], line, Palette("exact", (0, 24, 26))),
+        ):
+            self.assertEqual(fuse_score(tracks, mix, lambda: evidence, palette), tracks)
+        keys.notes.append(line[-1])
+        self.assertEqual(fuse_score(tracks, line, lambda: [guide, lead], Palette()), tracks)
+
+    def test_keyboard_returns_after_guitar_rest_without_splitting_unison(self):
+        intro = [Note(65, i / 8, i / 8 + .1) for i in range(48)]
+        line = [Note(62, 7 + i / 4, 7.2 + i / 4) for i in range(20)]
+        tail = [Note(67, 12 + i / 4, 12.2 + i / 4, 50 + i) for i in range(40)]
+        lead = Track("清音", 26, role="guitar", notes=intro + tail)
+        acoustic = Track("木吉他", 24, role="guitar", notes=line)
+        piano = Track("主钢琴", role="piano", notes=intro[:20])
+        guide = Track("键盘", 4, notes=line + tail)
+        guitar = Track("吉他", 26, notes=intro[:6] + tail[:1])
+        tracks = [piano, acoustic, lead]
+
+        def run():
+            return fuse_score(tracks, line + tail, lambda: [guide, guitar], Palette())
+
+        result = run()
+        self.assertEqual(result[1].notes, line + tail)
+        self.assertEqual(result[2].notes, intro)
+        self.assertEqual(lead.notes, intro + tail)
+        self.assertIs(result[0], piano)
+        guitar.notes.append(tail[2])
+        self.assertEqual(run()[2].notes, lead.notes)
+        guitar.notes.pop()
+        piano.notes.append(Note(71, 15, 16))
+        self.assertEqual(run()[2].notes, lead.notes)
+        piano.notes.pop()
+        lead.pitch_bends = [(14, 80)]
+        self.assertEqual(run()[2].notes, lead.notes)
+        lead.pitch_bends = []
+        guide.notes = line + tail[:20]
+        self.assertEqual(run()[2].notes, lead.notes)
 
     def test_shared_guide_and_no_duplicate_unison(self):
         strings = Track("弦乐", 50, notes=self.chords)
@@ -58,6 +208,29 @@ class ScoreFusionTests(unittest.TestCase):
             notes = [Note(60 + i, t, t + .2) for i, t in enumerate(times)]
             tracks = [Track("钢琴", notes=notes), Track("原声", program, notes=notes)]
             self.assertEqual(fuse_score(tracks, [], lambda: tracks[:1], Palette()), tracks)
+
+    def test_keyboard_chord_counts_once_in_long_phrase(self):
+        line = [Note(70, i * .2, i * .2 + .15) for i in range(40)]
+        doubles = [Note(62, n.start, n.end) for n in line[:10]]
+        base = [Track("钢琴", notes=line), Track("圆号", 60, notes=line + doubles)]
+        guide = Track("电钢琴", 4, notes=line[:10])
+        self.assertEqual(fuse_score(base, [], lambda: [guide], Palette())[-1].program, 0)
+        guide.notes = line[:5] + doubles[:5]
+        self.assertEqual(fuse_score(base, [], lambda: [guide], Palette()), base)
+
+    def test_accordion_octave_pickup_requires_unique_unsupported_brass(self):
+        line = [Note(pitch, i * .3, (i + 1) * .3) for i, pitch in enumerate((70, 68, 67, 65))]
+        horn = Track("圆号", 60, role="wind", notes=line[:1])
+        organ = Track("风琴", 16, role="recovered", notes=line[1:])
+        octaves = [Note(n.pitch + 12, n.start, n.end) for n in line]
+        guide = Track("手风琴", 21, notes=line + octaves)
+        base = [horn, organ]
+        result = fuse_score(base, [], lambda: [guide], Palette())
+        self.assertEqual([(t.program, t.notes) for t in result], [(21, line)])
+        for evidence in ([guide, horn], [Track("手风琴", 21, notes=line + octaves[1:])]):
+            self.assertEqual(fuse_score(base, [], lambda: evidence, Palette()), base)
+        horn.notes.append(Note(70, .05, .3))
+        self.assertEqual(fuse_score(base, [], lambda: [guide], Palette()), base)
 
     def test_move_pad_only_with_sustained_guide(self):
         note = Note(57, 0, 1.9)

@@ -1,13 +1,15 @@
-"""用整曲速写复核合谱的持续弦乐、键盘与手风琴乐句。"""
+"""用整曲速写复核合谱的独奏、持续弦乐、键盘与手风琴乐句。"""
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import replace
 from functools import cache
 
+from .keyboard_fusion import recover_keyboard, restore_keyboard_track, split_missing_guitar
 from .postprocess import separate_phrases
 from .recovery import PitchTimeline, has_onset, index_onsets
 from .schema import CanonicalTrack
+from .wind_fusion import restore_wind_solo
 
 
 def _chords(notes):
@@ -95,6 +97,26 @@ def _recover_strings(tracks, mix, load_guide):
                                    role="recovered", source_engine="consensus")]
 
 
+def _keyboard_support(phrase, evidence, acoustic):
+    """同时统计命中音符和独立起奏，避免长跑句中的和弦重复稀释证据。"""
+    matched = [has_onset(evidence, n, .08) for n in phrase]
+    hits = sum(matched)
+    if hits < .2 * len(phrase):
+        return 0
+    if not acoustic or hits >= .25 * len(phrase):
+        return hits
+    # 仅对长句增加第二种判据，同一和弦不论命中几个音都只算一次。
+    attacks = []
+    start = float("-inf")
+    for note, supported in zip(phrase, matched):
+        if note.start - start > .05:
+            start = note.start
+            attacks.append(supported)
+        elif supported:
+            attacks[-1] = True
+    return hits if len(attacks) >= 32 and sum(attacks) >= .25 * len(attacks) else 0
+
+
 def _keyboard_phrases(tracks, load_guide):
     piano = [t for t in tracks if t.program == 0 and not t.is_drum and not t.default_muted and t.notes]
     if len(piano) != 1:
@@ -134,8 +156,8 @@ def _keyboard_phrases(tracks, load_guide):
                 evidence = index_onsets((n.pitch, n.start) for t in load_guide()
                                         if t.program in (0, 4) and not t.is_drum and not t.default_muted
                                         for n in t.notes)
-            hits = sum(has_onset(evidence, n, .08) for n in phrase)
-            if hits < (.25 if acoustic else .2) * len(phrase):
+            hits = _keyboard_support(phrase, evidence, acoustic)
+            if not hits:
                 kept.extend(phrase)
                 continue
             if acoustic:
@@ -162,6 +184,21 @@ def _keyboard_phrases(tracks, load_guide):
     return result
 
 
+def _octave_pickup(phrase, evidence, winds):
+    """速写持续给出八度加倍时，检查手风琴乐句首音是否落入管乐轨。"""
+    def doubled(n):
+        return has_onset(evidence, n, .08) and has_onset(evidence, replace(n, pitch=n.pitch + 12), .08)
+
+    def connected(a, b):
+        return abs(a.end - b.start) < .12 and 0 < abs(a.pitch - b.pitch) <= 5
+
+    if not all(doubled(n) for n in phrase) or not all(connected(a, b) for a, b in zip(phrase, phrase[1:])):
+        return None
+    first = phrase[0]
+    candidates = [n for n in winds if .12 <= n.end - n.start < .65 and connected(n, first) and doubled(n)]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _accordion_phrases(tracks, load_guide):
     """仅复核从伴奏找回的风琴补音，不动独立风琴轨或已存在的手风琴。"""
     active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
@@ -179,8 +216,17 @@ def _accordion_phrases(tracks, load_guide):
         return tracks
     evidence = index_onsets((n.pitch, n.start) for n in events)
     times = sorted(n.start for n in events)
+    winds = [n for t in active if t.program == 60 and t.role == "wind"
+             and not t.control_changes and not t.pitch_bends for n in t.notes]
+    brass = index_onsets((n.pitch, n.start) for t in guide if 56 <= t.program <= 63 for n in t.notes)
+    occupied = PitchTimeline(source.notes)
     anchors = []
     for phrase in separate_phrases(source.notes, gap=.5):
+        if len(phrase) == 3 and winds:
+            pickup = _octave_pickup(phrase, evidence, winds)
+            if (pickup and not has_onset(brass, pickup, .08)
+                    and not occupied.overlaps(pickup.pitch, pickup.start, pickup.end)):
+                phrase = [pickup, *phrase]
         if len(phrase) < 4:
             continue
         # 速写声部过密时，零散补音也容易碰巧命中。
@@ -192,6 +238,7 @@ def _accordion_phrases(tracks, load_guide):
         return tracks
 
     # 仅找回同一和弦被分到弦乐的短音，要求同起同落且速写确认该音高。
+    anchors.sort(key=lambda n: n.start)
     starts = [n.start for n in anchors]
     moved = list(anchors)
     occupied = PitchTimeline(anchors)
@@ -225,6 +272,14 @@ def _accordion_phrases(tracks, load_guide):
 def fuse_score(tracks, mix, load_guide, palette, log=None):
     """共用一次延迟加载的速写结果，不读取参考谱。"""
     guide = cache(load_guide)
+    revised = restore_wind_solo(tracks, mix, guide, palette)
+    if log and revised is not tracks:
+        log(f"    [管乐] 将分窗拆开的独奏归回{revised[-1].name}，保留 {len(revised[-1].notes)} 个音")
+    tracks = revised
+    revised = split_missing_guitar(tracks, guide, palette)
+    if log and revised is not tracks:
+        log(f"    [吉他] 从钢琴专轨分回 {len(revised[-1].notes)} 个吉他音")
+    tracks = revised
     if palette.target(21) == 21:
         revised = _accordion_phrases(tracks, guide)
         if log and revised is not tracks:
@@ -237,9 +292,13 @@ def fuse_score(tracks, mix, load_guide, palette, log=None):
         tracks = extended
     if palette.target(0) == 0:
         result = _keyboard_phrases(tracks, guide)
+        result = restore_keyboard_track(result, mix, guide, palette)
         if log:
             count = sum(len(t.notes) for t in result if t.name.startswith("钢琴副声部 · "))
             if count:
                 log(f"    [钢琴] 速写与分轨节奏互证，副声部归入 {count} 音")
-        tracks = result
+        tracks = recover_keyboard(result, mix, guide, palette)
+        if log and tracks is not result:
+            count = sum(len(t.notes) for t in tracks) - sum(len(t.notes) for t in result)
+            log(f"    [钢琴] 按原声与速写补回 {count} 个缺失的键盘音")
     return tracks

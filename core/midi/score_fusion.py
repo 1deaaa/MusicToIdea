@@ -6,6 +6,7 @@ from dataclasses import replace
 from functools import cache
 
 from .keyboard_fusion import recover_keyboard, restore_keyboard_track, split_missing_guitar
+from .pad_fusion import restore_pad_phrases
 from .postprocess import separate_phrases
 from .recovery import PitchTimeline, has_onset, index_onsets
 from .schema import CanonicalTrack
@@ -286,6 +287,10 @@ def fuse_score(tracks, mix, load_guide, palette, log=None):
         if log and revised is not tracks:
             log(f"    [手风琴] 按整句归回 {len(revised[-1].notes)} 个音")
         tracks = revised
+    revised = restore_pad_phrases(tracks, guide, palette)
+    if log and revised is not tracks:
+        log("    [联合转谱] 按整句将铺底补音归回对应声部")
+    tracks = revised
     if palette.target(48) == 48:
         extended = _recover_strings(tracks, mix, guide)
         if log and extended is not tracks:

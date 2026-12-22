@@ -5,37 +5,8 @@ from dataclasses import replace
 
 import numpy as np
 
+from .cymbal_audio import _envelope, _profiles
 from .schema import CanonicalNote
-
-
-def _envelope(wave: np.ndarray, start: float) -> tuple[float, float, float]:
-    """比较击打前、瞬态、60–120 毫秒尾响的高频电平，减少低频鼓件干扰。"""
-    # 与打击乐分支共用 44.1 kHz 单声道输入，20 毫秒一帧，每个频点 50 Hz。
-    first = round(start * 44100) - 5 * 882
-    if first < 0 or first + 11 * 882 > wave.size:
-        return (np.nan,) * 3
-    frames = wave[first:first + 11 * 882].reshape(11, 882)
-    spectrum = np.fft.rfft(frames * np.hanning(882))
-    power = np.mean(abs(spectrum[:, 110:350]) ** 2, axis=1)
-    level = 10 * np.log10(power + 1e-10)
-    return np.median(level[:4]), max(level[4:9]), np.median(level[8:])
-
-
-def _profiles(wave, times):
-    """去除整体音量，分别比较 4.5–20.5 kHz 的起音与尾响频谱形状。"""
-    profiles = np.zeros((len(times), 2, 32))
-    window = np.hanning(882)
-    for i, t in enumerate(times):
-        first = round(t * 44100) - 882
-        if first < 0 or first + 9 * 882 > len(wave):
-            continue
-        frames = wave[first:first + 9 * 882].reshape(9, 882)
-        power = abs(np.fft.rfft(frames * window)) ** 2
-        bands = power[:, 90:410].reshape(9, 32, 10).mean(2)
-        profiles[i] = np.log10(np.stack([bands[:4].max(0), bands[4:].mean(0)]) + 1e-9)
-    profiles -= profiles.mean(axis=2, keepdims=True)
-    profiles /= np.maximum(np.linalg.norm(profiles, axis=2, keepdims=True), 1e-6)
-    return profiles
 
 
 def _match_rides(wave, times, target, candidates, accents=None):
@@ -135,6 +106,23 @@ def _match_tambourine(times, target, pulse, protected):
     target[pulse & sustained & ~protected & np.isin(target, (49, 51))] = 54
 
 
+def _coincides(notes, times, pitches):
+    """以实际起音配对，兼容未按时间排序的鼓轨。"""
+    starts = np.sort([n.start for n in notes if n.pitch in pitches])
+    return (np.searchsorted(starts, times + .05, side="right")
+            > np.searchsorted(starts, times - .05))
+
+
+def _snare_ride_context(times, snare, joint):
+    """军鼓常让 Ride 多出重镲分数。只接受附近反复出现同种叠击的乐段。"""
+    def count(events):
+        return np.searchsorted(events, times + 10) - np.searchsorted(events, times - 10)
+
+    total = count(times[snare])
+    matched = count(times[snare & joint])
+    return snare & (matched >= 6) & (matched >= .6 * total)
+
+
 def _match_dominant_rides(wave, times, target, repeated, tail, possible):
     """摇摆节奏的间隔长短交替。要求整段与邻近击打都由两路一致的 Ride 主导。"""
     if repeated.sum() < max(32, .7 * len(times)):
@@ -207,8 +195,17 @@ def _match_steady_rides(wave, times, target, repeated, tail, accents):
 def refine_cymbals(
     notes: list[CanonicalNote], wave: np.ndarray, kit: np.ndarray, drum: np.ndarray,
     keys: Sequence[int], fps: int, *, dense_ride: bool = True, timbre: bool = True,
+    learned: bool = True,
 ) -> list[CanonicalNote]:
-    """只改重复且有其他鼓件证据的 49 号音，保留其他击打、力度和时间。"""
+    """先按节奏和音色复核，再独立检查残留的重镲，始终保留原始起音和力度。"""
+    result = _refine_patterns(notes, wave, kit, drum, keys, fps, dense_ride=dense_ride, timbre=timbre)
+    if learned and timbre and dense_ride:
+        from .ride_review import review
+        return review(result, wave, kit, drum, keys, fps)
+    return result
+
+
+def _refine_patterns(notes, wave, kit, drum, keys, fps, *, dense_ride, timbre):
     indices = sorted((i for i, n in enumerate(notes) if n.pitch == 49), key=lambda i: notes[i].start)
     if len(indices) < 3:
         return notes
@@ -300,9 +297,7 @@ def refine_cymbals(
         _match_rides(wave, times, target, candidates, crash > .2)
         accents = (crash > .2) & (alternate > .4)
         # 相邻强拍上的底鼓与重镲常成组叠击。保留较弱的一击，避免被连续伴奏覆盖。
-        kicks = np.sort([n.start for n in notes if n.pitch in (35, 36)])
-        with_kick = (np.searchsorted(kicks, times + .05, side="right")
-                     > np.searchsorted(kicks, times - .05))
+        with_kick = _coincides(notes, times, (35, 36))
         accent_times = times[accents]
         near_accent = (np.searchsorted(accent_times, times + 1.)
                        > np.searchsorted(accent_times, times - 1., side="right"))
@@ -328,8 +323,12 @@ def refine_cymbals(
             _match_tambourine(times, target, sustained, protected)
         repeated = joint & candidates & ~protected
         possible = joint & (ride > .8) & (other_ride > .85) & ~protected
-        # 底鼓、Ride 与水镲可能同时敲响。鼓件分支仍有重镲证据时，保留这次重音。
-        possible &= ~(with_kick & (alternate >= .05))
+        # Ride 与重镲可同时敲响。保留底鼓重拍，军鼓串入的重镲分数须由邻近叠击解释。
+        snare = _coincides(notes, times, (38, 40))
+        if 38 in lanes and 40 in lanes:
+            snare |= (peaks(kit, (38, 40)) > .5) & (peaks(drum, (38, 40)) > .7)
+        snare &= ~with_kick
+        possible &= repeated | _snare_ride_context(times, snare, joint) | ((alternate < .05) & ~with_kick)
         _match_dominant_rides(wave, times, target, repeated, tail, possible)
         _match_steady_rides(wave, times, target, repeated, tail, accents)
         _match_ride_phrases(wave, times, target, possible, tail, accents)

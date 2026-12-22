@@ -24,6 +24,7 @@ long_folder = Path("output/同版验收/独立长录")
 def baseline_cymbals():
     """保留旧版 Ride 音色复核，对所有评测关闭相同的新增判据。"""
     with ExitStack() as stack:
+        stack.enter_context(patch("core.midi.ride_review.review", side_effect=lambda notes, *_: notes))
         for method in ("_match_stick_hats", "_match_layered_hits", "_match_steady_rides",
                        "_match_dominant_rides", "_match_ride_phrases", "_match_tambourine"):
             stack.enter_context(patch("core.midi.cymbals." + method, return_value=None))

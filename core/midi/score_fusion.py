@@ -274,7 +274,8 @@ def fuse_score(tracks, mix, load_guide, palette, log=None):
     guide = cache(load_guide)
     revised = restore_wind_solo(tracks, mix, guide, palette)
     if log and revised is not tracks:
-        log(f"    [管乐] 将分窗拆开的独奏归回{revised[-1].name}，保留 {len(revised[-1].notes)} 个音")
+        added = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
+        log(f"    [管乐] 将分窗拆开的独奏归回{revised[-1].name}，共 {len(revised[-1].notes)} 个音，补回 {added} 个")
     tracks = revised
     revised = split_missing_guitar(tracks, guide, palette)
     if log and revised is not tracks:

@@ -3,6 +3,7 @@
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from dataclasses import replace
+from itertools import accumulate
 from statistics import median
 
 from .instrumentation import GM_NAMES
@@ -111,6 +112,37 @@ def _align_solo(notes, pairs, raw):
     return output
 
 
+def _fill_solo_gaps(notes, guide, pairs, raw, backing):
+    """只在已经确认的独奏内部补缺，原有音符的起止和力度均不改动。"""
+    used = {id(n) for n in pairs.values()}
+    onsets = index_onsets((n.pitch, n.start) for n in notes)
+    starts = [n.start for n in notes]
+    sounding_until = list(accumulate((n.end for n in notes), max))
+    additions = []
+    for candidate in guide:
+        if id(candidate) in used or not has_onset(raw, candidate, .05):
+            continue
+        if has_onset(onsets, candidate, .15) or has_onset(backing, candidate, .05):
+            continue
+        i = bisect_left(starts, candidate.start)
+        if not 0 < i < len(notes) or (i - 1 not in pairs and i not in pairs):
+            continue
+        left, right = notes[i - 1], notes[i]
+        if right.start - left.end > 1. or candidate.start < sounding_until[i - 1]:
+            continue
+        if additions and additions[-1].start > left.start:
+            left = additions[-1]
+        if candidate.start < left.end or candidate.start - left.start < .08:
+            continue
+        end = min(candidate.end, right.start)
+        if end - candidate.start < .08:
+            continue
+        # 按邻音限制速写力度，避免单颗补音突兀地跳到前景。
+        velocity = min(candidate.velocity, max(left.velocity, right.velocity))
+        additions.append(replace(candidate, end=end, velocity=velocity))
+    return sorted(notes + additions, key=lambda n: n.start)
+
+
 def restore_wind_solo(tracks, mix, load_guide, palette):
     """伴奏以外只有一条独奏，且多次在五秒窗缝换色时才归并。"""
     if not mix or palette.mode == "exact":
@@ -127,8 +159,8 @@ def restore_wind_solo(tracks, mix, load_guide, palette):
     changes = [b.start for (a, p), (b, q) in zip(line, line[1:]) if p != q and b.start - a.end < 1.4]
     if len(changes) < 4 or sum(abs(t - 5 * round(t / 5)) <= .35 for t in changes) < .8 * len(changes):
         return tracks
-    leads = [t for t in load_guide() if t.notes and not t.is_drum and not t.default_muted
-             and not (t.program < 8 or 32 <= t.program < 40)]
+    sketch = [t for t in load_guide() if t.notes and not t.is_drum and not t.default_muted]
+    leads = [t for t in sketch if not (t.program < 8 or 32 <= t.program < 40)]
     if len(leads) != 1 or not 56 <= leads[0].program < 80:
         return tracks
     program = leads[0].program
@@ -148,6 +180,8 @@ def restore_wind_solo(tracks, mix, load_guide, palette):
     if any(sum(id(n) in matched for n in t.notes) < .6 * len(t.notes) for t in parts):
         return tracks
     aligned = _align_solo(notes, pairs, raw)
+    backing = index_onsets((n.pitch, n.start) for t in sketch if t is not leads[0] for n in t.notes)
+    aligned = _fill_solo_gaps(aligned, guide, pairs, raw, backing)
     # 多轨合成一个 MIDI 通道后，同键重叠会导致提前释放。遇到这种齐奏保留原轨。
     ends = {}
     for n in aligned:

@@ -1,13 +1,13 @@
-"""联合转谱中复核被分窗拆成多种音色的单线管乐独奏。"""
+"""联合转谱中复核被分窗拆成多种音色的管乐独奏与铜管伴奏。"""
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import replace
-from itertools import accumulate
+from itertools import accumulate, groupby
 from statistics import median
 
 from .instrumentation import GM_NAMES
-from .recovery import has_onset, index_onsets
+from .recovery import PitchTimeline, has_onset, index_onsets
 
 
 def _single_line(notes):
@@ -198,3 +198,130 @@ def restore_wind_solo(tracks, mix, load_guide, palette):
     solo = replace(parts[0], name=GM_NAMES[program], program=program, notes=aligned)
     removed = {id(t) for t in parts}
     return [t for t in tracks if id(t) not in removed] + [solo]
+
+
+def _alto_windows(rows, guide, backing, raw):
+    """按窗找出接力演奏同一条速写旋律的来源。独奏音区和换色均须跨窗成立。"""
+    pairs = _pair_solo([n for _, n in rows], guide)
+    votes = defaultdict(Counter)
+    confirmed = set()
+    for i, match in pairs.items():
+        source, n = rows[i]
+        if abs(match.start - n.start) <= .12 and not has_onset(backing, n, .1):
+            votes[int(n.start // 5)][source] += 1
+            confirmed.add(id(n))
+    total = Counter(int(n.start // 5) for n in guide)
+    winners = {}
+    for window, counts in votes.items():
+        source, count = counts.most_common(1)[0]
+        if count >= max(8, .4 * total[window]) and count > sum(counts.values()) / 2:
+            winners[window] = source
+
+    chosen = {}
+    for _, run in groupby(enumerate(sorted(winners)), key=lambda item: item[1] - item[0]):
+        windows = [k for _, k in run]
+        sources = [winners[k] for k in windows]
+        if len(windows) < 4 or 64 not in sources or len(set(sources)) < 3:
+            continue
+        if sum(a != b for a, b in zip(sources, sources[1:])) < 3:
+            continue
+        section = {k: winners[k] for k in windows}
+        verified = [n for source, n in rows if section.get(int(n.start // 5)) == source
+                    and id(n) in confirmed and 49 <= n.pitch <= 81]
+        # MuScriptor 共用高音和中音萨克斯标签。低于高音常规下限且高于次中音常规上限
+        # 的音必须分别多次出现，音区含混时不从声部名称猜乐器。
+        if (sum(n.pitch < 56 for n in verified) >= 3 and sum(n.pitch > 76 for n in verified) >= 3
+                and sum(has_onset(raw, n, .08) for n in verified) >= .6 * len(verified)):
+            chosen.update(section)
+    return chosen, confirmed
+
+
+def _split_sax_line(rows, chosen, solo, sketch, trumpet):
+    """连续独奏允许漏检。另有声部单独支持的音留在原轨，小号和弦另行归位。"""
+    line = index_onsets((n.pitch, n.start) for n in solo.notes)
+    others = index_onsets((n.pitch, n.start) for t in sketch if t is not solo and t.program != 56
+                          for n in t.notes)
+    calls = [n for t in sketch if t.program == 56 for n in t.notes]
+    brass = index_onsets((n.pitch, n.start) for n in calls)
+    times = sorted(n.start for n in calls)
+    occupied = PitchTimeline(trumpet.notes)
+    selected, possible = [], []
+    for source, n in rows:
+        if chosen.get(int(n.start // 5)) != source:
+            continue
+        if not has_onset(line, n, .12):
+            if not 49 <= n.pitch <= 81 or has_onset(others, n, .08):
+                continue
+            if has_onset(brass, n, .08) and not occupied.overlaps(n.pitch, n.start, n.end):
+                possible.append(n)
+        selected.append(n)
+    chords = []
+    attacks = [n.start for n in possible]
+    ends = {}
+    for n in possible:
+        # 速写一次给出密集半音簇时，单个音高的命中不足以证明小号齐奏。
+        if bisect_right(times, n.start + .08) - bisect_left(times, n.start - .08) > 4:
+            continue
+        nearby = possible[bisect_left(attacks, n.start - .05):bisect_right(attacks, n.start + .05)]
+        if n.start >= ends.get(n.pitch, 0.) and any(m.pitch != n.pitch for m in nearby):
+            chords.append(n)
+            ends[n.pitch] = n.end
+    ids = set(map(id, chords))
+    return [n for n in selected if id(n) not in ids], chords
+
+
+def restore_ensemble_sax(tracks, mix, load_guide, palette):
+    """大乐队中保留铜管答奏及独立分轨，只复核其他伴奏里被切成多种音色的独奏。"""
+    if not mix or palette.mode == "exact" or palette.target(65) != 65:
+        return tracks
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    parts = [t for t in active if t.role == "other" and not t.pitch_bends and not t.control_changes]
+    trumpets = [t for t in parts if t.program == 56]
+    if len(trumpets) != 1 or any(t.program == 65 for t in active):
+        return tracks
+    donors = [t for t in parts if not 56 <= t.program <= 63]
+    if not any(t.program == 64 for t in donors) or len(donors) < 3:
+        return tracks
+    sketch = [t for t in load_guide() if t.notes and not t.is_drum and not t.default_muted]
+    sax = [t for t in sketch if 64 <= t.program <= 67]
+    if len(sax) != 1 or not any(t.program == 56 for t in sketch):
+        return tracks
+    backing = index_onsets((n.pitch, n.start) for t in sketch if t is not sax[0] for n in t.notes)
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    rows = sorted(((t.program, n) for t in donors for n in t.notes), key=lambda row: row[1].start)
+    chosen, confirmed = _alto_windows(rows, sorted(sax[0].notes, key=lambda n: n.start), backing, raw)
+    if not chosen:
+        return tracks
+    # 不能仅凭音色编号区分来自两个同名轨道的乐句。
+    counts = Counter(t.program for t in donors)
+    if any(counts[program] != 1 for program in chosen.values()):
+        return tracks
+    selected, chords = _split_sax_line(rows, chosen, sax[0], sketch, trumpets[0])
+    if not selected:
+        return tracks
+    # 跨轨的同键长尾会截断后一次重奏。仅在两次起音均有双重依据时收齐前音。
+    notes = list(selected)
+    previous = {}
+    for i, n in enumerate(selected):
+        j = previous.get(n.pitch)
+        if j is not None and selected[j].end > n.start:
+            if n.start - selected[j].start < .08 or not all(
+                id(m) in confirmed and has_onset(raw, m, .08) for m in (selected[j], n)
+            ):
+                return tracks
+            notes[j] = replace(selected[j], end=n.start)
+        previous[n.pitch] = i
+    moved = set(map(id, selected + chords))
+    result = []
+    for t in tracks:
+        if t is trumpets[0] and chords:
+            result.append(replace(t, notes=sorted(t.notes + chords, key=lambda n: (n.start, n.pitch))))
+            continue
+        kept = [n for n in t.notes if id(n) not in moved]
+        if len(kept) == len(t.notes):
+            result.append(t)
+        elif kept:
+            result.append(replace(t, notes=kept))
+    source = next(t for t in donors if t.program == 64)
+    result.append(replace(source, name=GM_NAMES[65], program=65, notes=notes))
+    return result

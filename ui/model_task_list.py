@@ -141,7 +141,9 @@ class TaskList(QWidget):
         self.upgrade_box.hide()
         return self.upgrade_box
 
-    def refresh(self, plans, partial, busy, upgrades, warnings):
+    def refresh(self, plans, partial, busy, upgrades, warnings, downloading_ids=()):
+        del busy  # 改为按具体模型判断是否正在下载，支持多模型并发下载
+        active = set(downloading_ids)
         self.upgrade_box.setVisible(bool(upgrades))
         for group, button in self.upgrade_buttons.items():
             spec = upgrades.get(group)
@@ -149,38 +151,59 @@ class TaskList(QWidget):
             if spec is None:
                 continue
             button.setProperty("model_id", spec.model_id)
-            action = "继续升级" if partial.get(spec.model_id) else "升级"
-            button.setText(f"{action} · {download_size([spec], partial)}")
-            button.setAccessibleName(f"{action} {spec.short_name}")
-            button.setToolTip(f"{spec.short_name}\n下载后自动选用，显存紧张时仍可用原版。")
-            button.setEnabled(not busy)
+            if spec.model_id in active:
+                button.setText("下载中")
+                button.setAccessibleName(f"正在下载 {spec.short_name}")
+                button.setToolTip(f"{spec.short_name}\n正在下载中，可同时下载其他组件。")
+                button.setEnabled(False)
+            else:
+                action = "继续升级" if partial.get(spec.model_id) else "升级"
+                button.setText(f"{action} · {download_size([spec], partial)}")
+                button.setAccessibleName(f"{action} {spec.short_name}")
+                button.setToolTip(f"{spec.short_name}\n下载后自动选用，显存紧张时仍可用原版。")
+                button.setEnabled(True)
 
         for key, button in self.buttons.items():
             task = available_task(key, plans)
             missing = plans[task]
             blocked = any(m.model_format == "builtin_pt" for m in missing)
             ready = not missing
-            resume = any(partial.get(m.model_id) for m in missing)
+            in_flight = [m for m in missing if m.model_id in active]
+            remaining = [m for m in missing if m.model_id not in active]
+            resume = any(partial.get(m.model_id) for m in remaining)
             action = "继续下载" if resume else "下载"
             if task != key:
                 text = "快速版 · 去使用"
+                enabled = True
+                tooltip = "已能快速拆出六轨。想让人声更干净，可以再下载「人声与伴奏」。"
             elif ready:
                 text = "已就绪 · 去使用" if key in _WORKSPACE_TASKS else "已就绪"
+                enabled = key in _WORKSPACE_TASKS
+                tooltip = "现有组件已能完成这个任务。"
             elif blocked:
                 text = "需修复内置组件"
+                enabled = False
+                tooltip = "请在全部模型中检查内置组件。"
+            elif in_flight and not remaining:
+                text = "下载中" if len(in_flight) == 1 else f"下载中 ({len(in_flight)} 项)"
+                enabled = False
+                tooltip = "正在下载以下组件：\n" + "\n".join(m.short_name for m in in_flight)
+            elif in_flight and remaining:
+                text = f"下载其余 · {download_size(remaining, partial)}"
+                enabled = True
+                tooltip = (
+                    "以下组件已在下载中：\n"
+                    + "\n".join(m.short_name for m in in_flight)
+                    + "\n\n点击可同时补齐其余组件（下载量为估算值）：\n"
+                    + "\n".join(m.short_name for m in remaining)
+                )
             else:
                 text = f"{action} · {download_size(missing, partial)}"
+                enabled = True
+                tooltip = "只补齐以下组件，下载量为估算值。\n" + "\n".join(m.short_name for m in missing)
             button.setText(text)
-            button.setEnabled(not (busy or blocked or (ready and key not in _WORKSPACE_TASKS)))
-            button.setToolTip(
-                "已能快速拆出六轨。想让人声更干净，可以再下载「人声与伴奏」。"
-                if task != key
-                else "现有组件已能完成这个任务。"
-                if ready
-                else "请在全部模型中检查内置组件。"
-                if blocked
-                else "只补齐以下组件，下载量为估算值。\n" + "\n".join(m.short_name for m in missing)
-            )
+            button.setEnabled(enabled)
+            button.setToolTip(tooltip)
             label, detail = warnings[task]
             self.notices[key].setText(label)
             self.notices[key].setVisible(bool(label))

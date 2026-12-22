@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import struct
+import threading
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -1267,6 +1269,8 @@ ALL_CARD_GROUPS: Tuple[ModelCardGroup, ...] = (
 )
 
 _PREFERRED_VARIANTS_FILE = ".preferred_variants.json"
+_PREFERRED_VARIANTS_LOCK = threading.Lock()
+_REGISTER_MODELS_LOCK = threading.Lock()
 
 _GROUP_AUTO_FALLBACK_ORDER: Dict[str, Tuple[str, ...]] = {
     "game_group": ("game_large", "game_medium", "game_small"),
@@ -1308,19 +1312,23 @@ def save_preferred_variant(
 ) -> Dict[str, str]:
     """持久化设置或清除指定模型族的工作默认变体。"""
     root = Path(models_dir)
-    root.mkdir(parents=True, exist_ok=True)
-    prefs = load_preferred_variants(root)
-    if model_id is None:
-        prefs.pop(group_id, None)
-    else:
-        if model_id not in MODEL_SPECS:
-            raise KeyError(f"未知模型 ID: {model_id}")
-        prefs[group_id] = model_id
-    pref_path = root / _PREFERRED_VARIANTS_FILE
-    tmp_path = root / f"{_PREFERRED_VARIANTS_FILE}.tmp"
-    tmp_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(pref_path)
-    return prefs
+    with _PREFERRED_VARIANTS_LOCK:
+        root.mkdir(parents=True, exist_ok=True)
+        prefs = load_preferred_variants(root)
+        if model_id is None:
+            prefs.pop(group_id, None)
+        else:
+            if model_id not in MODEL_SPECS:
+                raise KeyError(f"未知模型 ID: {model_id}")
+            prefs[group_id] = model_id
+        pref_path = root / _PREFERRED_VARIANTS_FILE
+        tmp_path = root / f"{_PREFERRED_VARIANTS_FILE}.{threading.get_ident()}.tmp"
+        try:
+            tmp_path.write_text(json.dumps(prefs, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp_path, pref_path)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return prefs
 
 
 def resolve_effective_default_variant(
@@ -2230,34 +2238,40 @@ def auto_register_models(models_dir: str | Path) -> None:
     if not models_json_path.is_file():
         return
 
-    try:
-        data = json.loads(models_json_path.read_text(encoding="utf-8"))
-    except Exception:
-        return
+    with _REGISTER_MODELS_LOCK:
+        try:
+            data = json.loads(models_json_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
 
-    # `roformer_download_list` 为外部 audio-separator 库约定键名，需保持原样
-    download_list = data.setdefault("roformer_download_list", {})
-    changed = False
+        # `roformer_download_list` 为外部 audio-separator 库约定键名，需保持原样
+        download_list = data.setdefault("roformer_download_list", {})
+        changed = False
 
-    # 清理早期版本中错误的 BS-Roformer-SW-Fixed 映射，避免名称冲突
-    stale_key = "Roformer Model: BS-Roformer-SW-Fixed"
-    if stale_key in download_list:
-        download_list.pop(stale_key, None)
-        changed = True
-
-    root = Path(models_dir)
-    for mid in SEPARATION_MODEL_ORDER:
-        spec = MODEL_SPECS[mid]
-        yaml_exists = (root / spec.yaml_filename).is_file()
-        if not yaml_exists:
-            continue
-        expected_mapping = {spec.filename: spec.yaml_filename}
-        if download_list.get(spec.registration_name) != expected_mapping:
-            download_list[spec.registration_name] = expected_mapping
+        # 清理早期版本中错误的 BS-Roformer-SW-Fixed 映射，避免名称冲突
+        stale_key = "Roformer Model: BS-Roformer-SW-Fixed"
+        if stale_key in download_list:
+            download_list.pop(stale_key, None)
             changed = True
 
-    if changed:
-        models_json_path.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+        root = Path(models_dir)
+        for mid in SEPARATION_MODEL_ORDER:
+            spec = MODEL_SPECS[mid]
+            yaml_exists = (root / spec.yaml_filename).is_file()
+            if not yaml_exists:
+                continue
+            expected_mapping = {spec.filename: spec.yaml_filename}
+            if download_list.get(spec.registration_name) != expected_mapping:
+                download_list[spec.registration_name] = expected_mapping
+                changed = True
+
+        if changed:
+            tmp_path = models_json_path.with_name(f"{models_json_path.name}.{threading.get_ident()}.tmp")
+            try:
+                tmp_path.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_path, models_json_path)
+            finally:
+                tmp_path.unlink(missing_ok=True)
 
 
 def get_model_capability_profile(model_id: str) -> Dict[str, Any]:

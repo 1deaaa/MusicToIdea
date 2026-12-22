@@ -67,6 +67,55 @@ def has_onset(index, note: CanonicalNote, tolerance: float) -> bool:
     return i < len(times) and times[i] <= note.start + tolerance
 
 
+def _recovered_velocity(note, program, direct, crossing=False):
+    """独立原声证据不足或有同度持续音时，退到伴奏层。"""
+    gain = .75 if direct else .53
+    if crossing:
+        gain *= .76
+    if program in (26, 80, 81):
+        gain *= .8
+    return max(1, min(85, round(note.velocity * gain)))
+
+
+def _restore_rhythm_guitar(stems, result, active, mix):
+    """仅复核本次合谱把整条吉他静音的情形。持续扫弦不能按零散补音处理。"""
+    sources = [t for t in stems if t.role == "guitar" and not t.is_drum]
+    guitars = [(i, t) for i, t in enumerate(result) if t.role == "guitar" and not t.is_drum]
+    if len(sources) != 1 or len(guitars) != 1 or sources[0].default_muted:
+        return False
+    i, track = guitars[0]
+    source = sources[0]
+    if (not track.default_muted or not 24 <= track.program <= 31 or source.program != track.program
+            or len(track.notes) != len(source.notes) or len(track.notes) < 48):
+        return False
+    # 合谱可改变力度。音符本身须逐个对应，避免解开手动静音或拼接后的参考轨。
+    if any((a.pitch, a.start, a.end) != (b.pitch, b.start, b.end)
+           for a, b in zip(source.notes, track.notes)):
+        return False
+    # 同度起音本来就会被逐音恢复排除。极少与其他声部齐奏时，沿用精度更高的逐音确认。
+    if sum(has_onset(active, n, .08) for n in track.notes) < .05 * len(track.notes):
+        return False
+    groups = []
+    for note in sorted(track.notes, key=lambda n: n.start):
+        if not groups or note.start - groups[-1][0].start > .05:
+            groups.append([])
+        groups[-1].append(note)
+    chords = [g for g in groups if len({n.pitch for n in g}) >= 3]
+    if len(chords) < .5 * len(groups):
+        return False
+    # 其他声部已覆盖的音不能证明吉他存在。独立证据跨段成立后才保留整把吉他的齐奏。
+    confirmed = [g[0].start for g in chords if len({
+        n.pitch for n in g if has_onset(mix, n, .08) and not has_onset(active, n, .08)
+    }) >= 2]
+    if len(confirmed) * 3 < len(chords) or len({int(t) for t in confirmed}) < 16:
+        return False
+    # 用合谱时已按分轨响度均衡的力度，避免扫弦恢复后突然压过主旋律。
+    notes = [replace(n, velocity=_recovered_velocity(n, track.program, has_onset(mix, n, .08)))
+             for n in track.notes]
+    result[i] = replace(track, notes=notes, default_muted=False, aux_reason="")
+    return True
+
+
 def recover_missing(
     stems: Sequence[CanonicalTrack],
     merged: Sequence[CanonicalTrack],
@@ -86,6 +135,10 @@ def recover_missing(
         return result
 
     mix = index_onsets(evidence())
+    if _restore_rhythm_guitar(stems, result, active, mix):
+        guitar = index_onsets((n.pitch, n.start) for t in result if t.role == "guitar" and not t.is_drum
+                              for n in t.notes)
+        missing = [(i, n) for i, n in missing if not has_onset(guitar, n, .08)]
     # 八度歧义只允许在同一原轨已多次确认的重复乐句内补缺。
     confirmed = defaultdict(list)
     for i, n in missing:
@@ -95,7 +148,7 @@ def recover_missing(
         times.sort()
     # 补音保留来源音色，独立于原轨的静音状态及演奏曲线。弦乐/管乐复核只使用原始声部。
     recovered: dict[int, CanonicalTrack] = {}
-    sounding = PitchTimeline(n for tr in merged if not tr.is_drum and not tr.default_muted for n in tr.notes)
+    sounding = PitchTimeline(n for tr in result if not tr.is_drum and not tr.default_muted for n in tr.notes)
     previous = {}
     for i, n in sorted(missing, key=lambda pair: (pair[1].start, pair[1].pitch, -pair[1].velocity)):
         direct = has_onset(mix, n, 0.08)
@@ -113,13 +166,8 @@ def recover_missing(
         if i not in recovered:
             recovered[i] = CanonicalTrack(f"补音 · {source.name}", program=source.program,
                                           role="recovered", source_engine="consensus")
-        # 同度持续音上的新攻击与仅有八度支持的音容易过亮，保留音型并退到背景。
-        gain = 0.75 if direct else 0.53
-        if sounding.crosses(n.pitch, n.start):
-            gain *= 0.76
-        if source.program in (26, 80, 81):
-            gain *= 0.8
-        note = replace(n, velocity=max(1, min(85, round(n.velocity * gain))))
+        velocity = _recovered_velocity(n, source.program, direct, sounding.crosses(n.pitch, n.start))
+        note = replace(n, velocity=velocity)
         recovered[i].notes.append(note)
         previous[n.pitch] = note
     result.extend(recovered.values())

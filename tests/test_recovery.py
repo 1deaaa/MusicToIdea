@@ -2,6 +2,7 @@
 
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 import mido
@@ -17,6 +18,31 @@ def track(*times, pitch=60, **opts):
 
 
 class RecoveryTests(unittest.TestCase):
+    def test_weak_rhythm_guitar_preserves_unison_without_duplicate_recovery(self):
+        times = list(range(24))
+        piano = track(*times, pitch=60, role="piano")
+        notes = [CanonicalNote(p, t, t + .4) for t in times for p in (48, 55, 60)]
+        guitar = CanonicalTrack("扫弦", program=26, role="guitar", notes=notes)
+        muted = replace(guitar, default_muted=True, aux_reason="弱轨",
+                        notes=[replace(n, velocity=56) for n in notes])
+        mix = [(n.pitch, n.start) for n in notes]
+        source = [guitar, piano, track(0, pitch=48)]
+        result = recover_missing(source, [muted, piano], lambda: mix[:-3])
+        expected = [replace(n, velocity=34 if n.start < 23 else 24) for n in notes]
+        self.assertEqual(result, [replace(muted, notes=expected, default_muted=False, aux_reason=""), piano])
+        self.assertTrue(muted.default_muted)
+        self.assertEqual(guitar.notes[0].velocity, 80)
+
+        for original, merged, hits in (
+            ([muted, piano], [muted, piano], mix),
+            (source, [muted], mix),
+            (source, [muted, piano], [(p, t) for p, t in mix if p != 55]),
+            (source, [muted, piano], [(p, t) for p, t in mix if t < 10]),
+            (source, [replace(muted, notes=notes[:-1]), piano], mix),
+            (source, [muted, replace(guitar, program=29), piano], mix),
+        ):
+            self.assertTrue(recover_missing(original, merged, lambda: hits)[0].default_muted)
+
     def test_repeated_attacks_and_silent_stems(self):
         stems = [track(0, 0.2, 0.4, 1), track(0.21), track(2, default_muted=True), track(3, is_drum=True)]
         active = [track(0)]

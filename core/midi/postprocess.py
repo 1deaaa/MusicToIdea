@@ -344,6 +344,32 @@ def _clamp_end_by_audio_silence(
     return cand_end_s
 
 
+def _detached_chord_repeats(notes: List[CanonicalNote]) -> set[int]:
+    """只保护同步快速重奏的短和弦。单键颤音和每串末音仍可延长。"""
+    by_pitch: Dict[int, List[int]] = {}
+    for i, note in enumerate(notes):
+        by_pitch.setdefault(note.pitch, []).append(i)
+
+    # 同一键至少连打五次，且每次再击前都有明显空隙。排除相邻的重复检测。
+    short = set()
+    for group in by_pitch.values():
+        start = 0
+        for j, i in enumerate(group):
+            if j + 1 < len(group):
+                gap = notes[group[j + 1]].start - notes[i].start
+                if .055 <= gap <= .18 and notes[i].end - notes[i].start <= min(.08, gap * .65):
+                    continue
+            if j - start >= 4:
+                short.update(group[start:j])
+            start = j + 1
+    if len(short) < 3:
+        return set()
+    indices = np.array(sorted(short))
+    times = np.array([notes[i].start for i in indices])
+    simultaneous = np.searchsorted(times, times + .025) - np.searchsorted(times, times - .025)
+    return set(indices[simultaneous >= 3].tolist())
+
+
 def apply_piano_pedal_policy(
     track: CanonicalTrack,
     *,
@@ -393,6 +419,7 @@ def apply_piano_pedal_policy(
 
     # 按起音排序，便于检索后续新进场的低音/小二度冲突音符
     sorted_raw = sorted(track.notes, key=lambda x: (x.start, x.pitch, x.end))
+    detached = _detached_chord_repeats(sorted_raw) if pedal_intervals and track.source_engine == "transkun_v2" else set()
 
     def _refine_pedal_tail(note: CanonicalNote, raw_end: float, cand_end: float) -> float:
         """对踏板拉出的延音尾段做对称防糊保护：防抖持续死尾回溯 + 临界频带不协和收口（零回退）。"""
@@ -428,10 +455,10 @@ def apply_piano_pedal_policy(
 
     # 复制并按踏板区间延展音符结束时刻（含音频验证的“音后踏板/切分踏板回捕”与对称防糊截断）
     extended: List[CanonicalNote] = []
-    for n in sorted_raw:
+    for i, n in enumerate(sorted_raw):
         new_end = float(n.end)
         caught = False
-        if pedal_intervals:
+        if pedal_intervals and i not in detached:
             for p_down, p_up in pedal_intervals:
                 # 1. 标准命中：音符离键时刻落在踏板踩下区间内（允许 12ms 边沿容差）
                 if (p_down - 0.012) <= n.end <= p_up:

@@ -11,6 +11,23 @@ from core.midi.score_fusion import fuse_score
 
 
 class ScoreFusionTests(unittest.TestCase):
+    def test_solo_phrase_uses_neighboring_attacks_without_crushing_grace_notes(self):
+        from core.midi.recovery import index_onsets
+        from core.midi.wind_fusion import _align_solo
+
+        line = [Note(60 + i, i / 4, (i + 1) / 4, 75) for i in range(15)]
+        guide = {i: replace(n, start=n.start + .14, end=n.end + .14) for i, n in enumerate(line)}
+        # 速写给出整句，原声未能分辨其中三个音，另一个起音明确支持分轨。
+        raw = index_onsets([(n.pitch, n.start) for i, n in guide.items() if i not in (0, 5, 9)]
+                           + [(line[10].pitch, line[10].start)])
+        result = _align_solo(line, guide, raw)
+        self.assertEqual(result[0], line[0])
+        self.assertEqual(result[5].start, guide[5].start)
+        self.assertEqual(result[5].end, result[6].start)
+        self.assertEqual(result[9:11], line[9:11])
+        self.assertTrue(all(a.end <= b.start for a, b in zip(result, result[1:])))
+        self.assertEqual(_align_solo(line, guide, {}), line)
+
     def test_single_wind_line_recovers_window_changes_without_replacing_attacks(self):
         notes = [Note(60 + i % 8, i * .5, i * .5 + .35, 68) for i in range(60)]
         parts = [Track("分窗", p, notes=[n for i, n in enumerate(notes) if i // 10 % 2 == j])

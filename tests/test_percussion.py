@@ -12,6 +12,23 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_local_ride_phrase_retains_similar_crashes_and_outer_beats(self):
+        from unittest.mock import patch
+        from core.midi.cymbals import _match_ride_phrases
+
+        times = np.arange(16) * .25
+        profiles = np.ones((16, 2, 1))
+        profiles[8, 1] = -1
+        possible = np.isin(np.arange(16), [0, 6, 8])
+        accents = np.arange(16) == 15
+        for similar in (False, True):
+            profiles[15, 0] = 1 if similar else -1
+            target = np.where(possible | accents, 49, 51)
+            with patch("core.midi.cymbals._profiles", return_value=profiles):
+                _match_ride_phrases(None, times, target, possible, times * 0, accents)
+            self.assertEqual(np.flatnonzero(target == 49).tolist(),
+                             [0, 6, 8, 15] if similar else [0, 8, 15])
+
     def test_ride_with_kick_keeps_possible_splash(self):
         from unittest.mock import patch
         from dettato.drums.infer import KEYS, FPS

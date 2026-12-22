@@ -160,6 +160,28 @@ def _match_dominant_rides(wave, times, target, repeated, tail, possible):
         target[i] = 51
 
 
+def _match_ride_phrases(wave, times, target, possible, tail, accents):
+    """局部转入 Ride 的乐句，用两侧已经确认的同音色击打对照重镲。"""
+    confirmed = target == 51
+    if confirmed.sum() < 8:
+        return
+    profiles = None
+    for i in np.flatnonzero(possible & (target == 49)):
+        distance = abs(times - times[i])
+        near = (distance > .055) & (distance < 5)
+        peers = confirmed & near
+        if peers.sum() < 8 or peers.sum() <= .6 * near.sum():
+            continue
+        if min(peers[:i].sum(), peers[i + 1:].sum()) < 2 or tail[i] >= np.median(tail[peers]) + 4:
+            continue
+        if profiles is None:
+            profiles = _profiles(wave, times)
+        similarity = (profiles * profiles[i]).sum(axis=2).min(axis=1)
+        threshold = max(.85, similarity[accents].max(initial=-1.) + .03)
+        if np.count_nonzero(similarity[peers] > threshold) >= 4:
+            target[i] = 51
+
+
 def _match_steady_rides(wave, times, target, repeated, tail, accents):
     """连奏时尾音相接，用两路模型、稳定间隔及同曲音色共同验证叮叮镲。"""
     if repeated.sum() < 12 or accents.sum() < 3:
@@ -310,6 +332,7 @@ def refine_cymbals(
         possible &= ~(with_kick & (alternate >= .05))
         _match_dominant_rides(wave, times, target, repeated, tail, possible)
         _match_steady_rides(wave, times, target, repeated, tail, accents)
+        _match_ride_phrases(wave, times, target, possible, tail, accents)
 
     result = list(notes)
     for i in np.flatnonzero(target != 49):

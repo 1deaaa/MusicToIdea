@@ -10,6 +10,7 @@ from .accompaniment import pair_onsets, protect_spacing
 from .instrumentation import GM_NAMES
 from .postprocess import separate_phrases
 from .recovery import PitchTimeline, has_onset, index_onsets, recovered_velocity
+from .schema import CanonicalTrack
 
 
 def _single_line(notes):
@@ -39,7 +40,7 @@ def _woodwind_phrase(phrase, matches, raw):
     return selected
 
 
-def _merge_woodwind(tracks, moved, program, additions=()):
+def _merge_woodwind(tracks, moved, program, additions=(), *, target=None):
     """只在同键重奏的起止仍可完整导出时换轨。"""
     line = sorted([*moved, *additions], key=lambda n: n.start)
     ends = {}
@@ -60,7 +61,9 @@ def _merge_woodwind(tracks, moved, program, additions=()):
                 source = track
             if kept:
                 result.append(replace(track, notes=kept))
-    result.append(replace(source, name=GM_NAMES[program], program=program, role="other", notes=line))
+    if target is None:
+        target = replace(source, name=GM_NAMES[program], program=program, role="other")
+    result.append(replace(target, notes=line))
     return result
 
 
@@ -171,22 +174,109 @@ def _whole_phrases(tracks, active, wind, matches, raw, palette, choir):
     return _merge_woodwind(tracks, moved, program)
 
 
+def _woodwind_guide(sketch):
+    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
+    winds = [t for t in guide if 56 <= t.program < 80]
+    if len(winds) != 1 or winds[0].program < 64:
+        return None, {}
+    wind = winds[0]
+    backing = index_onsets((n.pitch, n.start) for t in guide if t is not wind for n in t.notes)
+    return wind, backing
+
+
+def _wind_neighbors(tracks, wind, backing, mix, additions, occupied):
+    """新补乐句与已有伴奏交接时，带回附近有独立起音的同一声部。"""
+    # 合唱和其他管乐的归并留给独立的乐句复核，不能凭相邻的补音夺走人声。
+    donors = [n for t in tracks if t.role == "other" and not t.default_muted and not t.is_drum
+              and not t.control_changes and not t.pitch_bends and not 52 <= t.program < 80
+              for n in t.notes]
+    starts = [n.start for n in additions]
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    moved = []
+    for i in pair_onsets(donors, wind.notes, .08):
+        n = donors[i]
+        if (has_onset(backing, n, .1) or not has_onset(raw, n, .06)
+                or occupied.overlaps(n.pitch, n.start, n.end)):
+            continue
+        lo = bisect_left(starts, n.start - 1.)
+        hi = bisect_right(starts, n.start + 1.)
+        if any(abs(a.start - n.start) > .07 and abs(a.pitch - n.pitch) <= 5 for a in additions[lo:hi]):
+            moved.append(n)
+    timeline = PitchTimeline(moved)
+    return [n for n in moved if timeline.single_voice(n.pitch, n.start)]
+
+
+def recover_missing_woodwinds(tracks, mix, sketch, palette):
+    """只补整部缺失或仅余零星音符的木管。在暂存前查重，避免恢复已有音。"""
+    if not mix or palette.mode != "auto":
+        return tracks
+    wind, backing = _woodwind_guide(sketch)
+    if wind is None:
+        return tracks
+    parts = [t for t in tracks if not t.is_drum and 64 <= t.program < 80]
+    if len(parts) > 1:
+        return tracks
+    target = parts[0] if parts else None
+    if target and (target.program != wind.program or target.default_muted or target.role != "other"
+                   or target.control_changes or target.pitch_bends or len(target.notes) > .2 * len(wind.notes)):
+        return tracks
+
+    existing = [n for t in tracks if not t.is_drum for n in t.notes]
+    known = index_onsets((n.pitch, n.start) for n in existing)
+    sounding = PitchTimeline(existing)
+    occupied = PitchTimeline(target.notes if target else ())
+    matches = pair_onsets(wind.notes, mix, .05)
+    evidence = {id(wind.notes[i]): m for i, m in matches.items()}
+    additions = []
+    for phrase in separate_phrases(wind.notes):
+        # 原声只确认音高与起点，归属依赖速写。排除伴奏齐奏及已有声部的同度起音。
+        supported = [n for n in phrase if id(n) in evidence and not has_onset(backing, n, .08)]
+        if len(supported) < .75 * len(phrase):
+            continue
+        line = [n for n in supported if n.end - n.start >= .06 and not has_onset(known, n, .1)
+                and not occupied.overlaps(n.pitch, n.start, n.end)]
+        if (len(line) < 16 or line[-1].start - line[0].start < 4
+                or len({n.pitch for n in line}) < 3):
+            continue
+        strong = {id(n) for n in line if evidence[id(n)].confidence >= .5}
+        if len(strong) < .4 * len(line):
+            continue
+        previous = {}
+        for n in line:
+            last = previous.get(n.pitch)
+            if last:
+                if n.start - last.start < .08:
+                    continue
+                last.end = min(last.end, n.start - .005)
+            velocity = recovered_velocity(n, wind.program, id(n) in strong, sounding.crosses(n.pitch, n.start))
+            note = replace(n, velocity=velocity)
+            additions.append(note)
+            previous[n.pitch] = note
+
+    if not additions:
+        return tracks
+    if target is None:
+        target = CanonicalTrack(f"补音 · {GM_NAMES[wind.program]}", program=wind.program,
+                                role="recovered", source_engine="consensus")
+    occupied = PitchTimeline(target.notes + additions)
+    moved = _wind_neighbors(tracks, wind, backing, mix, additions, occupied)
+    return _merge_woodwind(tracks, [*target.notes, *moved], wind.program, additions, target=target)
+
+
 def restore_woodwind_phrases(tracks, mix, sketch, palette, *, original=()):
     """在校时完成后接回分散到不同伴奏轨的木管乐句，不再改动演奏时间。"""
     if not mix or palette.mode == "exact":
         return tracks
-    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
-    winds = [t for t in guide if 56 <= t.program < 80]
-    if len(winds) != 1 or winds[0].program < 64:
+    wind, backing = _woodwind_guide(sketch)
+    if wind is None:
         return tracks
-    wind = winds[0]
     active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
-    backing = index_onsets((n.pitch, n.start) for t in guide if t is not wind for n in t.notes)
     notes = [n for t in active for n in t.notes]
     pairs = pair_onsets(notes, wind.notes, .12)
     matches = {id(notes[i]): m for i, m in pairs.items() if not has_onset(backing, m, .07)}
     raw = index_onsets((n.pitch, n.start) for n in mix)
-    choir = index_onsets((n.pitch, n.start) for t in guide if 52 <= t.program <= 54 for n in t.notes)
+    choir = index_onsets((n.pitch, n.start) for t in sketch if 52 <= t.program <= 54
+                         and not t.is_drum and not t.default_muted for n in t.notes)
     revised = _whole_phrases(tracks, active, wind, matches, raw, palette, choir)
     if revised is not tracks or palette.target(wind.program) != wind.program:
         return revised

@@ -8,7 +8,51 @@ from unittest.mock import Mock
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score
-from core.midi.wind_fusion import restore_woodwind_phrases
+from core.midi.wind_fusion import recover_missing_woodwinds, restore_woodwind_phrases
+
+
+class MissingWoodwindTests(unittest.TestCase):
+    def setUp(self):
+        from core.midi.mix_evidence import Candidate
+
+        self.line = [Note(67 + i % 5, i / 4, i / 4 + .2) for i in range(24)]
+        self.mix = [Candidate(n.pitch, n.start, n.end, .8) for n in self.line]
+        self.wind = Track("长笛", 73, notes=self.line)
+
+    def test_bridges_a_missing_line_without_taking_unisons_or_dedicated_notes(self):
+        solo, doubled, fixed = self.line[4:7]
+        source = Track("弦乐", 48, notes=[solo, doubled])
+        guitar = Track("吉他", 26, role="guitar", notes=[fixed])
+        choir = Track("合唱", 52, notes=[doubled])
+        kept, dedicated, wind = recover_missing_woodwinds(
+            [source, guitar], self.mix, [self.wind, choir], Palette())
+        self.assertEqual(kept.notes, [doubled])
+        self.assertIs(dedicated, guitar)
+        self.assertEqual((wind.program, wind.role, len(wind.notes)), (73, "recovered", 22))
+        self.assertIs(wind.notes[4], solo)
+        self.assertLess(wind.notes[0].velocity, self.line[0].velocity)
+        self.assertEqual(source.notes, [solo, doubled])
+
+    def test_keeps_the_choir_intact_and_extends_the_existing_flute(self):
+        n = self.line[3]
+        voice = Track("人声", 52, notes=[n, replace(n, start=n.end + .08, end=n.end + .3)])
+        sparse = Track("原笛", 73, notes=self.line[:1])
+        kept, wind = recover_missing_woodwinds([voice, sparse], self.mix, [self.wind], Palette())
+        self.assertIs(kept, voice)
+        self.assertEqual((wind.name, len(wind.notes)), ("原笛", 23))
+        self.assertIs(wind.notes[0], self.line[0])
+
+    def test_requires_independent_evidence_and_an_unlocked_missing_part(self):
+        for parts, mix, guide, palette in (
+            ([], self.mix[:17], [self.wind], Palette()),
+            ([], [m._replace(confidence=.3) for m in self.mix], [self.wind], Palette()),
+            ([], self.mix, [self.wind, replace(self.wind, program=56)], Palette()),
+            ([], self.mix, [self.wind], Palette("family", ("管乐",))),
+            ([], self.mix, [self.wind], Palette("exact", (73,))),
+            ([replace(self.wind, notes=self.line[:1], default_muted=True)], self.mix, [self.wind], Palette()),
+            ([replace(self.wind, notes=self.line[:5])], self.mix, [self.wind], Palette()),
+        ):
+            self.assertIs(recover_missing_woodwinds(parts, mix, guide, palette), parts)
 
 
 class WoodwindPhraseTests(unittest.TestCase):

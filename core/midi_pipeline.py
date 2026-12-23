@@ -1912,6 +1912,14 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             tracks = fuse_score(tracks, mixture()[0], lambda: sketch, palette, log)
         if stereo and not ensemble:
             tracks = align_accompaniment(tracks, mix)
+            if fusion:
+                from core.midi.wind_fusion import recover_missing_woodwinds
+
+                revised = recover_missing_woodwinds(tracks, mix, sketch, palette)
+                if log_cb and revised is not tracks:
+                    count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
+                    log_cb(f"    [管乐] 依据原声起音和速写乐句补回 {count} 个木管音")
+                tracks = revised
         if side_hits:
             stereo_candidates(tracks, mix, side_hits, observations=notes)
             if log_cb:

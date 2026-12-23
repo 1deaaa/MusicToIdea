@@ -4,6 +4,7 @@ from dataclasses import replace
 import unittest
 
 from core.midi.accompaniment import align_accompaniment
+from core.midi.mix_evidence import Candidate
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
@@ -39,3 +40,15 @@ class AccompanimentTests(unittest.TestCase):
                       replace(self.track, pitch_bends=[(.3, 200)]),
                       replace(self.track, control_changes=[CanonicalCC(11, 95, .3)])):
             self.assertEqual(align_accompaniment([track], self.mix), [track])
+
+    def test_short_releases_need_independent_attacks_and_direct_evidence(self):
+        mix = [Candidate(n.pitch, n.start, n.start + .08, .9) for n in self.chords]
+        weak = mix[0]._replace(confidence=.3)
+        result, = align_accompaniment([self.track], [weak, *mix[1:]])
+        self.assertEqual(result.notes[0], self.chords[0])
+        for original, note, event in zip(self.chords[1:], result.notes[1:], mix[1:]):
+            self.assertEqual(note, replace(original, end=event.end))
+        self.assertEqual(align_accompaniment([self.track], mix[:6]), [self.track])
+        for track in (replace(self.track, program=57),
+                      replace(self.track, notes=[replace(n, end=n.start + .12) for n in self.chords])):
+            self.assertEqual(align_accompaniment([track], mix), [track])

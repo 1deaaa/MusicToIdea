@@ -71,6 +71,35 @@ def _chord_offsets(groups, matches):
     return [start - t for start, t in zip(starts, times)]
 
 
+def _restore_staccato(track, groups, matches, changed):
+    """连续几次短奏才收尾。管乐气声和合成器衰减容易使检测器过早报停。"""
+    if not (0 <= track.program < 8 or 40 <= track.program < 52):
+        return
+    attacks = []
+    candidates = []
+    for group in groups:
+        chord = []
+        for original in group:
+            event = matches.get(id(original))
+            if not event or getattr(event, "confidence", 0.) < .5:
+                continue
+            note = changed.get(id(original), original)
+            if abs(event.start - note.start) > .05:
+                continue
+            short = event.end - note.start
+            duration = note.end - note.start
+            # 保留本就是短奏的音符和长和弦，只接受至少一倍的时值分歧。
+            if .03 <= short <= .12 and max(.13, 2 * short) <= duration <= .45:
+                chord.append((id(original), note, event.end))
+        if chord:
+            attacks.append(group[0].start)
+            candidates.append(chord)
+    for time, chord in zip(attacks, candidates):
+        if bisect_right(attacks, time + 3.) - bisect_left(attacks, time - 3.) >= 3:
+            for key, note, end in chord:
+                changed[key] = replace(note, end=end)
+
+
 def _align_part(track, matches):
     groups = []
     for note in sorted(track.notes, key=lambda n: n.start):
@@ -78,8 +107,6 @@ def _align_part(track, matches):
             groups.append([])
         groups[-1].append(note)
     offsets = _chord_offsets(groups, matches)
-    if not any(offsets):
-        return track
     changed = {}
     previous = {}
     last_start = -1.
@@ -107,6 +134,9 @@ def _align_part(track, matches):
             if shift:
                 changed[id(note)] = replace(note, start=start, end=max(start + .03, end))
             previous[note.pitch] = note
+    _restore_staccato(track, groups, matches, changed)
+    if not changed:
+        return track
     return replace(track, notes=[changed.get(id(n), n) for n in track.notes])
 
 

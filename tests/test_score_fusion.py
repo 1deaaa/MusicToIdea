@@ -237,6 +237,29 @@ class ScoreFusionTests(unittest.TestCase):
         piano.pitch_bends = [(1, 20)]
         self.assertEqual(fuse_score([piano], [], lambda: guide, Palette()), [piano])
 
+    def test_electric_piano_reconnects_only_between_independent_entries(self):
+        line = [Note(50 + i % 8, i / 4, i / 4 + .18, 60 + i) for i in range(32)]
+        tail = [replace(n, start=n.start + 9, end=n.end + 9) for n in line]
+        clean = Track("净音", 26, role="guitar", notes=line[:16] + tail)
+        wood = Track("木吉他", 24, role="guitar", notes=line[16:])
+        keys = Track("电钢琴", 4, notes=line + tail)
+        strings = Track("独立吉他", 26, notes=tail)
+        tracks = [clean, wood]
+        guide = [keys, strings]
+        result = fuse_score(tracks, line + tail, lambda: guide, Palette())
+        self.assertEqual([(t.program, t.notes) for t in result], [(26, tail), (4, line)])
+        self.assertEqual(clean.notes, line[:16] + tail)
+        for palette in (Palette("exact", (4, 24, 26)), Palette("family", ("吉他",), True)):
+            self.assertEqual(fuse_score(tracks, line + tail, lambda: guide, palette), tracks)
+        for source, evidence, mix in (
+            ([replace(clean, pitch_bends=[(1., 100)]), wood], guide, line),
+            ([clean, replace(wood, notes=[replace(line[2], pitch=70)] + wood.notes)], guide, line),
+            (tracks, [keys, replace(strings, notes=line + tail)], line),
+            (tracks, guide, line[:20]),
+            (tracks + [Track("钢琴", 0, role="piano", notes=line)], guide, line),
+        ):
+            self.assertEqual(fuse_score(source, mix, lambda: evidence, Palette()), source)
+
     def test_keyboard_inside_guitar_requires_independent_guitar_and_no_unison(self):
         line = [Note(67, i / 2, i / 2 + .25, 60 + i) for i in range(20)]
         lead = Track("清音", 26, role="guitar", notes=[Note(72, i, i + .4) for i in range(20)])

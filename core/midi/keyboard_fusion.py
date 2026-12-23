@@ -13,9 +13,13 @@ def _active(tracks):
     return [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
 
 
+def _keyboard_hits(notes, evidence, raw):
+    return [n for n in notes if has_onset(evidence, n, .08) and has_onset(raw, n, .08)]
+
+
 def _keyboard_support(notes, evidence, raw):
     """速写和原声均需独立支持多个起音，避免一个大和弦决定整句归属。"""
-    hits = [n for n in notes if has_onset(evidence, n, .08) and has_onset(raw, n, .08)]
+    hits = _keyboard_hits(notes, evidence, raw)
     return len(hits) >= .8 * len(notes) and len({int(n.start) for n in hits}) >= 4
 
 
@@ -88,6 +92,85 @@ def restore_keyboard_track(tracks, mix, load_guide, palette):
             revised = replace(revised, notes=[*source.notes, *phrase])
             return [revised if t is source else remaining if t is lead else t for t in tracks]
     return [revised if t is source else t for t in tracks]
+
+
+def _exposed_phrases(voices, competing):
+    """只取速写吉他和钢琴专轨都休止的完整乐句，不从和弦或长音中间切开。"""
+    sections = list(separate_phrases(competing))
+    blocks = list(separate_phrases(voices, gap=.04))
+    cursor = 0
+    start = 0
+    previous = 0
+    for section in [*sections, []]:
+        stop = section[0].start - .08 if section else float("inf")
+        free = []
+        while cursor < len(blocks) and blocks[cursor][0].start < stop:
+            block = blocks[cursor]
+            cursor += 1
+            if block[0].start >= start and max(n.end for n in block) <= stop:
+                free.extend(block)
+        # 零星起音之间的空隙不足以判断换奏，至少一侧应为成段的独立声部。
+        if not sections or max(previous, len(section)) >= 16:
+            yield from separate_phrases(free)
+        if section:
+            start = max(n.end for n in section) + .08
+            previous = len(section)
+
+
+def restore_exposed_keyboard(tracks, mix, load_guide, palette):
+    """电钢琴被拆成木吉他和净音吉他时，只在两种音色都有充分证据时接回。"""
+    if not mix or palette.mode != "auto":
+        return tracks
+    active = _active(tracks)
+    guitars = [t for t in active if t.role == "guitar" and 24 <= t.program <= 31]
+    if (len(guitars) != 2 or not any(t.program in (24, 25) for t in guitars)
+            or not any(t.program in (26, 27) for t in guitars)
+            or any(t.control_changes or t.pitch_bends for t in guitars)):
+        return tracks
+    guide = _active(load_guide())
+    keys = [t for t in guide if t.program < 8]
+    if len(keys) != 1 or keys[0].program != 4:
+        return tracks
+    competing = [n for t in guide if 24 <= t.program <= 31 for n in t.notes]
+    competing.extend(n for t in active if t.role == "piano" for n in t.notes)
+    evidence = index_onsets((n.pitch, n.start) for n in keys[0].notes)
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    voices = [n for t in guitars for n in t.notes]
+    first = {id(n) for n in guitars[0].notes}
+    moved = []
+    switched = False
+    for phrase in _exposed_phrases(voices, competing):
+        if len(phrase) < 24 or not _keyboard_support(phrase, evidence, raw):
+            continue
+        moved.extend(phrase)
+        # 必须有同一句跨越两种音色，避免把互不相干的两段独奏合在一起。
+        count = sum(id(n) in first for n in phrase)
+        if 0 < count < len(phrase):
+            switched = True
+    if not switched:
+        return tracks
+    ids = {id(n) for n in moved}
+    groups = [[n for n in t.notes if id(n) in ids] for t in guitars]
+    for group in groups:
+        hits = _keyboard_hits(group, evidence, raw)
+        if len(hits) < max(8, .75 * len(group)) or len({int(n.start) for n in hits}) < 2:
+            return tracks
+    # 两把吉他同时拨弦或同音延续时保留原来的分轨。
+    sounding = PitchTimeline(groups[0])
+    attacks = sorted(n.start for n in groups[0])
+    for n in groups[1]:
+        if (bisect_left(attacks, n.start - .08) != bisect_right(attacks, n.start + .08)
+                or sounding.overlaps(n.pitch, n.start, n.end)):
+            return tracks
+    result = []
+    for t in tracks:
+        if t is not guitars[0] and t is not guitars[1]:
+            result.append(t)
+        elif kept := [n for n in t.notes if id(n) not in ids]:
+            result.append(replace(t, notes=kept))
+    result.append(CanonicalTrack("电钢琴副声部", 4, notes=moved, role="recovered",
+                                 source_engine="consensus"))
+    return result
 
 
 def split_missing_guitar(tracks, load_guide, palette):

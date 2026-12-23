@@ -5,7 +5,9 @@ from collections import defaultdict
 from dataclasses import replace
 from functools import cache
 
-from .keyboard_fusion import recover_keyboard, restore_keyboard_track, split_missing_guitar
+from .keyboard_fusion import (
+    recover_keyboard, restore_exposed_keyboard, restore_keyboard_track, split_missing_guitar,
+)
 from .pad_fusion import restore_pad_phrases
 from .postprocess import separate_phrases
 from .recovery import PitchTimeline, has_onset, index_onsets
@@ -307,6 +309,10 @@ def fuse_score(tracks, mix, load_guide, palette, log=None):
             count = sum(len(t.notes) for t in result if t.name.startswith("钢琴副声部 · "))
             if count:
                 log(f"    [钢琴] 速写与分轨节奏互证，副声部归入 {count} 音")
+        revised = restore_exposed_keyboard(result, mix, guide, palette)
+        if log and revised is not result:
+            log(f"    [电钢琴] 接回分到不同吉他音色的乐句，共 {len(revised[-1].notes)} 个音")
+        result = revised
         tracks = recover_keyboard(result, mix, guide, palette)
         if log and tracks is not result:
             count = sum(len(t.notes) for t in tracks) - sum(len(t.notes) for t in result)

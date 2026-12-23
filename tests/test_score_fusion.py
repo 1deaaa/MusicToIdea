@@ -8,6 +8,40 @@ from unittest.mock import Mock
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score
+from core.midi.wind_fusion import restore_woodwind_phrases
+
+
+class WoodwindPhraseTests(unittest.TestCase):
+    def setUp(self):
+        self.line = [Note(63 + i % 7, i * .25, i * .25 + .2) for i in range(24)]
+        self.guide = Track("长笛", 73, notes=self.line)
+        self.chord = Note(55, 3., 3.2)
+        self.parts = [Track("小提琴", 40, notes=self.line[:12]),
+                      Track("合唱", 52, notes=[self.chord, *self.line[12:]])]
+
+    def test_rejoins_whole_phrases_but_keeps_an_independent_chord_note(self):
+        chord, flute = restore_woodwind_phrases(self.parts, self.line, [self.guide], Palette())
+        self.assertEqual((chord.program, chord.notes), (52, [self.chord]))
+        self.assertEqual((flute.program, flute.notes), (73, self.line))
+        self.assertEqual(len(self.parts[1].notes), 13)
+
+    def test_abstains_on_ambiguous_parts_controls_and_conflicting_repeats(self):
+        violin, choir = self.parts
+        for parts, sketch in (
+            (self.parts, [self.guide, replace(self.guide, program=56)]),
+            (self.parts, [self.guide, replace(self.guide, program=0)]),
+            ([replace(violin, default_muted=True), choir], [self.guide]),
+            ([replace(violin, control_changes=[CanonicalCC(11, 95, .2)]), choir], [self.guide]),
+            ([replace(violin, notes=[*violin.notes, Note(self.line[12].pitch, 2.96, 3.02)]),
+              choir], [self.guide]),
+        ):
+            self.assertIs(restore_woodwind_phrases(parts, self.line, sketch, Palette()), parts)
+
+    def test_respects_instrument_lock_and_requires_original_attacks(self):
+        for palette, mix in ((Palette("exact", (40, 52, 73)), self.line),
+                             (Palette("family", ("弦乐",)), self.line),
+                             (Palette(), self.line[:5])):
+            self.assertIs(restore_woodwind_phrases(self.parts, mix, [self.guide], palette), self.parts)
 
 
 class ScoreFusionTests(unittest.TestCase):

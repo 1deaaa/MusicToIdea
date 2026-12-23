@@ -8,6 +8,7 @@ from statistics import median
 
 from .accompaniment import pair_onsets, protect_spacing
 from .instrumentation import GM_NAMES
+from .postprocess import separate_phrases
 from .recovery import PitchTimeline, has_onset, index_onsets
 
 
@@ -19,6 +20,92 @@ def _single_line(notes):
         overlaps += n.start < end - .08
         end = max(end, n.end)
     return overlaps <= .03 * len(notes)
+
+
+def _woodwind_phrase(phrase, matches, raw):
+    """保留旋律中的漏检音，但不把同时发声、缺少速写支持的和弦声部带走。"""
+    hits = [n for n in phrase if id(n) in matches]
+    if len(hits) < max(3, .65 * len(phrase)) or len({n.pitch for n in hits}) < 3:
+        return []
+    if sum(has_onset(raw, matches[id(n)], .08) for n in hits) < .6 * len(hits):
+        return []
+    starts = [n.start for n in hits]
+    ends = list(accumulate((n.end for n in hits), max))
+    selected = []
+    for note in phrase:
+        i = bisect_left(starts, note.end - .08)
+        if id(note) in matches or not i or ends[i - 1] <= note.start + .08:
+            selected.append(note)
+    return selected
+
+
+def restore_woodwind_phrases(tracks, mix, sketch, palette):
+    """在校时完成后接回分散到不同伴奏轨的木管乐句，不再改动演奏时间。"""
+    if not mix or palette.mode == "exact":
+        return tracks
+    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
+    winds = [t for t in guide if 56 <= t.program < 80]
+    if len(winds) != 1 or winds[0].program < 64:
+        return tracks
+    wind = winds[0]
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    targets = [t for t in active if 64 <= t.program < 80]
+    if len(targets) > 1:
+        return tracks
+    target = targets[0] if targets else None
+    program = wind.program
+    if target:
+        if (target.role != "other" or target.control_changes or target.pitch_bends
+                or target.program // 8 != wind.program // 8):
+            return tracks
+        # MuScriptor 的高音和中音萨克斯共用一个组，只有该组允许按速写细分。
+        if not (target.program == 64 and target.name == "soprano and alto sax" and program == 65):
+            program = target.program
+    if palette.target(program) != program:
+        return tracks
+
+    backing = index_onsets((n.pitch, n.start) for t in guide if t is not wind for n in t.notes)
+    notes = [n for t in active for n in t.notes]
+    pairs = pair_onsets(notes, wind.notes, .12)
+    matches = {id(notes[i]): m for i, m in pairs.items() if not has_onset(backing, m, .07)}
+    if len(matches) < max(20, .4 * len(wind.notes)):
+        return tracks
+    if target and sum(id(n) in matches for n in target.notes) < max(3, .4 * len(target.notes)):
+        return tracks
+
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    moved = []
+    sources = set()
+    for track in active:
+        if track is target or track.role != "other" or track.pitch_bends or track.control_changes:
+            continue
+        for phrase in separate_phrases(track.notes, gap=.75):
+            selected = _woodwind_phrase(phrase, matches, raw)
+            if selected:
+                sources.add(track.program)
+                moved.extend(selected)
+    if len(sources) + len(targets) < 2 or sum(id(n) in matches for n in moved) < 12:
+        return tracks
+    line = sorted(moved + (target.notes if target else []), key=lambda n: n.start)
+    ends = {}
+    for n in line:
+        if ends.get(n.pitch, 0.) > n.start:
+            return tracks
+        ends[n.pitch] = n.end
+
+    ids = set(map(id, moved))
+    result = []
+    for track in tracks:
+        if track is target:
+            continue
+        kept = [n for n in track.notes if id(n) not in ids]
+        if len(kept) == len(track.notes):
+            result.append(track)
+        elif kept:
+            result.append(replace(track, notes=kept))
+    source = target or next(t for t in active if any(id(n) in ids for n in t.notes))
+    result.append(replace(source, name=GM_NAMES[program], program=program, notes=line))
+    return result
 
 
 def _phrase_shift(notes, pairs, raw):

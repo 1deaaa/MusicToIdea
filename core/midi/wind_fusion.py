@@ -9,7 +9,7 @@ from statistics import median
 from .accompaniment import pair_onsets, protect_spacing
 from .instrumentation import GM_NAMES
 from .postprocess import separate_phrases
-from .recovery import PitchTimeline, has_onset, index_onsets
+from .recovery import PitchTimeline, has_onset, index_onsets, recovered_velocity
 
 
 def _single_line(notes):
@@ -39,16 +39,102 @@ def _woodwind_phrase(phrase, matches, raw):
     return selected
 
 
-def restore_woodwind_phrases(tracks, mix, sketch, palette):
-    """在校时完成后接回分散到不同伴奏轨的木管乐句，不再改动演奏时间。"""
-    if not mix or palette.mode == "exact":
+def _merge_woodwind(tracks, moved, program, additions=()):
+    """只在同键重奏的起止仍可完整导出时换轨。"""
+    line = sorted([*moved, *additions], key=lambda n: n.start)
+    ends = {}
+    for n in line:
+        if ends.get(n.pitch, 0.) > n.start:
+            return tracks
+        ends[n.pitch] = n.end
+
+    ids = set(map(id, moved))
+    result = []
+    source = None
+    for track in tracks:
+        kept = [n for n in track.notes if id(n) not in ids]
+        if len(kept) == len(track.notes):
+            result.append(track)
+        else:
+            if source is None or track.program == program:
+                source = track
+            if kept:
+                result.append(replace(track, notes=kept))
+    result.append(replace(source, name=GM_NAMES[program], program=program, role="other", notes=line))
+    return result
+
+
+def _fragmented_solo(tracks, original, parts, wind, matches, raw):
+    """专轨同度齐奏可能掩盖独奏的中间几音，只从合谱前的同一条单线中找回。"""
+    if not original:
         return tracks
-    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
-    winds = [t for t in guide if 56 <= t.program < 80]
-    if len(winds) != 1 or winds[0].program < 64:
+    groups = defaultdict(list)
+    for track in parts:
+        groups[track.program].extend(track.notes)
+    supported = {p for p, notes in groups.items()
+                 if sum(id(n) in matches for n in notes) >= .65 * len(notes)}
+    if len(supported) < 3 or len(matches) < .7 * sum(map(len, groups.values())):
         return tracks
-    wind = winds[0]
-    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    # 原有的同族木管可能只剩少量补音。沿用这个音色，不为零散补音另开独奏。
+    program = wind.program
+    if sum(64 <= p < 80 for p in groups) > 1:
+        return tracks
+    for p in groups:
+        if 64 <= p < 80:
+            if p // 8 != wind.program // 8:
+                return tracks
+            program = p
+            supported.add(p)
+    sources = [t for t in original if t.role == "other" and t.program in supported
+               and not t.is_drum and not t.default_muted]
+    if len({t.program for t in sources}) < 3 or any(t.control_changes or t.pitch_bends for t in sources):
+        return tracks
+    before = sorted((n for t in sources for n in t.notes), key=lambda n: n.start)
+    moved = [n for p, group in groups.items() if p in supported for n in group]
+    if not _single_line(before) or sum(id(n) in matches for n in moved) < .5 * len(before):
+        return tracks
+    known = index_onsets((n.pitch, n.start) for n in moved)
+    backing = index_onsets((n.pitch, n.start) for t in tracks
+                           if t.role in ("guitar", "bass", "piano") and not t.default_muted
+                           and not t.is_drum for n in t.notes)
+    pitches = [n.pitch for n in moved if id(n) in matches]
+    low, high = min(pitches), max(pitches)
+    additions = [replace(n, velocity=recovered_velocity(n, program, True)) for n in before
+                 if low <= n.pitch <= high and not has_onset(known, n, .12) and has_onset(raw, n, .08)
+                 and has_onset(backing, n, .08)]
+    if not _single_line(sorted(moved + additions, key=lambda n: n.start)):
+        return tracks
+    return _merge_woodwind(tracks, moved, program, additions)
+
+
+def _choir_line(tracks, parts, wind, matches, backing):
+    """合唱轨内有一条独立木管时，仅在局部音域内连接短暂漏检，保留速写支持的伴奏。"""
+    choir = [n for t in parts if t.program == 52 and t.role == "other" for n in t.notes]
+    if sum(id(n) in matches for n in choir) < max(12, .25 * len(choir)):
+        return tracks
+    moved = []
+    for t in parts:
+        if t.role != "other":
+            continue
+        if t.program == wind.program:
+            moved.extend(t.notes)
+            continue
+        hits = sorted((n for n in t.notes if id(n) in matches), key=lambda n: n.start)
+        if t.program != 52 and len(hits) < max(4, .75 * len(t.notes)):
+            continue
+        times = [n.start for n in hits]
+        for n in t.notes:
+            if id(n) in matches:
+                moved.append(n)
+            elif not has_onset(backing, n, .12):
+                lo = bisect_left(times, n.start - .8)
+                hi = bisect_right(times, n.start + .8)
+                if any(abs(n.pitch - m.pitch) <= 5 for m in hits[lo:hi]):
+                    moved.append(n)
+    return _merge_woodwind(tracks, moved, wind.program)
+
+
+def _whole_phrases(tracks, active, wind, matches, raw, palette, choir):
     targets = [t for t in active if 64 <= t.program < 80]
     if len(targets) > 1:
         return tracks
@@ -61,19 +147,10 @@ def restore_woodwind_phrases(tracks, mix, sketch, palette):
         # MuScriptor 的高音和中音萨克斯共用一个组，只有该组允许按速写细分。
         if not (target.program == 64 and target.name == "soprano and alto sax" and program == 65):
             program = target.program
-    if palette.target(program) != program:
-        return tracks
-
-    backing = index_onsets((n.pitch, n.start) for t in guide if t is not wind for n in t.notes)
-    notes = [n for t in active for n in t.notes]
-    pairs = pair_onsets(notes, wind.notes, .12)
-    matches = {id(notes[i]): m for i, m in pairs.items() if not has_onset(backing, m, .07)}
-    if len(matches) < max(20, .4 * len(wind.notes)):
+    if palette.target(program) != program or len(matches) < max(20, .4 * len(wind.notes)):
         return tracks
     if target and sum(id(n) in matches for n in target.notes) < max(3, .4 * len(target.notes)):
         return tracks
-
-    raw = index_onsets((n.pitch, n.start) for n in mix)
     moved = []
     sources = set()
     for track in active:
@@ -81,31 +158,56 @@ def restore_woodwind_phrases(tracks, mix, sketch, palette):
             continue
         for phrase in separate_phrases(track.notes, gap=.75):
             selected = _woodwind_phrase(phrase, matches, raw)
+            if track.program == 52 and choir:
+                selected = [n for n in selected if not has_onset(choir, n, .12)]
             if selected:
                 sources.add(track.program)
                 moved.extend(selected)
     if len(sources) + len(targets) < 2 or sum(id(n) in matches for n in moved) < 12:
         return tracks
-    line = sorted(moved + (target.notes if target else []), key=lambda n: n.start)
-    ends = {}
-    for n in line:
-        if ends.get(n.pitch, 0.) > n.start:
-            return tracks
-        ends[n.pitch] = n.end
 
-    ids = set(map(id, moved))
-    result = []
-    for track in tracks:
-        if track is target:
-            continue
-        kept = [n for n in track.notes if id(n) not in ids]
-        if len(kept) == len(track.notes):
-            result.append(track)
-        elif kept:
-            result.append(replace(track, notes=kept))
-    source = target or next(t for t in active if any(id(n) in ids for n in t.notes))
-    result.append(replace(source, name=GM_NAMES[program], program=program, notes=line))
-    return result
+    if target:
+        moved.extend(target.notes)
+    return _merge_woodwind(tracks, moved, program)
+
+
+def restore_woodwind_phrases(tracks, mix, sketch, palette, *, original=()):
+    """在校时完成后接回分散到不同伴奏轨的木管乐句，不再改动演奏时间。"""
+    if not mix or palette.mode == "exact":
+        return tracks
+    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
+    winds = [t for t in guide if 56 <= t.program < 80]
+    if len(winds) != 1 or winds[0].program < 64:
+        return tracks
+    wind = winds[0]
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    backing = index_onsets((n.pitch, n.start) for t in guide if t is not wind for n in t.notes)
+    notes = [n for t in active for n in t.notes]
+    pairs = pair_onsets(notes, wind.notes, .12)
+    matches = {id(notes[i]): m for i, m in pairs.items() if not has_onset(backing, m, .07)}
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    choir = index_onsets((n.pitch, n.start) for t in guide if 52 <= t.program <= 54 for n in t.notes)
+    revised = _whole_phrases(tracks, active, wind, matches, raw, palette, choir)
+    if revised is not tracks or palette.target(wind.program) != wind.program:
+        return revised
+
+    parts = [t for t in active if t.role == "other" or
+             (t.role == "recovered" and t.source_engine == "consensus")]
+    if any(t.control_changes or t.pitch_bends for t in parts):
+        return tracks
+    part_ids = set(map(id, parts))
+    if any(64 <= t.program < 80 and (id(t) not in part_ids or palette.target(t.program) != t.program)
+           for t in active):
+        return tracks
+    confirmed = {id(n) for t in parts for n in t.notes if id(n) in matches
+                 and has_onset(raw, matches[id(n)], .08) and not has_onset(choir, n, .12)}
+    if len(confirmed) < max(20, .3 * len(wind.notes)):
+        return tracks
+    if not choir:
+        restored = _fragmented_solo(tracks, original, parts, wind, confirmed, raw)
+        if restored is not tracks:
+            return restored
+    return _choir_line(tracks, parts, wind, confirmed, backing)
 
 
 def _phrase_shift(notes, pairs, raw):

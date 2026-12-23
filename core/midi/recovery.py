@@ -67,7 +67,7 @@ def has_onset(index, note: CanonicalNote, tolerance: float) -> bool:
     return i < len(times) and times[i] <= note.start + tolerance
 
 
-def _recovered_velocity(note, program, direct, crossing=False):
+def recovered_velocity(note, program, direct, crossing=False):
     """独立原声证据不足或有同度持续音时，退到伴奏层。"""
     gain = .75 if direct else .53
     if crossing:
@@ -110,7 +110,7 @@ def _restore_rhythm_guitar(stems, result, active, mix):
     if len(confirmed) * 3 < len(chords) or len({int(t) for t in confirmed}) < 16:
         return False
     # 用合谱时已按分轨响度均衡的力度，避免扫弦恢复后突然压过主旋律。
-    notes = [replace(n, velocity=_recovered_velocity(n, track.program, has_onset(mix, n, .08)))
+    notes = [replace(n, velocity=recovered_velocity(n, track.program, has_onset(mix, n, .08)))
              for n in track.notes]
     result[i] = replace(track, notes=notes, default_muted=False, aux_reason="")
     return True
@@ -166,7 +166,7 @@ def recover_missing(
         if i not in recovered:
             recovered[i] = CanonicalTrack(f"补音 · {source.name}", program=source.program,
                                           role="recovered", source_engine="consensus")
-        velocity = _recovered_velocity(n, source.program, direct, sounding.crosses(n.pitch, n.start))
+        velocity = recovered_velocity(n, source.program, direct, sounding.crosses(n.pitch, n.start))
         note = replace(n, velocity=velocity)
         recovered[i].notes.append(note)
         previous[n.pitch] = note

@@ -25,6 +25,33 @@ class WoodwindPhraseTests(unittest.TestCase):
         self.assertEqual((flute.program, flute.notes), (73, self.line))
         self.assertEqual(len(self.parts[1].notes), 13)
 
+    def test_preserves_confirmed_choir_in_a_mixed_part(self):
+        harmony = [replace(n, pitch=n.pitch - 3) for n in self.line]
+        mixed = Track("合唱", 52, notes=self.line + harmony)
+        choir = Track("合唱", 52, notes=harmony)
+        kept, wind = restore_woodwind_phrases([mixed], self.line, [self.guide, choir], Palette())
+        self.assertEqual(kept.notes, harmony)
+        self.assertEqual((wind.program, wind.notes), (73, self.line))
+
+    def test_rejoins_fragmented_unison_only_with_mix_and_stem_evidence(self):
+        # 三种音色轮流接力，合谱时两音被吉他覆盖。补音轨上的木管不能阻止复核。
+        sources = [Track(str(i), p, notes=self.line[i::3]) for i, p in enumerate((0, 16, 52))]
+        unison = self.line[6:8]
+        guitar = Track("吉他", 24, notes=unison, role="guitar")
+        restored = Track("补音", 73, notes=self.line[-1:], role="recovered", source_engine="consensus")
+        parts = [replace(t, notes=[n for n in t.notes if n not in unison + restored.notes])
+                 for t in sources] + [restored, guitar]
+        for mix, count in ((self.line, 24), (self.line[:6] + self.line[8:], 22)):
+            backing, solo = restore_woodwind_phrases(parts, mix, [self.guide], Palette(), original=sources)
+            self.assertIs(backing, guitar)
+            self.assertEqual((solo.program, len(solo.notes)), (73, count))
+            if count == 24:
+                self.assertEqual([n.start for n in solo.notes], [n.start for n in self.line])
+                self.assertLess(solo.notes[6].velocity, unison[0].velocity)
+        locked = Palette("exact", (0, 16, 24, 52, 73))
+        self.assertIs(restore_woodwind_phrases(parts, self.line, [self.guide], locked,
+                                              original=sources), parts)
+
     def test_abstains_on_ambiguous_parts_controls_and_conflicting_repeats(self):
         violin, choir = self.parts
         for parts, sketch in (

@@ -1,15 +1,80 @@
-"""分轨独立检测到的拨弦音尾与已有声部对齐。"""
+"""校准拨弦音尾，并从吉他分轨中找回连续重拨。"""
 
 from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import replace
+
+from .recovery import PitchTimeline, has_onset, index_onsets
+from .schema import CanonicalNote
+
+_MIN_CONFIDENCE = .5
+
+
+def restore_guitar_repeats(tracks, candidates):
+    """只在同轨前后两次已确认的拨弦之间补音，新音不参与下一次判断。"""
+    cues = sorted((n for n in candidates if n.confidence >= _MIN_CONFIDENCE),
+                  key=lambda n: (n.start, -n.confidence))
+    evidence = index_onsets((n.pitch, n.start) for n in cues)
+    rows = defaultdict(list)
+    attacks = defaultdict(list)
+    for i, track in enumerate(tracks):
+        if track.is_drum or track.default_muted:
+            continue
+        for n in track.notes:
+            rows[n.pitch].append((n, i))
+            if has_onset(evidence, n, .05):
+                attacks[i].append(n.start)
+    for group in rows.values():
+        group.sort(key=lambda row: row[0].start)
+    for times in attacks.values():
+        times.sort()
+    sounding = PitchTimeline(n for group in rows.values() for n, _ in group)
+
+    added = defaultdict(list)
+    last_end = {}
+    for cue in cues:
+        if cue.confidence < .7 or cue.start < last_end.get(cue.pitch, 0):
+            continue
+        group = rows.get(cue.pitch, ())
+        j = bisect_left(group, cue.start, key=lambda row: row[0].start)
+        if not 0 < j < len(group):
+            continue
+        left, i = group[j - 1]
+        right, other = group[j]
+        track = tracks[i]
+        if (i != other or not 24 <= track.program <= 31 or track.control_changes
+                or track.pitch_bends or not has_onset(evidence, left, .05)
+                or not has_onset(evidence, right, .05)):
+            continue
+        before, after = cue.start - left.start, right.start - cue.start
+        if min(before, after) <= .08 or max(before, after) >= .8:
+            continue
+        # 不等分的节奏必须有同次扫弦的另一根弦作证。
+        times = attacks[i]
+        k = bisect_left(times, cue.start - .05)
+        if abs(before - after) >= .045 and (k == len(times) or times[k] > cue.start + .05):
+            continue
+        # 不剪断长音或同度齐奏。校准音尾时保留的微小余量让给前一音。
+        start = max(cue.start, left.end)
+        end = min(cue.end, right.start)
+        if start - cue.start > .04 or end - start < .10 or sounding.overlaps(cue.pitch, start, end):
+            continue
+        velocity = round((left.velocity + right.velocity) / 2)
+        added[i].append(CanonicalNote(cue.pitch, start, end, velocity))
+        last_end[cue.pitch] = end
+
+    result = list(tracks)
+    for i, extra in added.items():
+        notes = sorted([*tracks[i].notes, *extra], key=lambda n: (n.start, n.pitch))
+        result[i] = replace(tracks[i], notes=notes)
+    return result, sum(map(len, added.values()))
 
 
 def align_offsets(tracks, candidates, *, guitar=False):
     """对同音高、近起音做一对一匹配，保留重拨、同度分轨与原始表情。"""
     by_pitch = defaultdict(list)
     for event in candidates:
-        if event.confidence >= 0.5:
+        if event.confidence >= _MIN_CONFIDENCE:
             by_pitch[event.pitch].append(event)
     times = {}
     for pitch, events in by_pitch.items():

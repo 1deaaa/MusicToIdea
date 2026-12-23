@@ -11,7 +11,7 @@ import numpy as np
 from core.midi.choir import audible_candidates
 from core.midi.mix_evidence import Candidate
 from core.midi.percussion import refine_hats
-from core.midi.plucked import align_offsets
+from core.midi.plucked import align_offsets, restore_guitar_repeats
 from core.midi.schema import CanonicalCC
 from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
@@ -20,6 +20,37 @@ from core.subroformer import _vocals
 
 
 class QualityRouteTests(unittest.TestCase):
+    def test_guitar_repeat_uses_two_confirmed_attacks_and_ignores_echoes(self):
+        track = Track("净音", 26, notes=[Note(52, 0, .32, 70), Note(52, .6, .86, 90)])
+        cues = [Candidate(52, t, t + .34, .85) for t in (0, .3, .31, .6)]
+        result, count = restore_guitar_repeats([track], cues)
+        self.assertEqual(count, 1)
+        self.assertEqual(result[0].notes[1], Note(52, .32, .6, 80))
+        self.assertEqual(len(track.notes), 2)
+        self.assertEqual(restore_guitar_repeats([track], cues[:-1])[1], 0)
+
+    def test_offbeat_repeat_requires_another_confirmed_string(self):
+        track = Track("原声", 25, notes=[Note(52, 0, .1), Note(52, .6, .8), Note(59, .2, .4)])
+        cues = [Candidate(52, t, t + .18, .85) for t in (0, .2, .6)]
+        self.assertEqual(restore_guitar_repeats([track], cues)[1], 0)
+        cues.append(Candidate(59, .2, .4, .85))
+        self.assertEqual(restore_guitar_repeats([track], cues)[1], 1)
+
+    def test_guitar_repeat_protects_unison_switch_and_expression(self):
+        a, b = Note(52, 0, .2), Note(52, .6, .8)
+        cues = [Candidate(52, t, t + .2, .85) for t in (0, .3, .6)]
+        track = Track("净音", 26, notes=[a, b])
+        for tracks in (
+            [track, Track("齐奏", 24, notes=[Note(52, -.1, .55)])],
+            [Track("净音", 26, notes=[a]), Track("过载", 29, notes=[b])],
+            [Track("延音", 26, notes=[Note(52, 0, .54), b])],
+            [Track("推弦", 26, notes=[a, b], pitch_bends=[(.2, 300)])],
+            [Track("静音", 26, notes=[a, b], default_muted=True)],
+            [Track("贝斯", 33, notes=[a, b])],
+        ):
+            with self.subTest(tracks=tracks):
+                self.assertEqual(restore_guitar_repeats(tracks, cues), (tracks, 0))
+
     def test_guitar_offset_blend_protects_bass_and_repluck(self):
         notes = [Note(52, 0, .5, 82), Note(52, .8, .92), Note(52, 1.2, 2.8)]
         candidates = [Candidate(52, 0, .3, .8), Candidate(52, .8, 1.4, .9),

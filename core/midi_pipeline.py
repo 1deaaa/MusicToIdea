@@ -1768,13 +1768,14 @@ def transcribe_muscriptor(
             for tr in cleaned_tracks
         ]
         processed_tracks = estimate_harmonic_velocities_grouped(drum_part, wave_16k, 16000)
-        if prof_low == "guitar":
-            processed_tracks = balance_guitar_velocities(processed_tracks, wave_16k)
     else:
         processed_tracks = cleaned_tracks
 
     if model_groups and prof_low not in VOCAL_ROLES:
         resolve_groups(processed_tracks, palette, model_groups)
+    # 配器锁定可能把组首的净音、过载改为其他奏法，按最终音色决定是否补表情。
+    if prof_low == "guitar" and recover_velocity and processed_tracks:
+        processed_tracks = balance_guitar_velocities(processed_tracks, wave_16k)
     if prof_low in VOCAL_ROLES:
         for track in processed_tracks:
             if track.notes and not track.is_drum:

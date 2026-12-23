@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 
 from core.midi.guitar import stabilize_guitar_tracks
-from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class GuitarTests(unittest.TestCase):
@@ -146,3 +146,35 @@ class GuitarTests(unittest.TestCase):
         self.assertEqual(track.notes[3].velocity, 80)
         self.assertEqual(balance_guitar_velocities([track], np.zeros_like(wave)), [track])
         self.assertEqual(balance_guitar_velocities([track], wave[:120]), [track])
+
+    def test_clean_chord_swell_and_expression_reset(self):
+        from core.midi.guitar_dynamics import balance_guitar_velocities
+
+        clean = CanonicalTrack("净音", 26, notes=[
+            CanonicalNote(k, i, i + .95, 66) for i in range(1, 5) for k in (52, 59, 64)
+        ] + [CanonicalNote(65, 7, 7.2)])
+        drive = CanonicalTrack("过载", 29, notes=[
+            CanonicalNote(52, i / 4, i / 4 + .24, 85) for i in (*range(4), *range(20, 28))
+        ])
+        # 录音持续渐强，原合成包络在每次拨弦后快速衰减。
+        wave = np.tile(self.wave, 2)
+        wave[16000:80000] *= np.linspace(.12, .9, 64000)
+        lead, result = balance_guitar_velocities([drive, clean], wave)
+        cc = result.control_changes
+        self.assertTrue(cc)
+        self.assertTrue(all(c.number == 11 and 0 < c.value <= 127 for c in cc))
+        self.assertTrue(all(a.time < b.time for a, b in zip(cc, cc[1:])))
+        self.assertLess(min(c.value for c in cc if c.time < 2), max(c.value for c in cc if 4 < c.time < 5))
+        self.assertEqual(cc[-1].value, 127)
+        self.assertLess(cc[-1].time, 7)
+        self.assertFalse(lead.control_changes)
+        self.assertFalse(clean.control_changes)
+        self.assertEqual([(n.start, n.end, n.pitch) for n in result.notes],
+                         [(n.start, n.end, n.pitch) for n in clean.notes])
+
+        drive.notes.append(CanonicalNote(64, 2, 4))
+        self.assertFalse(balance_guitar_velocities([drive, clean], wave)[1].control_changes)
+        drive.notes.pop()
+        clean.control_changes = [CanonicalCC(11, 95, 1)]
+        self.assertEqual(balance_guitar_velocities([drive, clean], wave)[1].control_changes,
+                         clean.control_changes)

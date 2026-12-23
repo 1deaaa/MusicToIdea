@@ -11,6 +11,49 @@ from core.midi.score_fusion import fuse_score
 
 
 class ScoreFusionTests(unittest.TestCase):
+    def test_solo_moves_adjacent_attacks_together_and_reserves_the_next_attack(self):
+        from core.midi.recovery import index_onsets
+        from core.midi.wind_fusion import _align_solo
+
+        line = [Note(60 + i, i * .1, (i + 1) * .1) for i in range(5)]
+        # 两个音都要推后 80 ms，第三个音有原声支持，不可挤掉。
+        guide = {i: replace(line[i], start=line[i].start + .08) for i in (1, 2)}
+        raw = index_onsets((n.pitch, n.start) for n in [*guide.values(), line[3]])
+        result = _align_solo(line, guide, raw)
+        self.assertAlmostEqual(result[1].start, .18)
+        self.assertAlmostEqual(result[2].start, .25)
+        self.assertEqual(result[3:], line[3:])
+        self.assertTrue(all(a.end == b.start for a, b in zip(result[1:], result[2:])))
+
+    def test_solo_interpolates_only_between_anchors_in_the_same_phrase(self):
+        from core.midi.recovery import index_onsets
+        from core.midi.wind_fusion import _align_solo
+
+        line = [Note(60 + i, t, t + .2) for i, t in enumerate((0, .3, .6, .9, 1.2, 2.2, 2.5))]
+        guide = {i: replace(line[i], start=line[i].start - .1) for i in (1, 3, 5, 6)}
+        raw = index_onsets((n.pitch, n.start) for n in guide.values())
+        self.assertEqual(_align_solo(line, guide, raw)[2], line[2])
+        guide[0] = replace(line[0], start=.1)
+        guide[4] = replace(line[4], start=1.1)
+        raw = index_onsets((n.pitch, n.start) for n in guide.values())
+        result = _align_solo(line, guide, raw)
+        self.assertAlmostEqual(result[2].start, .5)
+        self.assertEqual(result[0].start, line[0].start)
+        self.assertEqual(result[5].start, line[5].start)
+
+    def test_solo_keeps_room_for_an_independent_short_attack(self):
+        from core.midi.recovery import index_onsets
+        from core.midi.wind_fusion import _align_solo, _fill_solo_gaps
+
+        line = [Note(60, 0, .2), Note(62, .2, .37), Note(64, .6, .8)]
+        guide = [Note(62, .28, .38), Note(63, .38, .55)]
+        raw = index_onsets((n.pitch, n.start) for n in guide)
+        pairs = {1: guide[0]}
+        aligned = _align_solo(line, pairs, raw)
+        result = _fill_solo_gaps(aligned, guide, pairs, raw, {})
+        self.assertEqual([n.pitch for n in result], [60, 62, 63, 64])
+        self.assertEqual(result[1].end, line[1].end)
+
     def test_solo_phrase_uses_neighboring_attacks_without_crushing_grace_notes(self):
         from core.midi.recovery import index_onsets
         from core.midi.wind_fusion import _align_solo

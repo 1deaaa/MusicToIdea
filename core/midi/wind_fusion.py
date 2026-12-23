@@ -42,78 +42,77 @@ def _pair_solo(notes, guide):
 
 
 def _phrase_shift(notes, pairs, raw):
-    """速写与原声多次同时支持同一偏移时，也能定位被伴奏遮住的起音。"""
+    """以原声和速写共同确认的起音为锚点，给出整句的候选起音。"""
     times = [n.start for n in notes]
-    confirmed = {i for i, candidate in pairs.items() if has_onset(raw, candidate, .06)}
-    original = {i for i in pairs if has_onset(raw, notes[i], .06)}
-    direct = times.copy()
-    proposed = {}
-    for i, candidate in sorted(pairs.items()):
-        note = notes[i]
-        start = candidate.start
-        # 在原声能定位、且不会跨过相邻起音中点时，允许修正短句内部的抢拍。
-        if (0 < i < len(notes) - 1 and note.start - notes[i - 1].end <= .6
-                and has_onset(raw, candidate, .04) and not has_onset(raw, note, .04)):
-            spacing = min(times[i + 1] - times[i], times[i] - times[i - 1])
-            if abs(start - note.start) <= min(.15, spacing / 2):
-                proposed[i] = start
-        if has_onset(raw, note, .055):
+    starts = times.copy()
+    anchors = {i: m.start - times[i] for i, m in pairs.items() if has_onset(raw, m, .06)}
+    # 休止两侧的乐句可能有不同偏移，不跨休止借用锚点。
+    breaks = [0]
+    breaks.extend(i for i in range(1, len(notes)) if times[i] - notes[i - 1].end > .6)
+    breaks.append(len(notes))
+    phrase = 0
+    for i, note in enumerate(notes):
+        if i == breaks[phrase + 1]:
+            phrase += 1
+        if i == breaks[phrase] or has_onset(raw, note, .04):
             continue
-        left = bisect_left(times, note.start - 2.5)
-        right = bisect_right(times, note.start + 2.5)
-        local = [j for j in range(left, right) if j in pairs and j != i]
-        if len(local) < 4:
+        # 大幅度校时要求更紧的原声吻合，否则由同句多个锚点复核。
+        if i in anchors and (abs(anchors[i]) <= .15 or has_onset(raw, pairs[i], .04)):
+            starts[i] = pairs[i].start
             continue
-        shift = median(pairs[j].start - times[j] for j in local)
-        end = min(candidate.end, times[i + 1]) if i + 1 < len(times) else candidate.end
-        if (i in confirmed and abs(shift) >= .08 and abs(start - note.start - shift) <= .05
-                and (not i or start > direct[i - 1] + .04) and end - start >= .04):
-            direct[i] = start
-            proposed.pop(i, None)
+        if i not in anchors and has_onset(raw, note, .08):
             continue
+        left = bisect_left(times, note.start - 2.5, lo=breaks[phrase])
+        right = bisect_right(times, note.start + 2.5, hi=breaks[phrase + 1])
+        local = [j for j in range(left, right) if j != i and j in anchors]
+        if len(local) < 3:
+            continue
+        shift = median(anchors[j] for j in local)
+        agreed = [j for j in local if abs(anchors[j] - shift) <= .06]
+        if abs(shift) < .04 or len(agreed) < max(3, .6 * len(local)):
+            continue
+        if i in pairs:
+            delta = pairs[i].start - note.start
+            if delta * shift > 0 and abs(delta - shift) <= .08:
+                starts[i] = pairs[i].start
+        elif agreed[0] < i < agreed[-1]:
+            # 速写漏音时只在已确认的起音之间内插，避免把推测扩展到句末。
+            starts[i] += shift
 
-        # 保留长休止后的首音及原声支持的起音。相邻锚点要明显优于原位置。
-        if not i or note.start - notes[i - 1].end > .6 or has_onset(raw, note, .08):
-            continue
-        anchors = [pairs[j].start - times[j] for j in local if j in confirmed]
-        if len(anchors) < max(4, sum(j in original for j in local) + 2):
-            continue
-        shift = median(anchors)
-        if abs(shift) < .05 or abs(start - note.start - shift) >= .06:
-            continue
-        if sum(abs(offset - shift) < .06 for offset in anchors) >= .65 * len(anchors):
-            proposed[i] = start
-    return direct, proposed
+    return _protect_spacing(times, starts, anchors)
+
+
+def _protect_spacing(times, starts, anchors):
+    """保留至少一半原起音间距。原声确认的音可部分移动，推断冲突则退回原位。"""
+    # 前移时为左邻音保留原位，反向处理后移时即可使用右邻音的最终位置。
+    for i in range(1, len(times)):
+        if starts[i] < times[i]:
+            limit = min(starts[i - 1], times[i - 1]) + .5 * (times[i] - times[i - 1])
+            if starts[i] < limit:
+                starts[i] = limit if i in anchors else times[i]
+    for i in reversed(range(len(times) - 1)):
+        if starts[i] > times[i]:
+            limit = starts[i + 1] - .5 * (times[i + 1] - times[i])
+            if starts[i] > limit:
+                starts[i] = limit if i in anchors else times[i]
+    return starts
 
 
 def _align_solo(notes, pairs, raw):
-    """按乐句整体校时，避免逐个移动挤掉快速相邻音；保留原有连奏和休止。"""
-    starts, proposed = _phrase_shift(notes, pairs, raw)
-    # 只撤销间距冲突处的推断，每次至少减少一个候选，不撤销原声直接确认的校时。
-    while proposed:
-        conflicts = set()
-        for i in proposed:
-            for j in (i - 1, i):
-                if j < 0 or j + 1 >= len(notes):
-                    continue
-                gap = proposed.get(j + 1, starts[j + 1]) - proposed.get(j, starts[j])
-                if gap < .5 * (notes[j + 1].start - notes[j].start):
-                    conflicts.update((j, j + 1))
-        if not conflicts:
-            break
-        for i in conflicts:
-            proposed.pop(i, None)
-    for i, start in proposed.items():
-        starts[i] = start
-
+    """连奏保留相邻音的衔接，短奏尽量保留原离键位置和后面的补音空间。"""
+    starts = _phrase_shift(notes, pairs, raw)
     output = []
     for i, (note, start) in enumerate(zip(notes, starts)):
+        duration = note.end - note.start
         end = note.end + (start - note.start)
         if i + 1 < len(notes):
             gap = notes[i + 1].start - note.end
             if abs(gap) <= .02 and start != note.start:
-                end = starts[i + 1] - gap
+                # 极短装饰音的原间隙可能超过校时后的起音间距。
+                end = starts[i + 1] - min(gap, .5 * (starts[i + 1] - start))
             else:
+                if gap > .02 and start > note.start:
+                    end = max(note.end, start + .5 * duration)
                 end = min(end, starts[i + 1] - min(0., gap))
         output.append(replace(note, start=start, end=end))
     return output

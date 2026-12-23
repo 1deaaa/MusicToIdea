@@ -7,9 +7,58 @@ from tempfile import TemporaryDirectory
 
 from core.m2i.cli import run_cli
 from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_score
-from core.midi.residual_piano import review_piano
+from core.midi.residual_piano import review_chords, review_piano
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi_editor_service import load_midi_document, save_midi_document
+
+
+class ResidualChordTests(unittest.TestCase):
+    def setUp(self):
+        notes = [CanonicalNote(p, i * .4, i * .4 + .32, 85)
+                 for i in range(4) for p in (52, 59, 64, 67)]
+        self.track = CanonicalTrack("伴奏净音", program=26, role="other", notes=notes)
+        self.mix = [CanonicalNote(77, i * .4, i * .4 + .1) for i in range(4)]
+
+    def test_preserve_sustains_side_late_entries_and_unisons(self):
+        piano = CanonicalTrack("钢琴", role="piano", notes=[self.track.notes[1]])
+        side = [CanonicalNote(64, 0, .7), CanonicalNote(67, .22, .24)]
+        result, held = review_chords([self.track, piano], self.mix, side)
+        # 侧声道持续到 0.7 秒，仍在 0.8 秒起音的前 120 毫秒保护区内。
+        self.assertEqual(result[0].notes, [self.track.notes[i] for i in (1, 2, 3, 6, 10)])
+        self.assertEqual(len(held), 11)
+        self.assertTrue(all(n["reason"] == "other_chord" for n in held))
+        with TemporaryDirectory() as tmp:
+            first, second = Path(tmp) / "初稿.mid", Path(tmp) / "另存.mid"
+            export_canonical_tracks_to_midi(result, first, review={"held": held})
+            save_midi_document(load_midi_document(first), second)
+            self.assertEqual(read_midi_score(second)[2]["held"], held)
+            report = run_cli(["review", "--file", str(second), "--kind", "held"])
+            self.assertIn("密集和弦", report.text)
+
+    def test_leave_real_chords_and_unrecoverable_tracks_untouched(self):
+        t = self.track
+        cues = self.mix + t.notes[:1]
+        for tracks, mix in [
+            ([t], self.mix),
+            ([t], t.notes[:1]),
+            ([t], self.mix + t.notes[::4]),
+            ([t, replace(t)], cues),
+            ([replace(t, role="guitar")], cues),
+            ([replace(t, program=48)], cues),
+            ([replace(t, pitch_bends=[(0, 1)])], cues),
+            ([replace(t, control_changes=[CanonicalCC(64, 127, 0)])], cues),
+            ([replace(t, notes=t.notes + t.notes[:1])], cues),
+        ]:
+            self.assertEqual(review_chords(tracks, mix, []), (tracks, []))
+
+    def test_identical_guitar_names_keep_a_unique_recovery_target(self):
+        lead = replace(self.track, role="guitar", notes=self.track.notes[:1])
+        result, held = review_chords([lead, self.track], self.mix, [])
+        self.assertIs(result[0], lead)
+        self.assertNotEqual(lead.name, result[1].name)
+        self.assertEqual({row["source"] for row in held}, {result[1].name})
+        tracks = [lead, self.track, result[1]]
+        self.assertEqual(review_chords(tracks, self.mix, []), (tracks, []))
 
 
 class ResidualPianoTests(unittest.TestCase):

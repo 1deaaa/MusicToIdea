@@ -1813,7 +1813,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
     from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.ownership import resolve_brass
     from core.midi.held import HeldReview
-    from core.midi.residual_piano import review_piano
+    from core.midi.residual_piano import review_chords, review_piano
     from core.midi.recovery import recover_missing
     from core.midi.review import ReviewedScore
     from core.midi.stereo import stereo_candidates
@@ -1931,6 +1931,12 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 records.setdefault("held", []).extend(residual)
                 if log_cb:
                     log_cb(f"    [MIDI] 其他伴奏里有 {len(residual)} 个钢琴音在原曲中没找到对应起音，已暂存，可试听恢复。")
+        if stereo and not ensemble and paths.get("other") and palette.mode == "auto":
+            tracks, chords = review_chords(tracks, mix, side_hits)
+            if chords:
+                records.setdefault("held", []).extend(chords)
+                if log_cb:
+                    log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
             from core.midi.wind_fusion import restore_woodwind_phrases
 

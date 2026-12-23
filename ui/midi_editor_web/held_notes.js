@@ -134,6 +134,9 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
         if (rows.some(n => n.reason === "other_piano")) {
           option.title += "，其他伴奏里的这些钢琴音在原曲中没有检测到对应起音，可以先试听再恢复";
         }
+        if (rows.some(n => n.reason === "other_chord")) {
+          option.title += "，密集和弦中的这些音缺少原声依据，可以先试听再恢复";
+        }
         select.add(option);
       }
       if (groups.has(prev)) select.value = prev;

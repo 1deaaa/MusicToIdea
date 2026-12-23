@@ -195,6 +195,8 @@ def held_review(score, args):
                 reason_text=(
                     "其他伴奏里的钢琴音，原曲前后 100 毫秒内没有检测到同音高起音"
                     if row.get("reason") == "other_piano"
+                    else "其他伴奏的密集和弦，原曲与侧声道未检测到对应音高，请对照原曲判断是否恢复"
+                    if row.get("reason") == "other_chord"
                     else "疑似高音加倍，管乐分轨较弱，其他声部已有同音"
                     if row.get("reason") == "upper_double"
                     else "原曲和分轨均弱"
@@ -233,7 +235,7 @@ def held_review(score, args):
         lines.append(f"文档版本 {score.document_version}")
     for r in page:
         status = "需重新定位" if r["conflict"] else f"轨 {r['track']}"
-        evidence = "" if r.get("reason") == "other_piano" else f" 证据 {r['mix']:.4f}/{r['stem']:.4f}"
+        evidence = "" if r["mix"] is None else f" 证据 {r['mix']:.4f}/{r['stem']:.4f}"
         lines.append(
             f"{r['id']} {r['position']} {r['source']}（{status}）{r['name']} {r['start']:.3f}–{r['end']:.3f}s 力度 {r['velocity']}{evidence} · {r['reason_text']}"
         )

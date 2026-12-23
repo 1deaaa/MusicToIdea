@@ -34,6 +34,10 @@ _CHANGE = (
 )
 _HELD = ("pitch", "start", "end", "velocity", "source", "program", "mix", "stem")
 _FIELDS = {"notes": _NOTE, "changes": _CHANGE, "held": _HELD}
+RESIDUAL_PROGRAMS = {
+    "other_piano": (0,),
+    "other_chord": (*range(8), *range(24, 32)),
+}
 
 
 def _valid(row, kind):
@@ -56,17 +60,15 @@ def _valid(row, kind):
     ):
         return False
     if kind == "held":
-        return (
-            integer("program", 0)
-            and isinstance(row.get("source"), str)
-            and 0 < len(row["source"]) <= 256
-            and (
-                (row.get("reason") == "other_piano" and row["program"] == 0
-                 and "mix" in row and row["mix"] is None and "stem" in row and row["stem"] is None)
-                or (number("mix", 0, 1) and number("stem", 0, 1)
-                    and ("reason" not in row or row["reason"] == "upper_double"))
-            )
-        )
+        if (not integer("program", 0) or not isinstance(row.get("source"), str)
+                or not 0 < len(row["source"]) <= 256):
+            return False
+        reason = row.get("reason")
+        if isinstance(reason, str) and reason in RESIDUAL_PROGRAMS:
+            return (row["program"] in RESIDUAL_PROGRAMS[reason] and "mix" in row
+                    and row["mix"] is None and "stem" in row and row["stem"] is None)
+        return (number("mix", 0, 1) and number("stem", 0, 1)
+                and ("reason" not in row or reason == "upper_double"))
     if kind == "notes":
         return type(row.get("octave")) is bool
     return (

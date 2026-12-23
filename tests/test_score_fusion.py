@@ -260,6 +260,28 @@ class ScoreFusionTests(unittest.TestCase):
         ):
             self.assertEqual(fuse_score(source, mix, lambda: evidence, Palette()), source)
 
+    def test_keyboard_edges_follow_attacks_but_respect_an_independent_repluck(self):
+        from core.midi.mix_evidence import Candidate
+
+        line = [Note(50 + i % 8, 3 + i / 4, 3.18 + i / 4) for i in range(36)]
+        clean = Track("净音", 26, role="guitar", notes=line[:18])
+        wood = Track("木吉他", 24, role="guitar", notes=line[18:])
+        piano = Track("钢琴", 0, role="piano", notes=[
+            Note(70 + i, i / 8, 3.4) for i in range(16)])
+        guide = Track("电钢琴", 4, notes=[*line, Note(67, 10.8, 11.7)])
+        entry = [Note(72, 12.5 + i / 4, 12.7 + i / 4) for i in range(16)]
+        strings = Track("吉他", 26, notes=[Note(67, 11.12, 11.3), *entry])
+
+        def restored(confidence):
+            mix = [*line, Candidate(67, 11.12, 11.3, confidence)]
+            result = fuse_score([clean, wood, piano], mix, lambda: [guide, strings], Palette())
+            return result[-1].notes
+
+        self.assertEqual(restored(.3), line)
+        self.assertEqual(restored(.8), line[:33])
+        strings.notes.append(Note(69, 11.3, 11.5))
+        self.assertEqual(restored(.3), line[:33])
+
     def test_keyboard_inside_guitar_requires_independent_guitar_and_no_unison(self):
         line = [Note(67, i / 2, i / 2 + .25, 60 + i) for i in range(20)]
         lead = Track("清音", 26, role="guitar", notes=[Note(72, i, i + .4) for i in range(20)])

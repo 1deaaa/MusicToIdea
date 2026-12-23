@@ -117,6 +117,43 @@ def _exposed_phrases(voices, competing):
             previous = len(section)
 
 
+def _independent_attacks(voices, piano, strings, keys, mix):
+    """找出不应由相邻电钢琴乐句跨过的独立起音。"""
+    sounding = PitchTimeline(keys)
+    attacks = index_onsets((n.pitch, n.start) for n in voices)
+    strong = index_onsets((n.pitch, n.start) for n in mix if getattr(n, "confidence", 1.) >= .5)
+    # 专轨钢琴起音永远保留。只有键盘正在延续同音且两路都不支持重拨，
+    # 才允许跨过速写中孤立的弱吉他音。
+    guards = [n.start for n in piano]
+    times = sorted(n.start for n in strings)
+    for n in strings:
+        isolated = bisect_right(times, n.start + .5) - bisect_left(times, n.start - .5) == 1
+        if (isolated and sounding.crosses(n.pitch, n.start)
+                and not has_onset(strong, n, .08) and not has_onset(attacks, n, .08)):
+            continue
+        guards.append(n.start)
+    return sorted(guards)
+
+
+def _keyboard_edges(voices, moved, guards, evidence, raw):
+    """已确认的电钢琴乐句，按相邻独立起音接回被延音挡住的和弦。"""
+    anchors = {id(n) for n in moved}
+    regions = {}
+    for n in voices:
+        k = bisect_left(guards, n.start - .08)
+        if k == len(guards) or guards[k] > n.start + .08:
+            regions.setdefault(k, []).append(n)
+    for region in regions.values():
+        for phrase in separate_phrases(region):
+            confirmed = [i for i, n in enumerate(phrase) if id(n) in anchors]
+            if not confirmed:
+                continue
+            # 两端独立计票，避免一侧的密集和弦给另一侧的换奏提供依据。
+            for edge in (phrase[:confirmed[0]], phrase[confirmed[-1] + 1:]):
+                if edge and len(_keyboard_hits(edge, evidence, raw)) * 3 >= 2 * len(edge):
+                    yield from edge
+
+
 def restore_exposed_keyboard(tracks, mix, load_guide, palette):
     """电钢琴被拆成木吉他和净音吉他时，只在两种音色都有充分证据时接回。"""
     if not mix or palette.mode != "auto":
@@ -131,15 +168,15 @@ def restore_exposed_keyboard(tracks, mix, load_guide, palette):
     keys = [t for t in guide if t.program < 8]
     if len(keys) != 1 or keys[0].program != 4:
         return tracks
-    competing = [n for t in guide if 24 <= t.program <= 31 for n in t.notes]
-    competing.extend(n for t in active if t.role == "piano" for n in t.notes)
+    strings = [n for t in guide if 24 <= t.program <= 31 for n in t.notes]
+    piano = [n for t in active if t.role == "piano" for n in t.notes]
     evidence = index_onsets((n.pitch, n.start) for n in keys[0].notes)
     raw = index_onsets((n.pitch, n.start) for n in mix)
     voices = [n for t in guitars for n in t.notes]
     first = {id(n) for n in guitars[0].notes}
     moved = []
     switched = False
-    for phrase in _exposed_phrases(voices, competing):
+    for phrase in _exposed_phrases(voices, [*strings, *piano]):
         if len(phrase) < 24 or not _keyboard_support(phrase, evidence, raw):
             continue
         moved.extend(phrase)
@@ -149,6 +186,10 @@ def restore_exposed_keyboard(tracks, mix, load_guide, palette):
             switched = True
     if not switched:
         return tracks
+    guards = _independent_attacks(voices, piano, strings, keys[0].notes, mix)
+    extra = _keyboard_edges(voices, moved, guards, evidence, raw)
+    moved.extend(extra)
+    moved.sort(key=lambda n: n.start)
     ids = {id(n) for n in moved}
     groups = [[n for n in t.notes if id(n) in ids] for t in guitars]
     for group in groups:

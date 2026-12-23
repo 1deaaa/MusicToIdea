@@ -1806,6 +1806,7 @@ def transcribe_muscriptor(
 def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, check_cancelled=None, *,
                         reference=None, fusion=False, palette=Palette()):
     """合谱时复用混音起音，主谱与待试听的补音参考分开保存。"""
+    from core.midi.accompaniment import align_accompaniment
     from core.midi.ensemble import has_ensemble, review_ensemble
     from core.midi.mix_evidence import detect_candidates, load_detector
     from core.midi.ownership import resolve_brass
@@ -1907,6 +1908,8 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if check_cancelled:
                 check_cancelled()
             tracks = fuse_score(tracks, mixture()[0], lambda: sketch, palette, log)
+        if stereo and not ensemble:
+            tracks = align_accompaniment(tracks, mix)
         if side_hits:
             stereo_candidates(tracks, mix, side_hits, observations=notes)
             if log_cb:

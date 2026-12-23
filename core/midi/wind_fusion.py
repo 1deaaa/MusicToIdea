@@ -6,6 +6,7 @@ from dataclasses import replace
 from itertools import accumulate, groupby
 from statistics import median
 
+from .accompaniment import pair_onsets, protect_spacing
 from .instrumentation import GM_NAMES
 from .recovery import PitchTimeline, has_onset, index_onsets
 
@@ -18,27 +19,6 @@ def _single_line(notes):
         overlaps += n.start < end - .08
         end = max(end, n.end)
     return overlaps <= .03 * len(notes)
-
-
-def _pair_solo(notes, guide):
-    """允许分轨的起音成段偏移，重复音只认距离最近的一对一匹配。"""
-    by_pitch = defaultdict(list)
-    for n in guide:
-        by_pitch[n.pitch].append(n)
-    starts = {k: [n.start for n in group] for k, group in by_pitch.items()}
-    edges = []
-    for i, n in enumerate(notes):
-        times = starts.get(n.pitch, ())
-        for j in range(bisect_left(times, n.start - .23), bisect_right(times, n.start + .23)):
-            edges.append((abs(times[j] - n.start), i, j))
-    pairs = {}
-    used = set()
-    for _, i, j in sorted(edges):
-        pitch = notes[i].pitch
-        if i not in pairs and (pitch, j) not in used:
-            pairs[i] = by_pitch[pitch][j]
-            used.add((pitch, j))
-    return pairs
 
 
 def _phrase_shift(notes, pairs, raw):
@@ -79,23 +59,7 @@ def _phrase_shift(notes, pairs, raw):
             # 速写漏音时只在已确认的起音之间内插，避免把推测扩展到句末。
             starts[i] += shift
 
-    return _protect_spacing(times, starts, anchors)
-
-
-def _protect_spacing(times, starts, anchors):
-    """保留至少一半原起音间距。原声确认的音可部分移动，推断冲突则退回原位。"""
-    # 前移时为左邻音保留原位，反向处理后移时即可使用右邻音的最终位置。
-    for i in range(1, len(times)):
-        if starts[i] < times[i]:
-            limit = min(starts[i - 1], times[i - 1]) + .5 * (times[i] - times[i - 1])
-            if starts[i] < limit:
-                starts[i] = limit if i in anchors else times[i]
-    for i in reversed(range(len(times) - 1)):
-        if starts[i] > times[i]:
-            limit = starts[i + 1] - .5 * (times[i + 1] - times[i])
-            if starts[i] > limit:
-                starts[i] = limit if i in anchors else times[i]
-    return starts
+    return protect_spacing(times, starts, anchors)
 
 
 def _align_solo(notes, pairs, raw):
@@ -175,7 +139,7 @@ def restore_wind_solo(tracks, mix, load_guide, palette):
     guide = sorted(leads[0].notes, key=lambda n: n.start)
     if not _single_line(guide):
         return tracks
-    pairs = _pair_solo(notes, guide)
+    pairs = pair_onsets(notes, guide, .23)
     if len(pairs) < .7 * max(len(notes), len(guide)):
         return tracks
     raw = index_onsets((n.pitch, n.start) for n in mix)
@@ -201,7 +165,7 @@ def restore_wind_solo(tracks, mix, load_guide, palette):
 
 def _alto_windows(rows, guide, backing, raw):
     """按窗找出接力演奏同一条速写旋律的来源。独奏音区和换色均须跨窗成立。"""
-    pairs = _pair_solo([n for _, n in rows], guide)
+    pairs = pair_onsets([n for _, n in rows], guide, .23)
     votes = defaultdict(Counter)
     confirmed = set()
     for i, match in pairs.items():

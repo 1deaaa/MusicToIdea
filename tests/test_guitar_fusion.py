@@ -3,7 +3,13 @@
 import unittest
 from dataclasses import replace
 
-from core.midi.guitar_fusion import complete_guitar_chords, reconnect_guitar, restore_high_guitar, restore_short_guitar
+from core.midi.guitar_fusion import (
+    complete_guitar_chords,
+    reconnect_guitar,
+    restore_high_guitar,
+    restore_short_guitar,
+    tighten_short_strums,
+)
 from core.midi.instrumentation import Palette
 from core.midi.mix_evidence import Candidate
 from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
@@ -15,6 +21,33 @@ class GuitarFusionTests(unittest.TestCase):
         self.guide = Track("电吉他", 26, notes=self.notes)
         self.bass = Track("贝斯", 33, notes=self.notes, role="bass")
         self.pad = Track("合成器", 89, notes=self.notes[:16] + [Note(70, 6., 7.)])
+
+    def test_short_articulation_preserves_sustains_and_original_attacks(self):
+        guide = replace(self.guide, notes=[replace(n, end=n.start + .07) for n in self.notes])
+        mix = [Candidate(n.pitch, n.start, n.end, .8) for n in guide.notes]
+        mix[1] = Candidate(self.notes[1].pitch, self.notes[1].start, self.notes[1].end, .9)
+        sustain = replace(self.notes[0], end=1.25)
+        source = replace(self.guide, notes=[sustain] + self.notes[1:], role="guitar")
+        backing = replace(self.pad, notes=[self.notes[2]])
+        updated, = tighten_short_strums([source], mix, [guide, backing], Palette())
+        self.assertEqual(updated.notes[:3], source.notes[:3])
+        self.assertEqual(updated.notes[3:], guide.notes[3:])
+        self.assertEqual(source.notes[3:], self.notes[3:])
+        # 另一把吉他既可能和短音同起，也可能在之前就已经按住同一个音。
+        sustained = Track("民谣", 25, notes=[Note(48, 1., 8.)])
+        protected, = tighten_short_strums([source], mix, [guide, sustained], Palette())
+        self.assertEqual(protected.notes[6], source.notes[6])
+        self.assertEqual(protected.notes[7], guide.notes[7])
+        for track, evidence, palette in (
+            (source, mix, Palette("exact", (26,))),
+            (source, mix, Palette("family", ("吉他",))),
+            (source, mix[:24], Palette()),
+            (replace(source, notes=source.notes + [Note(82, 15 + i, 15.2 + i) for i in range(50)]),
+             mix, Palette()),
+            (replace(source, pitch_bends=[(.1, 12)]), mix, Palette()),
+        ):
+            tracks = [track]
+            self.assertIs(tighten_short_strums(tracks, evidence, [guide], palette), tracks)
 
     def test_complete_recurrent_strum_keeps_program_and_playing(self):
         line = [Note(p, i / 4, i / 4 + .18) for i in range(14) for p in (55, 60, 64)]

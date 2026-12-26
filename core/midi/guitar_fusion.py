@@ -89,6 +89,55 @@ def complete_guitar_chords(tracks, mix, sketch, palette):
     return [revised.get(id(t), t) for t in tracks] if revised else tracks
 
 
+def tighten_short_strums(tracks, mix, sketch, palette):
+    """只收短成片短奏中的拖尾，不改起音、力度或控制曲线。"""
+    if not mix or palette.mode != "auto":
+        return tracks
+    active = _active(sketch)
+    guitars = [t for t in active if 24 <= t.program < 32]
+    if not guitars:
+        return tracks
+    # 两条速写吉他共用一个音高时，短拨弦可能叠在持续的和弦上。
+    voices = Counter(p for t in guitars for p in {n.pitch for n in t.notes})
+    guide = [n for t in guitars for n in t.notes]
+    backing = _index(n for t in active if not 24 <= t.program < 32 for n in t.notes)
+    parts = [t for t in _active(tracks) if t.role in ("guitar", "other") and 24 <= t.program < 32
+             and not t.pitch_bends and not t.control_changes]
+    notes = [n for t in parts for n in t.notes]
+    if len(notes) < 32:
+        return tracks
+    pairs = pair_onsets(notes, guide, .05)
+    raw = pair_onsets(notes, mix, .05)
+    matched = {id(notes[i]) for i in pairs}
+    verified = {id(notes[i]): q for i, q in pairs.items() if i in raw and abs(raw[i].end - q.end) < .05
+                and voices[q.pitch] == 1 and not has_onset(backing, q, .08)}
+    revised = {}
+    for t in parts:
+        # 混有同音长奏的另一把吉他时，速写可能只跟住短奏，不能用少数音决定整轨。
+        if 2 * sum(id(n) in matched for n in t.notes) < len(t.notes):
+            continue
+        hits = [n for n in t.notes if id(n) in verified]
+        short = [n for n in hits if verified[id(n)].end - verified[id(n)].start <= .12]
+        if len(short) < max(32, .65 * len(hits), .2 * len(t.notes)) or len({int(n.start) for n in short}) < 5:
+            continue
+        # 单音反复要在相同音高上持续得到短奏证据，不能凭整轨风格切断偶发长音。
+        starts = sorted(n.start for n in short)
+        pitches = Counter(n.pitch for n in hits)
+        repeated = {p for p, count in Counter(n.pitch for n in short).items()
+                    if count >= max(5, .8 * pitches[p])}
+        candidates = {}
+        for n in short:
+            chord = bisect_right(starts, n.start + .045) - bisect_left(starts, n.start - .045) >= 2
+            if n.end - n.start > .8 or (not chord and n.pitch not in repeated):
+                continue
+            off = max(n.start + .055, verified[id(n)].end)
+            if n.end - off >= .05:
+                candidates[id(n)] = replace(n, end=off)
+        if len(candidates) >= 4:
+            revised[id(t)] = replace(t, notes=[candidates.get(id(n), n) for n in t.notes])
+    return [revised.get(id(t), t) for t in tracks] if revised else tracks
+
+
 def _short_plucks(notes, guitar, short, backing):
     """短和弦按组识别，单音必须在同一音高上反复得到短拨弦支持。"""
     total = Counter(n.pitch for n in notes)

@@ -1964,7 +1964,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb:
                     log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
-            from core.midi.guitar_fusion import restore_high_guitar
+            from core.midi.guitar_fusion import restore_high_guitar, tighten_short_strums
             from core.midi.wind_fusion import restore_woodwind_phrases
 
             revised = restore_woodwind_phrases(tracks, mix, sketch, palette, original=original)
@@ -1976,6 +1976,10 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 records.setdefault("held", []).extend(doubles)
                 if log_cb:
                     log_cb(f"    [吉他] 从贝斯分轨接回电吉他，暂存 {len(doubles)} 个疑似重复的合成器音")
+            revised = tighten_short_strums(tracks, mix, sketch, palette)
+            if log_cb and revised is not tracks:
+                log_cb("    [吉他] 按反复短奏和混音音尾收短拖音")
+            tracks = revised
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

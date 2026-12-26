@@ -6,12 +6,25 @@ from unittest.mock import Mock
 import numpy as np
 
 from core.midi.cymbals import refine_cymbals
-from core.midi.percussion import decode_hits
+from core.midi.percussion import _tame_bleed, decode_hits
 from core.midi.schema import CanonicalNote
 from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_band_dynamics_preserve_solo_hats_and_native_hits(self):
+        t = np.arange(44100) / 44100
+        wave = np.sin(2 * np.pi * 1000 * t) + np.sin(2 * np.pi * 10000 * t)
+        hats = [CanonicalNote(42, i / 10, i / 10 + .08, 115 if i < 2 else 65) for i in range(8)]
+        snare = [CanonicalNote(38, i / 10, i / 10 + .08, 115 if i == 0 else 65) for i in range(8) if i != 1]
+        snare.append(CanonicalNote(38, .8, .88, 65))
+        primary = hats + snare + [CanonicalNote(49, 0, .08), CanonicalNote(51, .8, .88)]
+        notes = primary + [CanonicalNote(42, .8, .88, 115)]
+        actual = _tame_bleed(notes, wave, primary)
+        self.assertEqual([actual[i].velocity for i in (0, 8)], [101, 101])
+        self.assertEqual([i for i, pair in enumerate(zip(notes, actual)) if pair[0] != pair[1]], [0, 8])
+        self.assertEqual(_tame_bleed(notes, np.zeros_like(wave), primary), notes)
+
     def test_ride_repetition_needs_three_peers_and_quiet_tail(self):
         from core.midi.ride_review import recurring_rides
 

@@ -2,6 +2,7 @@
 
 import json
 from bisect import bisect_left
+from dataclasses import replace
 from pathlib import Path
 from typing import Callable
 
@@ -101,6 +102,48 @@ def kit_coverage(primary: list[CanonicalNote], hits: list[tuple[bool, float, int
     return matched / total if total >= 8 else 0.0
 
 
+def _tame_bleed(notes: list[CanonicalNote], wave: np.ndarray, primary: list[CanonicalNote]) -> list[CanonicalNote]:
+    """联合识别的军鼓和闭镲按自身频段复核力度，保留独立模型补入的击打。"""
+    # ADTOF 的力度取自全频 RMS，底鼓同击时会把轻击也推到重音。对齐原有
+    # 44.1 kHz 的 -5 至 +45 ms 窗口，只比较同鼓件内部的相对变化。
+    result = list(notes)
+    sticks = {n.start for n in primary if n.pitch == 42}
+    drums = sorted(n.start for n in notes if n.pitch in (35, 36, 38, 40, 47))
+    window = np.hanning(2205)  # 50 毫秒，每个频点相隔 20 Hz
+    for pitch, low, high in ((38, 700, 1500), (42, 8000, 16000)):
+        indices = [i for i, n in enumerate(notes)
+                   if n.pitch == pitch and (pitch != 42 or n.start in sticks)]
+        if len(indices) < 8:
+            continue
+        levels = []
+        for i in indices:
+            start = round(notes[i].start * 44100) - 220
+            samples = wave[max(0, start):start + len(window)]
+            offset = max(0, -start)
+            spectrum = np.fft.rfft(samples * window[offset:offset + len(samples)], n=len(window))
+            power = np.abs(spectrum) ** 2
+            levels.append((power[low // 20:high // 20].sum(), power.sum()))
+        band, total = np.asarray(levels).T
+        # 低带宽录音可能整个缺失镲片高频，不用底噪推测力度。
+        if not np.isfinite(band).all() or np.median(band) <= max(1e-4, np.median(total) * 3e-5):
+            continue
+        db = 10 * np.log10(band + 1e-8)
+        velocity = np.array([notes[i].velocity for i in indices])
+        # 每 dB 对应 3.5 档相对力度。只回收超出部分的七成，每击最多减 14 档。
+        excess = (velocity - velocity.mean()) - 3.5 * (db - db.mean())
+        cuts = np.rint(.7 * np.clip(excess, 0, 20)).astype(int)
+        for i, cut in zip(indices, cuts):
+            if not cut:
+                continue
+            note = notes[i]
+            if pitch == 42:
+                j = bisect_left(drums, note.start - .04)
+                if j == len(drums) or drums[j] > note.start + .04:
+                    continue
+            result[i] = replace(note, velocity=max(1, note.velocity - int(cut)))
+    return result
+
+
 def detect_percussion(
     wave: np.ndarray, weights: Path, log: Callable | None = None, *,
     kit_detector: Callable[[np.ndarray], CanonicalTrack] | None = None,
@@ -154,9 +197,8 @@ def detect_percussion(
                     log(f"    [打击乐] 将 {moved} 次连续击打细分为叮叮镲、踩镲或铃鼓")
             if probs["router"] < model.th_router:
                 refined = balance_cymbals(refined, segment_kit)
-                primary = refine_hats(refined, segment_kit)
-            else:
-                primary = refined
+                refined = refine_hats(refined, segment_kit)
+            primary = _tame_bleed(refined, segment, primary)
             segment_kit = primary if covered else combine_kit(primary, segment_kit)
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"

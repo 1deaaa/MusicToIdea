@@ -264,8 +264,55 @@ def _upper_chords(notes):
     return supported
 
 
+def _repeated_plucks(key, guitar, guide, raw, backing, existing):
+    """吉他分轨近乎静音时，寻找被钢琴模型反复接住的短拨弦。"""
+    keyboard = sorted((n.start, n.pitch) for t in guide if t.program < 8 for n in t.notes)
+    times = [t for t, _ in keyboard]
+    acoustic = [n for t in [*existing, *guide] if t.program in (24, 25) for n in t.notes]
+    starts = sorted(n.start for n in acoustic)
+    ends = sorted(n.end for n in acoustic)
+    pedals = [sorted((cc.time, cc.value) for cc in key.control_changes if cc.number == number)
+              for number in (64, 66, 67)]
+
+    def independent(note):
+        # 只接回木吉他休止时的独立段落，已有长音的尾部也算在内。
+        if bisect_left(starts, note.end + .7) > bisect_right(ends, note.start - .7):
+            return False
+        # 不能用整曲最低音代表每个乐句的键盘音域。附近至少隔开一个纯四度。
+        lo = bisect_left(times, note.start - 5.)
+        hi = bisect_right(times, note.start + 5.)
+        if any(pitch < note.pitch + 5 for _, pitch in keyboard[lo:hi]):
+            return False
+        # 既不拆有踏板延续的音，也不拆弹奏中途踏板有变化的音。
+        for events in pedals:
+            i = bisect_left(events, (note.start,))
+            if i and events[i - 1][1] >= 64:
+                return False
+            if i < len(events) and events[i][0] <= note.end:
+                return False
+        return True
+
+    pairs = pair_onsets(key.notes, guitar.notes, .05)
+    hits = [key.notes[i] for i, n in pairs.items()
+            if n.end - n.start <= .14 and key.notes[i].end - key.notes[i].start <= .08
+            and has_onset(raw, n, .05) and not has_onset(backing, n, .08)]
+    total = Counter(n.pitch for n in key.notes)
+    pitches = {p for p, count in Counter(n.pitch for n in hits).items()
+               if count >= max(4, .6 * total[p])}
+    selected = [n for n in hits if n.pitch in pitches and independent(n)]
+    pitches = {n.pitch for n in selected}
+    if len(pitches) < 3 or len(selected) < 16 or len({int(n.start) for n in selected}) < 4:
+        return [], key.notes, set()
+    moved = set(map(id, selected))
+    kept = [n for n in key.notes if id(n) not in moved]
+    known = _index(selected)
+    allowed = {id(n) for n in guitar.notes if n.pitch in pitches and n.end - n.start <= .14
+               and has_onset(known, n, 2.) and independent(n)}
+    return selected, kept, allowed
+
+
 def restore_short_guitar(tracks, mix, sketch, palette):
-    """吉他整轨漏失、钢琴轨有大量短促拨弦时，按已有音型接回遗漏起音。"""
+    """电吉他整段漏失、钢琴轨有大量短促拨弦时，按已有音型接回遗漏起音。"""
     if palette.mode != "auto" or not mix:
         return tracks
     keys = [t for t in _active(tracks) if t.role == "piano" and t.program == 0]
@@ -275,8 +322,12 @@ def restore_short_guitar(tracks, mix, sketch, palette):
         return tracks
     key, guitar = keys[0], guitars[0]
     existing = [t for t in tracks if 24 <= t.program < 32 and not t.is_drum]
-    if (any(t.default_muted or t.role != "recovered" for t in existing)
-            or sum(len(t.notes) for t in existing) > .1 * len(guitar.notes)):
+    if any(t.default_muted for t in existing):
+        return tracks
+    missing_electric = not any(t.program >= 26 for t in existing)
+    sparse = (all(t.role == "recovered" for t in existing)
+              and sum(len(t.notes) for t in existing) <= .1 * len(guitar.notes))
+    if not sparse and not missing_electric:
         return tracks
     if (len(key.notes) < 48 or key.pitch_bends or guitar.pitch_bends or guitar.control_changes
             or any(cc.number not in (64, 66, 67) for cc in key.control_changes)):
@@ -287,16 +338,21 @@ def restore_short_guitar(tracks, mix, sketch, palette):
     matched = {i for i, n in pairs.items() if n.end - n.start < .18 and has_onset(raw, n, .05)}
     short = {i for i in matched if key.notes[i].end - key.notes[i].start < .05
              and not has_onset(backing, key.notes[i], .08)}
-    if len(short) < max(24, .35 * len(key.notes)):
-        return tracks
-    if existing or any(t.program < 8 for t in guide):
+    by_pitch = not sparse or len(short) < max(24, .35 * len(key.notes))
+    if by_pitch:
+        if not missing_electric:
+            return tracks
+        line, kept, allowed = _repeated_plucks(key, guitar, guide, raw, backing, existing)
+        if not line or len(kept) < 16:
+            return tracks
+    elif existing or any(t.program < 8 for t in guide):
         # 不重分已经有独立键盘依据的音。
-        chords = _upper_chords(guitar.notes)
+        allowed = _upper_chords(guitar.notes)
         line, kept = [], key.notes
     else:
         if len(matched) < .5 * len(key.notes):
             return tracks
-        chords = None
+        allowed = None
         line, kept = _short_plucks(key.notes, guitar, short, backing)
         if len(line) < 24 or len(kept) < 16:
             return tracks
@@ -304,14 +360,17 @@ def restore_short_guitar(tracks, mix, sketch, palette):
     extra = []
     ends = {}
     for n in sorted(guitar.notes, key=lambda n: n.start):
-        if chords is not None and id(n) not in chords:
+        if allowed is not None and id(n) not in allowed:
             continue
         if (.04 <= n.end - n.start <= .18 and n.velocity >= 45 and not has_onset(backing, n, .08)
                 and has_onset(raw, n, .05) and occupied.gap_end(n) >= n.end
                 and n.start >= ends.get(n.pitch, 0.)):
             extra.append(replace(n, velocity=recovered_velocity(n, guitar.program, True)))
             ends[n.pitch] = n.end
-    if len(extra) < 24 or len({int(n.start) for n in extra}) < 4:
+    if by_pitch:
+        if len(line) + len(extra) < 24:
+            return tracks
+    elif len(extra) < 24 or len({int(n.start) for n in extra}) < 4:
         return tracks
     result = [replace(t, notes=sorted(kept, key=lambda n: n.start)) if t is key and line else t for t in tracks]
     result.append(CanonicalTrack("短拨弦 · " + GM_NAMES[guitar.program], program=guitar.program, role="guitar",

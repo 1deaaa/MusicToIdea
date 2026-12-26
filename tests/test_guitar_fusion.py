@@ -13,7 +13,7 @@ from core.midi.guitar_fusion import (
 )
 from core.midi.instrumentation import Palette
 from core.midi.mix_evidence import Candidate
-from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
+from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 
 
 class GuitarFusionTests(unittest.TestCase):
@@ -22,6 +22,27 @@ class GuitarFusionTests(unittest.TestCase):
         self.guide = Track("电吉他", 26, notes=self.notes)
         self.bass = Track("贝斯", 33, notes=self.notes, role="bass")
         self.pad = Track("合成器", 89, notes=self.notes[:16] + [Note(70, 6., 7.)])
+
+    def test_reclaims_repeated_plucks_only_during_uncontested_passages(self):
+        line = [replace(n, end=n.start + .06) for n in self.notes]
+        upper = [replace(n, pitch=n.pitch + 24) for n in self.notes]
+        piano = Track("钢琴", 0, notes=line + upper, role="piano")
+        sketch = [replace(self.guide, notes=line), replace(piano, notes=upper)]
+        acoustic = Track("木吉他", 24, role="guitar", notes=[Note(48, 15., 16.)])
+        kept, original, recovered = restore_short_guitar([piano, acoustic], line, sketch, Palette())
+        self.assertEqual(kept.notes, upper)
+        self.assertIs(original, acoustic)
+        self.assertEqual(recovered.notes, line)
+        self.assertEqual(recovered.program, 26)
+        pedal = replace(piano, control_changes=[CanonicalCC(64, 127, 0.)])
+        for tracks, guide, palette in (
+            ([pedal], sketch, Palette()),
+            ([piano, replace(acoustic, notes=[Note(45, 0., 13.)])], sketch, Palette()),
+            ([piano], [*sketch, Track("另一声部", 4, notes=line)], Palette()),
+            ([piano], sketch, Palette("exact", (0, 26))),
+            ([piano], sketch, Palette("family", ("钢琴与电钢", "吉他"))),
+        ):
+            self.assertIs(restore_short_guitar(tracks, line, guide, palette), tracks)
 
     def test_sparse_short_guitar_cannot_validate_its_own_recovery(self):
         notes = [replace(n, end=n.start + .08) for n in self.notes]

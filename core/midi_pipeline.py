@@ -1972,6 +1972,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                     log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
             from core.midi.guitar_fusion import restore_high_guitar, tighten_short_strums
+            from core.midi.piano_release import repair_piano_releases
             from core.midi.wind_fusion import complete_brass, restore_woodwind_phrases
 
             revised = restore_woodwind_phrases(tracks, mix, sketch, palette, original=original)
@@ -1992,6 +1993,12 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 added = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
                 log_cb(f"    [铜管] 在已有铜管乐句中接回 {added} 个音")
             tracks = revised
+            piano_path = paths.get("piano")
+            if piano_path and Path(piano_path).is_file():
+                revised = repair_piano_releases(tracks, mix, sketch, palette, lambda: load(piano_path))
+                if log_cb and revised is not tracks:
+                    log_cb("    [钢琴] 根据分轨持续发声修复提前结束的短音")
+                tracks = revised
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

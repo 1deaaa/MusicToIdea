@@ -1247,24 +1247,43 @@ class SeparationRunner:
 
         # 上游会清理自定义文件名。使用稳定的临时文件名识别音轨，再按原歌名交付。
         engine_names = {stem: f"stem-{index}" for index, stem in enumerate(custom_output_names, start=1)}
+        nonfinite = False
+
+        def observe(line: str) -> None:
+            nonlocal nonfinite
+            if "Audio data must contain only finite values" in line:
+                nonfinite = True
+            log_cb(line)
+
         with tempfile.TemporaryDirectory(prefix="_sep_", dir=target_dir) as temp_dir:
+            def run(directory: Path, autocast: bool) -> int:
+                self._check_cancelled()
+                cmd = build_separator_command(
+                    model_filename=spec.filename,
+                    input_file=input_file,
+                    output_dir=directory,
+                    models_dir=self.models_dir,
+                    output_format=output_format,
+                    overlap=overlap,
+                    use_autocast=autocast,
+                    low_vram_mode=low_vram_mode,
+                    segment_size_override=segment_size_override,
+                    custom_output_names=engine_names,
+                    single_stem=single_stem,
+                )
+                code = self._run_separator_process(cmd, observe)
+                self._check_cancelled()
+                return code
+
             engine_dir = Path(temp_dir)
-            cmd = build_separator_command(
-                model_filename=spec.filename,
-                input_file=input_file,
-                output_dir=engine_dir,
-                models_dir=self.models_dir,
-                output_format=output_format,
-                overlap=overlap,
-                use_autocast=use_autocast,
-                low_vram_mode=low_vram_mode,
-                segment_size_override=segment_size_override,
-                custom_output_names=engine_names,
-                single_stem=single_stem,
-            )
             log_cb(f"    启动模型：{spec.short_name} ({spec.filename})")
-            return_code = self._run_separator_process(cmd, log_cb)
-            self._check_cancelled()
+            return_code = run(engine_dir, use_autocast)
+            if return_code and use_autocast and nonfinite:
+                # 首次失败可能已有部分分轨落盘，重试只认独立目录中的文件。
+                log_cb(f"    [分离] {spec.short_name} 检测到非有限音频数值，关闭混合精度重试一次。")
+                engine_dir = engine_dir / "fp32"
+                engine_dir.mkdir()
+                return_code = run(engine_dir, False)
             if return_code != 0:
                 raise RuntimeError(
                     f"模型 {spec.short_name} 执行失败（退出码 {return_code}），请查看模型日志。"

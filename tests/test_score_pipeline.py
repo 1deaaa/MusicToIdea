@@ -23,6 +23,49 @@ from core.pipeline import SeparationConfig, SeparationRunner
 
 
 class ScorePipelineTest(unittest.TestCase):
+    def test_nonfinite_separator_retry_is_isolated_and_bounded(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runner = SeparationRunner(root, root)
+            attempts = []
+
+            def separate(cmd, report):
+                target = Path(cmd[cmd.index("--output_dir") + 1])
+                attempts.append("--use_autocast" in cmd)
+                if attempts[-1]:
+                    (target / "stem-1.wav").write_bytes(b"partial")
+                    report("InvalidAudioDataError: Audio data must contain only finite values")
+                    return 1
+                (target / "stem-2.wav").write_bytes(b"complete")
+                return 0
+
+            def run(autocast=True):
+                return runner._run_model_step(
+                    model_id="sw_fixed", input_file=root / "in.wav", target_dir=root / "out",
+                    output_format="WAV", overlap=4, use_autocast=autocast, low_vram_mode=False,
+                    segment_size_override=0, custom_output_names={"drums": "鼓", "vocals": "人声"},
+                    log_cb=lambda _: None,
+                )
+
+            with patch.object(runner, "_run_separator_process", side_effect=separate):
+                result = run()
+            self.assertEqual(attempts, [True, False])
+            self.assertEqual(list(result), ["人声"])
+            self.assertEqual(result["人声"].read_bytes(), b"complete")
+            self.assertFalse((root / "out" / "鼓.wav").exists())
+
+            for autocast, message, count in (
+                (True, "Cannot write file", 1),
+                (False, "Audio data must contain only finite values", 1),
+                (True, "Audio data must contain only finite values", 2),
+            ):
+                with self.subTest(autocast=autocast, message=message):
+                    with patch.object(runner, "_run_separator_process",
+                                      side_effect=lambda cmd, report: report(message) or 1) as call:
+                        with self.assertRaisesRegex(RuntimeError, "退出码 1"):
+                            run(autocast)
+                        self.assertEqual(call.call_count, count)
+
     def test_vocal_balance_preserves_performance_and_existing_mix(self):
         def part(role, pitch):
             return CanonicalTrack(role, role=role, is_drum=role == "drums", notes=[

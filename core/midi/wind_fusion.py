@@ -512,6 +512,87 @@ def _split_sax_line(rows, chosen, solo, sketch, trumpet):
     return [n for n in selected if id(n) not in ids], chords
 
 
+def _alto_continuation(parts, guide, start, end, brass):
+    """只接回有速写佐证的连续单声部，保护小号和弦和答奏。"""
+    moved = []
+    for t in parts:
+        if t.role != "other" or t.program not in (56, 64) or t.pitch_bends or t.control_changes:
+            continue
+        src = sorted((n for n in t.notes if start <= n.start < end), key=lambda n: n.start)
+        pairs = pair_onsets(src, guide, .09)
+        if t.program == 64:
+            if (len(pairs) >= max(8, .65 * len(src)) and _single_line(src)
+                    and all(49 <= n.pitch <= 81 for n in src)):
+                moved.extend(src)
+            continue
+        starts = [n.start for n in src]
+        single = [n for n in src if 49 <= n.pitch <= 81
+                  and bisect_right(starts, n.start + .045) - bisect_left(starts, n.start - .045) == 1]
+        verified = {id(src[i]) for i in pairs}
+        for phrase in separate_phrases(single, gap=.14):
+            if (len(phrase) >= 8 and _single_line(phrase)
+                    and sum(id(q) in verified for q in phrase) >= .55 * len(phrase)):
+                moved.extend(n for n in phrase if not has_onset(brass, n, .08))
+    return sorted(moved, key=lambda n: n.start)
+
+
+def _alto_gaps(tracks, line, guide):
+    """不覆盖总谱已有的同键起音，不让新音拖入下一次吹奏。"""
+    occupied = PitchTimeline([n for t in tracks if not t.is_drum for n in t.notes])
+    starts = [n.start for n in line]
+    extra = []
+    for n in guide:
+        if occupied.gap_end(n) < n.end or n.end - n.start < .05:
+            continue
+        i = bisect_left(starts, n.start)
+        if (i and line[i - 1].end > n.start + .04) or (i < len(line) and starts[i] - n.start < .06):
+            continue
+        if extra:
+            if n.start - extra[-1].start < .06:
+                continue
+            extra[-1].end = min(extra[-1].end, n.start)
+        stop = min(n.end, starts[i]) if i < len(line) else n.end
+        extra.append(replace(n, end=stop, velocity=recovered_velocity(n, 65, True)))
+    return extra
+
+
+def extend_alto_solo(tracks, mix, sketch, palette):
+    """中音萨克斯在合奏中断掉时，沿速写单线检查到下一处长休止。"""
+    if not mix or palette.mode != "auto":
+        return tracks
+    active = [t for t in tracks if not t.is_drum and not t.default_muted and t.notes]
+    targets = [t for t in active if t.program == 65]
+    guide = [t for t in sketch if not t.is_drum and not t.default_muted and t.notes]
+    winds = [t for t in guide if 64 <= t.program <= 67]
+    if len(targets) != 1 or len(winds) != 1:
+        return tracks
+    target, solo = targets[0], winds[0]
+    if (target.role != "other" or target.pitch_bends or target.control_changes
+            or len(target.notes) < 32):
+        return tracks
+    edge = max(n.end for n in target.notes)
+    preceding = [n for n in target.notes if edge - 5 <= n.start < edge]
+    if len(pair_onsets(preceding, solo.notes, .1)) < max(10, .5 * len(preceding)):
+        return tracks
+    trail = [n for n in solo.notes if edge <= n.start]
+    tail = next(separate_phrases(trail, gap=1.2), [])
+    if len(tail) < 16 or tail[0].start - edge > 1.:
+        return tracks
+    backing = index_onsets((n.pitch, n.start) for t in guide if t is not solo for n in t.notes)
+    raw = pair_onsets(tail, mix, .05)
+    clean = [n for i, n in enumerate(tail) if i in raw and not has_onset(backing, n, .08)
+             and 49 <= n.pitch <= 81]
+    if (len(clean) < .75 * len(tail)
+            or sum(n.start < q.end - .08 for q, n in zip(clean, clean[1:])) > .08 * len(clean)):
+        return tracks
+    brass = index_onsets((n.pitch, n.start) for t in guide if t.program == 56 for n in t.notes)
+    line = _alto_continuation(active, clean, edge, max(n.end for n in tail), brass)
+    if len(line) < 8 or not _single_line(line):
+        return tracks
+    extra = _alto_gaps(tracks, line, clean)
+    return _merge_woodwind(tracks, target.notes + line, 65, extra, target=target)
+
+
 def restore_ensemble_sax(tracks, mix, load_guide, palette):
     """大乐队中保留铜管答奏及独立分轨，只复核其他伴奏里被切成多种音色的独奏。"""
     if not mix or palette.mode == "exact" or palette.target(65) != 65:

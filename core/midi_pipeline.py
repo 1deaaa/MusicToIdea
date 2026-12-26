@@ -1914,7 +1914,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             tracks = align_accompaniment(tracks, mix)
             if fusion:
                 from core.midi.guitar_fusion import complete_guitar_chords, reconnect_guitar, restore_short_guitar
-                from core.midi.wind_fusion import recover_missing_woodwinds
+                from core.midi.wind_fusion import extend_alto_solo, recover_missing_woodwinds
 
                 revised = reconnect_guitar(tracks, mix, sketch, palette)
                 if log_cb and revised is not tracks:
@@ -1928,6 +1928,10 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb and revised is not tracks:
                     count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
                     log_cb(f"    [管乐] 依据原声起音和速写乐句补回 {count} 个木管音")
+                tracks = revised
+                revised = extend_alto_solo(tracks, mix, sketch, palette)
+                if log_cb and revised is not tracks:
+                    log_cb("    [管乐] 接回合奏中中断的中音萨克斯独奏")
                 tracks = revised
                 revised = complete_guitar_chords(tracks, mix, sketch, palette)
                 if log_cb and revised is not tracks:

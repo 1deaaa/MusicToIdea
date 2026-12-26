@@ -8,7 +8,42 @@ from unittest.mock import Mock
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score
-from core.midi.wind_fusion import recover_missing_woodwinds, restore_woodwind_phrases
+from core.midi.wind_fusion import extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
+
+
+class AltoContinuationTests(unittest.TestCase):
+    def setUp(self):
+        from core.midi.mix_evidence import Candidate
+
+        self.line = [Note(60 + i % 8, i / 5, i / 5 + .16) for i in range(64)]
+        self.mix = [Candidate(n.pitch, n.start, n.end, .8) for n in self.line]
+        self.guide = Track("速写", 66, notes=self.line)
+        self.alto = Track("中音", 65, notes=self.line[:32])
+        self.trumpet = Track("小号", 56, notes=self.line[40:52])
+        self.sax = Track("萨克斯组", 64, notes=self.line[52:])
+
+    def test_rejoins_single_line_but_leaves_brass_and_its_doubles(self):
+        chord = [Note(p, 6.4, 6.6) for p in (59, 68)]
+        trumpet = replace(self.trumpet, notes=chord + self.trumpet.notes)
+        doubled = self.line[45]
+        backing = replace(trumpet, notes=chord + [doubled])
+        brass, alto = extend_alto_solo([self.alto, trumpet, self.sax], self.mix,
+                                       [self.guide, backing], Palette())
+        self.assertEqual(brass.notes, chord + [doubled])
+        self.assertEqual(alto.program, 65)
+        self.assertEqual([n.start for n in alto.notes], [n.start for n in self.line if n != doubled])
+        self.assertEqual(alto.notes[-12:], self.sax.notes)
+        self.assertTrue(all(n.velocity < 80 for n in alto.notes[32:40]))
+
+    def test_does_not_extend_into_new_solo_controls_or_locked_parts(self):
+        for source, sketch, palette in (
+            (self.sax, [self.guide, self.sax], Palette()),
+            (replace(self.sax, pitch_bends=[(11., 64)]), [self.guide], Palette()),
+            (self.sax, [self.guide], Palette("exact", (64, 65))),
+            (self.sax, [replace(self.guide, notes=self.line[:32] + self.line[42:])], Palette()),
+        ):
+            tracks = [self.alto, source]
+            self.assertIs(extend_alto_solo(tracks, self.mix, sketch, palette), tracks)
 
 
 class MissingWoodwindTests(unittest.TestCase):

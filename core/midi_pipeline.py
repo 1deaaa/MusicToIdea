@@ -2004,6 +2004,12 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if log_cb and revised is not tracks:
                 log_cb("    [合成器] 将伴奏中误归合唱的主奏与铺底分轨")
             tracks = revised
+            if palette.mode == "auto":
+                from core.midi.voice_review import review as review_voices
+
+                tracks = review_voices(
+                    tracks, mix, sketch, audio_path, paths, models_dir, log, check_cancelled
+                )
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

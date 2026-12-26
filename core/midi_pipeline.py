@@ -1913,12 +1913,16 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
         if stereo and not ensemble:
             tracks = align_accompaniment(tracks, mix)
             if fusion:
-                from core.midi.guitar_fusion import reconnect_guitar
+                from core.midi.guitar_fusion import reconnect_guitar, restore_short_guitar
                 from core.midi.wind_fusion import recover_missing_woodwinds
 
                 revised = reconnect_guitar(tracks, mix, sketch, palette)
                 if log_cb and revised is not tracks:
                     log_cb("    [吉他] 接回其他伴奏中跨窗转到键盘的电吉他乐句")
+                tracks = revised
+                revised = restore_short_guitar(tracks, mix, sketch, palette)
+                if log_cb and revised is not tracks:
+                    log_cb(f"    [吉他] 从键盘短音与混音接回 {len(revised[-1].notes)} 个拨弦音")
                 tracks = revised
                 revised = recover_missing_woodwinds(tracks, mix, sketch, palette)
                 if log_cb and revised is not tracks:

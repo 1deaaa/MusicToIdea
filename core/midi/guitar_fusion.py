@@ -1,14 +1,18 @@
 """联合转谱中复核误归其他乐器的吉他声部。"""
 
+from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import replace
 from statistics import median
+from typing import NamedTuple
 
 from .accompaniment import pair_onsets
 from .instrumentation import GM_NAMES
-from .recovery import index_onsets, has_onset
+from .postprocess import separate_phrases
+from .recovery import PitchTimeline, has_onset, index_onsets, recovered_velocity
 from .residual_piano import park_residual
 from .review import RESIDUAL_PROGRAMS
-from .schema import CanonicalTrack
+from .schema import CanonicalNote, CanonicalTrack
 
 
 def _active(tracks):
@@ -19,22 +23,170 @@ def _index(notes):
     return index_onsets((n.pitch, n.start) for n in notes)
 
 
+def _short_plucks(notes, guitar, short, backing):
+    """短和弦按组识别，单音必须在同一音高上反复得到短拨弦支持。"""
+    total = Counter(n.pitch for n in notes)
+    support = Counter(notes[i].pitch for i in short)
+    repeated = {p for p, count in support.items() if count >= max(3, .75 * total[p])}
+    if len(repeated) < 3:
+        return [], notes
+
+    times = sorted(n.start for n in notes)
+    anchors = sorted(notes[i].start for i in short)
+    known = _index(notes)
+    nearby = pair_onsets(notes, guitar.notes, .06)
+    moved, kept = [], []
+    for i, n in enumerate(notes):
+        duration = round(n.end - n.start, 6)
+        chord = bisect_left(times, n.start + .04) - bisect_right(times, n.start - .04) > 1
+        if i in short and duration <= .04 and chord:
+            moved.append(i)
+        elif n.pitch in repeated and duration < .05 and not has_onset(backing, n, .08):
+            # 同键快速重奏中缺乏速写对应的音保留在键盘，不能把两次按键合成一拨。
+            hits = known[n.pitch]
+            same_attack = bisect_left(anchors, n.start + .04) > bisect_right(anchors, n.start - .04)
+            isolated = bisect_left(hits, n.start + .1) - bisect_right(hits, n.start - .1) == 1
+            if i in nearby or (same_attack and isolated):
+                moved.append(i)
+                continue
+            kept.append(n)
+        else:
+            kept.append(n)
+
+    # 另有键盘旋律经过时，起音有偏移或按键较长的边界音可能是同度齐奏。
+    ordered = sorted(kept, key=lambda n: n.start)
+    piano = [n.start for n in ordered]
+    line = []
+    for i in moved:
+        n = notes[i]
+        if i in nearby and (abs(nearby[i].start - n.start) > .025 or n.end - n.start > .04):
+            lo, hi = bisect_left(piano, n.start - .4), bisect_right(piano, n.start + .4)
+            if any(abs(v.start - n.start) > .06 and abs(v.pitch - n.pitch) <= 5 for v in ordered[lo:hi]):
+                kept.append(n)
+                n = replace(n, velocity=recovered_velocity(n, guitar.program, True, crossing=True))
+        line.append(n)
+    return line, kept
+
+
+def _upper_chords(notes):
+    """速写另有键盘时只取同起同收的紧密高声部，避免把独立低音补成断续的吉他。"""
+    ordered = sorted(notes, key=lambda n: n.start)
+    starts = [n.start for n in ordered]
+    supported = set()
+    for n in ordered:
+        lo, hi = bisect_right(starts, n.start - .04), bisect_left(starts, n.start + .04)
+        top = sorted((v for v in ordered[lo:hi] if abs(v.end - n.end) < .04),
+                     key=lambda v: v.pitch)[-3:]
+        if (len({v.pitch for v in top}) == 3 and top[-1].pitch - top[0].pitch <= 10
+                and n in top):
+            supported.add(id(n))
+    return supported
+
+
+def restore_short_guitar(tracks, mix, sketch, palette):
+    """吉他整轨漏失、钢琴轨有大量短促拨弦时，按已有音型接回遗漏起音。"""
+    if palette.mode != "auto" or not mix:
+        return tracks
+    keys = [t for t in _active(tracks) if t.role == "piano" and t.program == 0]
+    guide = _active(sketch)
+    guitars = [t for t in guide if 26 <= t.program < 32]
+    if len(keys) != 1 or len(guitars) != 1:
+        return tracks
+    key, guitar = keys[0], guitars[0]
+    existing = [t for t in tracks if 24 <= t.program < 32 and not t.is_drum]
+    if (any(t.default_muted or t.role != "recovered" for t in existing)
+            or sum(len(t.notes) for t in existing) > .1 * len(guitar.notes)):
+        return tracks
+    if (len(key.notes) < 48 or key.pitch_bends or guitar.pitch_bends or guitar.control_changes
+            or any(cc.number not in (64, 66, 67) for cc in key.control_changes)):
+        return tracks
+    raw = _index(mix)
+    backing = _index(n for t in guide if t is not guitar for n in t.notes)
+    pairs = pair_onsets(key.notes, guitar.notes, .03)
+    matched = {i for i, n in pairs.items() if n.end - n.start < .18 and has_onset(raw, n, .05)}
+    short = {i for i in matched if key.notes[i].end - key.notes[i].start < .05
+             and not has_onset(backing, key.notes[i], .08)}
+    if len(short) < max(24, .35 * len(key.notes)):
+        return tracks
+    if existing or any(t.program < 8 for t in guide):
+        # 不重分已经有独立键盘依据的音。
+        chords = _upper_chords(guitar.notes)
+        line, kept = [], key.notes
+    else:
+        if len(matched) < .5 * len(key.notes):
+            return tracks
+        chords = None
+        line, kept = _short_plucks(key.notes, guitar, short, backing)
+        if len(line) < 24 or len(kept) < 16:
+            return tracks
+    occupied = PitchTimeline([n for t in tracks if not t.is_drum for n in t.notes])
+    extra = []
+    ends = {}
+    for n in sorted(guitar.notes, key=lambda n: n.start):
+        if chords is not None and id(n) not in chords:
+            continue
+        if (.04 <= n.end - n.start <= .18 and n.velocity >= 45 and not has_onset(backing, n, .08)
+                and has_onset(raw, n, .05) and occupied.gap_end(n) >= n.end
+                and n.start >= ends.get(n.pitch, 0.)):
+            extra.append(replace(n, velocity=recovered_velocity(n, guitar.program, True)))
+            ends[n.pitch] = n.end
+    if len(extra) < 24 or len({int(n.start) for n in extra}) < 4:
+        return tracks
+    result = [replace(t, notes=sorted(kept, key=lambda n: n.start)) if t is key and line else t for t in tracks]
+    result.append(CanonicalTrack("短拨弦 · " + GM_NAMES[guitar.program], program=guitar.program, role="guitar",
+                                 notes=sorted(line + extra, key=lambda n: n.start),
+                                 source_engine="consensus", has_native_velocity=True))
+    return result
+
+
+class _Phrase(NamedTuple):
+    notes: list[CanonicalNote]
+    start: float
+    end: float
+    first_hit: float
+    last_hit: float
+    pitch: float
+
+    @property
+    def density(self):
+        return len(self.notes) / (self.end - self.start)
+
+
+def _supported_phrases(track, lead, backing, raw):
+    """每个起音只投一票。键盘和吉他的音尾校准不同，交界两侧比较起音密度。"""
+    matches = pair_onsets(track.notes, lead.notes, .08)
+    supported = {id(track.notes[i]) for i, n in matches.items()
+                 if not has_onset(backing, n, .08) and has_onset(raw, n, .05)}
+    for phrase in separate_phrases(track.notes, gap=.7):
+        hits = [n for n in phrase if id(n) in supported]
+        if (len(phrase) < 24 or len(hits) < .5 * len(phrase) or len({int(n.start) for n in hits}) < 4
+                or sum(has_onset(backing, n, .08) for n in phrase) > .25 * len(phrase)):
+            continue
+        start, end = phrase[0].start, max(n.end for n in phrase)
+        yield _Phrase(phrase, start, end, hits[0].start, max(n.end for n in hits),
+                      median(n.pitch for n in phrase))
+
+
+def _continues(a, b):
+    first, second = sorted((a, b), key=lambda row: row.start)
+    if (abs(second.start - first.end) > .5 or second.first_hit - first.last_hit > .75
+            or abs(first.pitch - second.pitch) > 5):
+        return False
+    densities = first.density, second.density
+    return max(densities) <= 1.5 * min(densities)
+
+
 def reconnect_guitar(tracks, mix, sketch, palette):
     """其他伴奏在分窗交界从电吉他换到键盘时，检查前后是否仍是同一声部。"""
     if palette.mode != "auto" or not mix:
         return tracks
-    parts = [t for t in _active(tracks) if t.role == "other" and len(t.notes) >= 24]
+    parts = [t for t in _active(tracks) if t.role == "other" and len(t.notes) >= 24
+             and not t.control_changes and not t.pitch_bends]
     guitars = [t for t in parts if 26 <= t.program <= 31]
     keys = [t for t in parts if t.program < 8]
-    if len(guitars) != 1 or len(keys) != 1:
+    if len(guitars) != 1 or not keys:
         return tracks
-    guitar, keyboard = guitars[0], keys[0]
-    if any(t.control_changes or t.pitch_bends for t in (guitar, keyboard)):
-        return tracks
-    first, second = sorted((guitar, keyboard), key=lambda t: min(n.start for n in t.notes))
-    gap = min(n.start for n in second.notes) - max(n.end for n in first.notes)
-    if not 0 <= gap <= .5:
-        return tracks
+    guitar = guitars[0]
     guide = _active(sketch)
     leads = [t for t in guide if t.program == guitar.program]
     if len(leads) != 1:
@@ -42,24 +194,57 @@ def reconnect_guitar(tracks, mix, sketch, palette):
     lead = leads[0]
     backing = _index(n for t in guide if t is not lead for n in t.notes)
     raw = _index(mix)
-    # 多个窗口可能同时有另一把吉他或键盘。要求两侧各自有足够独立的起音，
-    # 按起音密度比较两侧节奏。键盘与吉他的音尾校准不同，直接比较音长会有偏差。
-    pitches, densities, spans = [], [], []
-    for t in (first, second):
-        pairs = pair_onsets(t.notes, lead.notes, .08)
-        hits = [t.notes[i] for i, n in pairs.items() if not has_onset(backing, n, .08)
-                and has_onset(raw, n, .05)]
-        if (len(hits) < .5 * len(t.notes) or len({int(n.start) for n in hits}) < 4
-                or sum(has_onset(backing, n, .08) for n in t.notes) > .25 * len(t.notes)):
-            return tracks
-        spans.append((min(n.start for n in hits), max(n.end for n in hits)))
-        pitches.append(median(n.pitch for n in t.notes))
-        densities.append(len(t.notes) / (max(n.end for n in t.notes) - min(n.start for n in t.notes)))
-    if (spans[1][0] - spans[0][1] > .75 or abs(pitches[0] - pitches[1]) > 5
-            or max(densities) > 1.5 * min(densities)):
+    sources = list(_supported_phrases(guitar, lead, backing, raw))
+    occupied = PitchTimeline(guitar.notes)
+    moved = []
+    for key in keys:
+        for candidate in _supported_phrases(key, lead, backing, raw):
+            if not any(_continues(source, candidate) for source in sources):
+                continue
+            line = [n for n in candidate.notes if not occupied.overlaps(n.pitch, n.start, n.end)]
+            if len(line) >= .9 * len(candidate.notes):
+                moved.extend(line)
+                occupied = PitchTimeline(guitar.notes + moved)
+    if not moved:
         return tracks
-    merged = replace(guitar, notes=sorted(first.notes + second.notes, key=lambda n: n.start))
-    return [merged if t is guitar else t for t in tracks if t is not keyboard]
+    ids = set(map(id, moved))
+    result = []
+    for t in tracks:
+        if t is guitar:
+            result.append(replace(t, notes=sorted(t.notes + moved, key=lambda n: n.start)))
+        elif any(t is key for key in keys):
+            kept = [n for n in t.notes if id(n) not in ids]
+            if kept:
+                result.append(replace(t, notes=kept))
+        else:
+            result.append(t)
+    return result
+
+
+def _repeated_support(notes, confirmed):
+    """只用连续四音都经确认的动机补足速写在反复段中的漏检。"""
+    known = set(map(id, confirmed))
+    phrases = set()
+    supported = set(known)
+    ordered = sorted(notes, key=lambda n: n.start)
+    for i in range(len(ordered) - 3):
+        group = ordered[i:i + 4]
+        if (group[-1].start - group[0].start <= 1.5 and len({n.pitch for n in group}) >= 3
+                and all(id(n) in known for n in group)):
+            phrases.add(tuple(n.pitch for n in group))
+    for i in range(len(ordered) - 3):
+        group = ordered[i:i + 4]
+        if group[-1].start - group[0].start <= 1.5 and tuple(n.pitch for n in group) in phrases:
+            supported.update(map(id, group))
+    return [n for n in notes if id(n) in supported]
+
+
+def _possible_unison(note, raw, guitar_starts):
+    """两次同音检测也可能是同一拨弦的长短两个估计，另有独立扫弦时保留齐奏。"""
+    lo, hi = note.start - .05, note.start + .05
+    starts = raw[note.pitch]
+    return (bisect_right(starts, hi) - bisect_left(starts, lo) >= 2
+            and bisect_right(guitar_starts, hi) - bisect_left(guitar_starts, lo) >= 2)
 
 
 def restore_high_guitar(tracks, mix, sketch, palette):
@@ -81,27 +266,37 @@ def restore_high_guitar(tracks, mix, sketch, palette):
     if len(guitars) != 1 or any(32 <= t.program < 40 for t in guide):
         return tracks, []
     guitar = guitars[0]
-    if any(t.program == guitar.program and not t.is_drum for t in tracks):
+    if any(t.program == guitar.program and (t.default_muted or t.role == "guitar")
+           for t in tracks if not t.is_drum):
         return tracks, []
     backing = _index(n for t in guide if t is not guitar for n in t.notes)
     raw = _index(mix)
     pairs = pair_onsets(notes, guitar.notes, .06)
     confirmed = [notes[i] for i, n in pairs.items()
                  if has_onset(raw, n, .05) and not has_onset(backing, n, .08)]
-    if len(confirmed) < .8 * len(notes):
+    if len(confirmed) * 3 < len(notes) * 2:
+        return tracks, []
+    # 完整录音中的电吉他可能只在前半首出现。不能靠一个密集段决定整条贝斯轨。
+    windows = Counter(int(n.start // 5) for n in notes)
+    verified = _repeated_support(notes, confirmed)
+    supported = Counter(int(n.start // 5) for n in verified)
+    if (len(verified) < .8 * len(notes)
+            or any(count >= 8 and supported[i] * 2 < count for i, count in windows.items())):
         return tracks, []
 
     # 两个分离输出中反复出现相同的旋律。保留速写另有声部支持的齐奏和较长的铺底。
     result = tracks
     held = []
+    guitar_starts = sorted(n.start for t in _active(tracks) if t.role == "guitar" for n in t.notes)
     for t in _active(tracks):
         if t.role != "other" or t.program not in RESIDUAL_PROGRAMS["guitar_double"]:
             continue
         doubles = {id(t.notes[i]) for i, n in pair_onsets(t.notes, confirmed, .035).items()
-                   if t.notes[i].end <= n.end + .08 and not has_onset(backing, t.notes[i], .08)}
+                   if t.notes[i].end <= n.end + .08 and not has_onset(backing, t.notes[i], .08)
+                   and not _possible_unison(n, raw, guitar_starts)}
         result, rows = park_residual(result, t, doubles, "guitar_double")
         held.extend(rows)
-    if len(held) < .25 * len(notes):
+    if len(held) < .25 * len(confirmed):
         return tracks, []
     restored = CanonicalTrack(GM_NAMES[guitar.program], program=guitar.program, role="guitar",
                               notes=notes, source_engine="consensus", has_native_velocity=True)

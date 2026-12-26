@@ -3,7 +3,7 @@
 import unittest
 from dataclasses import replace
 
-from core.midi.guitar_fusion import reconnect_guitar, restore_high_guitar
+from core.midi.guitar_fusion import reconnect_guitar, restore_high_guitar, restore_short_guitar
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
 
@@ -36,6 +36,47 @@ class GuitarFusionTests(unittest.TestCase):
         ):
             ts = [bass, pad]
             self.assertEqual(restore_high_guitar(ts, self.notes, guide, palette), (ts, []))
+
+    def test_independent_strum_protects_unison(self):
+        chord = Track("木吉他", 25, notes=[Note(p, 0., .2) for p in (60, 64)], role="guitar")
+        mixed = self.notes + self.notes[:2]
+        (_, pad, kept), held = restore_high_guitar(
+            [self.bass, self.pad, chord], mixed, [self.guide], Palette())
+        self.assertIs(kept, chord)
+        self.assertEqual(pad.notes, [self.notes[0], self.pad.notes[-1]])
+        self.assertEqual(len(held), 15)
+
+    def test_short_plucks_need_local_evidence_and_protect_keyboard(self):
+        short = [replace(n, end=n.start + .035) for n in self.notes[:32]]
+        piano = [replace(n, pitch=72) for n in self.notes[32:]] + [Note(48, 18., 18.035)]
+        keys = Track("钢琴", 0, notes=short + piano, role="piano")
+        chords = [Note(p, i / 2, i / 2 + .1, 80) for i in range(26, 36) for p in (57, 60, 64)]
+        guide = replace(self.guide, notes=[replace(n, end=n.start + .08) for n in short] + chords)
+        ts = [keys]
+        kept, guitar = restore_short_guitar(ts, guide.notes, [guide], Palette())
+        self.assertEqual(kept.notes, piano)
+        self.assertEqual(guitar.notes[:32], short)
+        self.assertEqual(len(guitar.notes), 62)
+        self.assertEqual(guitar.program, 26)
+        # 有独立钢琴证据时只补齐缺失和弦，不重分钢琴上的短音。
+        keyboard = replace(keys, notes=piano)
+        kept, guitar = restore_short_guitar(ts, guide.notes, [guide, keyboard], Palette())
+        self.assertIs(kept, keys)
+        self.assertEqual(len(guitar.notes), 30)
+        for raw, palette in (
+            (guide.notes[:32], Palette()),
+            (guide.notes, Palette("family", ("吉他", "钢琴与电钢"))),
+            (guide.notes, Palette("exact", (0, 26))),
+        ):
+            self.assertIs(restore_short_guitar(ts, raw, [guide], palette), ts)
+
+    def test_boundary_keeps_overlapping_note_and_unrelated_phrase(self):
+        first = replace(self.guide, notes=self.notes[:23] + [Note(48, 5.75, 6.1)])
+        other = Note(70, 15., 16.)
+        key = Track("电钢琴", 2, notes=self.notes[24:] + [other])
+        merged, kept = reconnect_guitar([first, key], self.notes, [self.guide], Palette())
+        self.assertEqual(merged.notes, first.notes + self.notes[25:])
+        self.assertEqual(kept.notes, [self.notes[24], other])
 
     def test_rejoin_only_across_verified_boundary(self):
         first = replace(self.guide, notes=self.notes[:24])

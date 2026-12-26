@@ -54,12 +54,22 @@ def complete_guitar_chords(tracks, mix, sketch, palette):
     voicings = _strum_pairs(notes, starts, owner)
     occupied = PitchTimeline([n for t in tracks if not t.is_drum for n in t.notes])
     backing = _index(n for t in guide if not 24 <= t.program < 32 for n in t.notes)
+    raw = pair_onsets(line, mix, .05)
+    strong_threshold = .6
+    min_spacing = .09
+    # 较弱的起音不能抢走后续强起音的位置。邻近的同音证据只取自原来的同一条轨。
+    strong = sorted(line[i].start for i, hit in raw.items()
+                    if hit.confidence >= strong_threshold and occupied.gap_end(line[i]) >= line[i].end)
+    anchors = [dict() for _ in parts]
+    for j in sorted(matches):
+        note = notes[j]
+        anchors[owner[id(note)]].setdefault(note.pitch, []).append(note.start)
     extra = [[] for t in parts]
     last = -1.
     ends = {}
-    for i, hit in sorted(pair_onsets(line, mix, .05).items()):
+    for i, hit in sorted(raw.items()):
         n = line[i]
-        if (hit.confidence < .6 or not .08 <= n.end - n.start <= .6 or n.start - last < .09
+        if (hit.confidence <= .3 or not .08 <= n.end - n.start <= .6 or n.start - last < min_spacing
                 or n.start < ends.get(n.pitch, 0.) or occupied.gap_end(n) < n.end or has_onset(backing, n, .08)):
             continue
         lo, hi = bisect_left(starts, n.start - .045), bisect_right(starts, n.start + .045)
@@ -69,12 +79,21 @@ def complete_guitar_chords(tracks, mix, sketch, palette):
         chord = notes[lo:hi]
         dest = owner[id(chord[0])]
         # 隔八度的低音容易来自贝斯，紧邻二度可能来自另一声部，均不补。
-        if (not 2 <= len({q.pitch for q in chord}) <= 5 or not 3 <= min(q.pitch for q in chord) - n.pitch < 12
+        interval = min(q.pitch for q in chord) - n.pitch
+        if (not 2 <= len({q.pitch for q in chord}) <= 5 or not 3 <= interval < 12
                 or any(owner[id(q)] != dest for q in chord)):
             continue
-        if not any(j in matches and abs(matches[j].start - n.start) <= .05
-                   and voicings[dest, n.pitch, notes[j].pitch] >= 2 for j in range(lo, hi)):
+        repeats = max((voicings[dest, n.pitch, notes[j].pitch] for j in range(lo, hi)
+                       if j in matches and abs(matches[j].start - n.start) <= .05), default=0)
+        if repeats < 2:
             continue
+        if hit.confidence < strong_threshold:
+            # 弱音需反复出现的三、四、五度搭配，且附近至少两次有分轨与速写共同确认的低音。
+            times = anchors[dest].get(n.pitch, ())
+            if (interval not in (3, 4, 5, 7) or repeats < 12
+                    or bisect_right(times, n.start + 5.) - bisect_left(times, n.start - 5.) < 2
+                    or bisect_left(strong, n.start) != bisect_left(strong, max(n.start + min_spacing, n.end))):
+                continue
         target = parts[dest]
         velocity = min(recovered_velocity(n, target.program, True), int(median(q.velocity for q in chord)))
         end = min(n.end, max(q.end for q in chord) + .05)

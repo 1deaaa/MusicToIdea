@@ -92,6 +92,23 @@ class GuitarFusionTests(unittest.TestCase):
         ):
             self.assertIs(complete_guitar_chords(ts, raw, sketch, palette), ts)
 
+    def test_weak_strum_needs_both_local_and_repeated_evidence(self):
+        line = [Note(p, i / 4, i / 4 + .18) for i in range(20) for p in (55, 60, 64)]
+        played = [n for n in line if n.pitch != 55 or n.start < 3.]
+        source = Track("过载", 29, notes=played, role="guitar")
+        guide = replace(self.guide, notes=line)
+        mix = [Candidate(n.pitch, n.start, n.end, .45) for n in line]
+        result, = complete_guitar_chords([source], mix, [guide], Palette())
+        added = [n.start for n in result.notes if n not in played]
+        self.assertEqual(added, [i / 4 for i in range(12, 19)])
+
+        # 远处弹过同一个和弦，但当前乐句附近没有低音的独立依据。
+        distant = [replace(n, start=n.start + 10, end=n.end + 10) for n in line[36:]]
+        track = replace(source, notes=line[:36] + [n for n in distant if n.pitch != 55])
+        sketch = replace(guide, notes=line[:36] + distant)
+        raw = [Candidate(n.pitch, n.start, n.end, .45) for n in sketch.notes]
+        self.assertEqual(complete_guitar_chords([track], raw, [sketch], Palette()), [track])
+
     def test_preserves_independent_layer_and_parks_only_doubles(self):
         guide = [self.guide, Track("铺底", 89, notes=self.notes[:2])]
         (guitar, pad), held = restore_high_guitar(

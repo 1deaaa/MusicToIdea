@@ -1,10 +1,42 @@
-"""人声乐句平衡：用稳定发声区的证据修正孤立的弱起音。"""
+"""用稳定发声区校正人声起音与整句强弱。"""
 
 from collections.abc import Sequence
 
 import numpy as np
 
 from .schema import CanonicalNote
+
+
+def match_solo_dynamics(notes: Sequence[CanonicalNote], velocities: np.ndarray,
+                        wave: np.ndarray, sr: int, minimum: int, maximum: int) -> np.ndarray:
+    """以单旋律人声的实际发声能量复核力度。重叠时无法把能量分给各声部。"""
+    indices, powers = [], []
+    previous_end = 0.
+    for i, note in enumerate(notes):
+        if note.start < previous_end - .001:
+            return velocities
+        previous_end = note.end
+        # 两端各留 15 ms，减少前后音节串入，不调整极短的装饰音。
+        if note.end - note.start < .09:
+            continue
+        left, right = round(sr * (note.start + .015)), round(sr * (note.end - .015))
+        if not 0 <= left < right <= len(wave):
+            continue
+        body = wave[left:right]
+        power = float(np.mean(body * body))
+        if power > 1e-12 and np.isfinite(power):
+            indices.append(i)
+            powers.append(power)
+    if len(indices) < 32:
+        return velocities
+
+    # 按常见音源的平方力度响应换算。去掉整轨电平偏移，只补偿一半的相对差异。
+    current = velocities[indices].astype(float)
+    residual = 10 * np.log10(powers) - 40 * np.log10(current)
+    correction = np.clip((residual - np.median(residual)) / 2, -2., 2.)
+    result = velocities.copy()
+    result[indices] = np.clip(np.rint(current * 10 ** (correction / 40)), minimum, maximum)
+    return result
 
 
 def _measure(note: CanonicalNote, mag: np.ndarray, times: np.ndarray, df: float):

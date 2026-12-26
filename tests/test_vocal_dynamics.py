@@ -7,7 +7,47 @@ import numpy as np
 
 from core.midi.postprocess import estimate_harmonic_velocities, estimate_harmonic_velocities_grouped
 from core.midi.schema import CanonicalNote, CanonicalTrack
-from core.midi.vocal_dynamics import balance_vocal_velocities
+from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
+
+
+class SoloDynamicsTests(unittest.TestCase):
+    def setUp(self):
+        self.notes = [CanonicalNote(69, i / 4, i / 4 + .2) for i in range(36)]
+        self.values = np.full(36, 80)
+        self.wave = np.ones(9000, dtype=np.float32)
+        self.wave[:200] *= 2
+        self.wave[250:450] *= .5
+
+    def test_relative_level_and_limits(self):
+        self.wave[500:700] = 0
+        self.notes[3] = replace(self.notes[3], end=.81)
+        self.wave[750:810] *= 3
+        for scale in (1., .01):
+            result = match_solo_dynamics(self.notes, self.values, self.wave * scale, 1000, 48, 115)
+            np.testing.assert_array_equal(result, [90, 71] + [80] * 34)
+        np.testing.assert_array_equal(self.values, np.full(36, 80))
+        result = match_solo_dynamics(self.notes, self.values, self.wave, 1000, 75, 85)
+        np.testing.assert_array_equal(result[:2], [85, 75])
+
+    def test_too_little_evidence_or_overlapping_parts(self):
+        short = self.values[:31]
+        self.assertIs(match_solo_dynamics(self.notes[:31], short, self.wave, 1000, 48, 115), short)
+        self.notes[-1] = replace(self.notes[-1], start=8.6)
+        self.assertIs(match_solo_dynamics(self.notes, self.values, self.wave, 1000, 48, 115), self.values)
+
+    def test_only_single_voice_game_uses_note_body(self):
+        sr = 16000
+        wave = np.sin(np.arange(sr * 9) * 440 * 2 * np.pi / sr).astype(np.float32)
+        wave[int(sr * .12):int(sr * .2)] *= 4
+        voice = CanonicalTrack("主唱", notes=self.notes, role="vocals", source_engine="game")
+
+        def first_velocity(track):
+            return estimate_harmonic_velocities(track, wave, sr).notes[0].velocity
+
+        control = first_velocity(replace(voice, source_engine="game+dettato"))
+        self.assertGreater(first_velocity(voice), control)
+        self.assertEqual(first_velocity(replace(voice, role="piano")), control)
+        self.assertEqual(first_velocity(replace(voice, has_native_velocity=True)), 80)
 
 
 class VocalDynamicsTests(unittest.TestCase):

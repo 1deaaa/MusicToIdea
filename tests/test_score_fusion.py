@@ -8,7 +8,38 @@ from unittest.mock import Mock
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score
-from core.midi.wind_fusion import extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
+from core.midi.wind_fusion import complete_brass, extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
+
+
+class BrassTests(unittest.TestCase):
+    def setUp(self):
+        anchors = [Note(60 + i % 3, i, i + .4, 72) for i in range(8)]
+        self.brass = Track("小号", 56, notes=anchors)
+        self.guitar = Track("吉他", 26, notes=[Note(65, 2.5, 2.9, 95)])
+        self.line = [replace(n, velocity=80) for n in anchors]
+        self.line.extend([Note(65, 2.5, 2.9), Note(62, 2.1, 2.4), Note(65, 16, 16.3), Note(69, 3, 5)])
+        self.guide = Track("铜管组", 61, notes=self.line)
+
+    def test_keep_both_voices_and_avoid_collisions(self):
+        tracks = [self.brass, self.guitar]
+        result = complete_brass(tracks, self.line, [self.guide], Palette())
+        self.assertIs(result[1], self.guitar)
+        self.assertEqual(result[0].program, 56)
+        self.assertEqual(len(self.brass.notes), 8)
+        self.assertEqual(len(result[0].notes), 9)
+        self.assertEqual(result[0].notes[3], Note(65, 2.5, 2.9, 61))
+        self.assertIs(complete_brass(result, self.line, [self.guide], Palette()), result)
+
+    def test_ambiguous_or_protected_brass(self):
+        for target in (replace(self.brass, default_muted=True), replace(self.brass, pitch_bends=[(0, 20)]),
+                       replace(self.brass, control_changes=[CanonicalCC(11, 80, 0)])):
+            tracks = [target]
+            self.assertIs(complete_brass(tracks, self.line, [self.guide], Palette()), tracks)
+        tracks = [self.brass]
+        for guide, mix, palette in (([self.guide] * 2, self.line, Palette()),
+                                    ([self.guide], self.brass.notes, Palette()),
+                                    ([self.guide], self.line, Palette("exact", (56,)))):
+            self.assertIs(complete_brass(tracks, mix, guide, palette), tracks)
 
 
 class AcousticBassTests(unittest.TestCase):

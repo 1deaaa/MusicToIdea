@@ -251,6 +251,58 @@ def _wind_neighbors(tracks, wind, backing, mix, additions, occupied):
     return [n for n in moved if timeline.single_voice(n.pitch, n.start)]
 
 
+def complete_brass(tracks, mix, sketch, palette):
+    """在单一铜管声部已确认的乐句内接回短奏，允许和其他乐器同度齐奏。"""
+    if not mix or palette.mode != "auto":
+        return tracks
+
+    def parts(rows):
+        return [t for t in rows if not t.is_drum and 56 <= t.program <= 63 and t.notes]
+
+    voices, guides = parts(tracks), parts(sketch)
+    targets = [v for v in voices if v.role == "other"]
+    if len(targets) != 1 or len(guides) != 1:
+        return tracks
+    target, guide = targets[0], guides[0]
+    if any(t.program != target.program or t.role not in ("other", "recovered") for t in voices):
+        return tracks
+    if any(t.default_muted or t.control_changes or t.pitch_bends for t in [*voices, guide]):
+        return tracks
+
+    existing = [n for t in voices for n in t.notes]
+    # 锚点只取原有铜管。混音检测能确认起音，不能单独证明配器。
+    anchors = pair_onsets(guide.notes, existing, .06)
+    if len(anchors) < max(8, .5 * min(len(existing), len(guide.notes))):
+        return tracks
+    matched = list(anchors.values())
+    if len({n.pitch for n in matched}) < 3:
+        return tracks
+    times = sorted(n.start for n in matched)
+    active = PitchTimeline(existing)
+    raw = index_onsets((n.pitch, n.start) for n in mix)
+    # 速写往往比合谱更响。用两版共有音的力度对齐，补入声部略退后。
+    gain = median(n.velocity for n in matched) / max(1, median(guide.notes[i].velocity for i in anchors))
+    additions = []
+    ends = {}
+    for i, n in sorted(enumerate(guide.notes), key=lambda item: item[1].start):
+        # 持续音可能来自同时进入的铺底声部，仅凭起音无法确认整段归属。
+        if i in anchors or not .06 <= n.end - n.start <= .5 or not has_onset(raw, n, .06):
+            continue
+        if active.overlaps(n.pitch, n.start - .04, n.end + .04) or n.start < ends.get(n.pitch, -1):
+            continue
+        # 限于有多次印证的局部乐句，补入音不参与下一次投票。
+        left = bisect_left(times, n.start - 4)
+        right = bisect_right(times, n.start + 4)
+        if right - left < 3:
+            continue
+        additions.append(replace(n, velocity=max(1, min(85, round(n.velocity * gain * .85)))))
+        ends[n.pitch] = n.end
+    if not additions:
+        return tracks
+    updated = replace(target, notes=sorted(target.notes + additions, key=lambda n: (n.start, n.pitch)))
+    return [updated if t is target else t for t in tracks]
+
+
 def recover_missing_woodwinds(tracks, mix, sketch, palette):
     """只补整部缺失或仅余零星音符的木管。在暂存前查重，避免恢复已有音。"""
     if not mix or palette.mode != "auto":

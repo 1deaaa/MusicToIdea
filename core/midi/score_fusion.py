@@ -5,6 +5,8 @@ from collections import defaultdict
 from dataclasses import replace
 from functools import cache
 
+from .accompaniment import pair_onsets
+from .instrumentation import GM_NAMES
 from .keyboard_fusion import (
     recover_keyboard, restore_exposed_keyboard, restore_keyboard_track, split_missing_guitar,
 )
@@ -272,9 +274,40 @@ def _accordion_phrases(tracks, load_guide):
     return result
 
 
+def _acoustic_bass(tracks, mix, load_guide, palette):
+    """整条低音线得到速写和原声互证时选回低音提琴，保留分轨演奏。"""
+    if palette.mode != "auto" or not mix:
+        return tracks
+    parts = [t for t in tracks if t.role == "bass" and t.notes and not t.is_drum]
+    if len(parts) != 1:
+        return tracks
+    bass = parts[0]
+    if (bass.program != 33 or bass.default_muted or bass.pitch_bends or bass.control_changes
+            or len(bass.notes) < 32 or min(n.pitch for n in bass.notes) < 28):
+        return tracks
+    guide = [t for t in load_guide() if t.notes and not t.is_drum and not t.default_muted]
+    lines = [t for t in guide if 32 <= t.program < 40]
+    if len(lines) != 1 or lines[0].program != 32:
+        return tracks
+    line = lines[0]
+    backing = index_onsets((n.pitch, n.start) for t in guide if t is not line for n in t.notes)
+    raw = pair_onsets(bass.notes, mix, .08)
+    pairs = pair_onsets(bass.notes, line.notes, .08)
+    confirmed = [n for i, n in pairs.items() if i in raw and not has_onset(backing, n, .08)]
+    # 双向覆盖，防止分离只留下长乐段中的几音，或只在一段间奏换了乐器。
+    if (len(confirmed) * 3 < 2 * max(len(bass.notes), len(line.notes))
+            or len({int(n.start // 5) for n in confirmed}) < 4):
+        return tracks
+    return [replace(t, program=32, name=GM_NAMES[32]) if t is bass else t for t in tracks]
+
+
 def fuse_score(tracks, mix, load_guide, palette, log=None):
     """共用一次延迟加载的速写结果，不读取参考谱。"""
     guide = cache(load_guide)
+    revised = _acoustic_bass(tracks, mix, guide, palette)
+    if log and revised is not tracks:
+        log("    [贝斯] 整曲速写与低音分轨一致，使用原声低音提琴音色")
+    tracks = revised
     revised = restore_wind_solo(tracks, mix, guide, palette)
     if log and revised is not tracks:
         added = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)

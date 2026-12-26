@@ -11,6 +11,29 @@ from core.midi.score_fusion import fuse_score
 from core.midi.wind_fusion import extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
 
 
+class AcousticBassTests(unittest.TestCase):
+    def test_change_timbre_only_for_consistent_double_bass(self):
+        notes = [Note(33 + i % 8, i / 2, i / 2 + .4, 60 + i) for i in range(48)]
+        bass = Track("电贝斯", 33, role="bass", notes=notes)
+        guide = Track("低音提琴", 32, notes=notes)
+        result = fuse_score([bass], notes, lambda: [guide], Palette())
+        self.assertEqual(result[0].program, 32)
+        self.assertEqual(result[0].notes, notes)
+        self.assertEqual(bass.program, 33)
+
+        for source, sketch, mix, palette in (
+            (bass, [guide], notes, Palette("exact", (33,))),
+            (bass, [guide], notes, Palette("family", ("贝斯",))),
+            (bass, [guide], notes[:12], Palette()),
+            (bass, [guide, Track("钢琴", 0, notes=notes)], notes, Palette()),
+            (bass, [guide, replace(guide, program=33)], notes, Palette()),
+            (bass, [replace(guide, notes=notes[:15])], notes, Palette()),
+            (replace(bass, notes=notes[:20]), [guide], notes, Palette()),
+            (replace(bass, pitch_bends=[(0, 300)]), [guide], notes, Palette()),
+        ):
+            self.assertEqual(fuse_score([source], mix, lambda: sketch, palette), [source])
+
+
 class AltoContinuationTests(unittest.TestCase):
     def setUp(self):
         from core.midi.mix_evidence import Candidate

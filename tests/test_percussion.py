@@ -12,6 +12,41 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_ride_repetition_needs_three_peers_and_quiet_tail(self):
+        from core.midi.ride_review import recurring_rides
+
+        x = np.zeros((4, 28))
+        x[:, 15] = 9
+        scores = np.tile([.01, .93, .04, .02], (4, 1))
+        times = np.arange(4) * .25
+        profiles = np.ones((4, 2, 1))
+        tails = np.array([-15., -15., -15., -9.])
+
+        def classify():
+            return recurring_rides(x, scores, times, profiles, tails).tolist()
+
+        self.assertEqual(classify(), [True, True, True, False])
+        # 只有瞬态一致、尾响不同的音不能带动其他击打改判。
+        profiles[3, 1] = -1.
+        self.assertEqual(classify(), [False] * 4)
+        profiles[3, 1] = 1.
+        x[3, 0] = .2
+        self.assertEqual(classify(), [False] * 4)
+        x[3, 0] = 0.
+        times[3] = 10.
+        self.assertEqual(classify(), [False] * 4)
+
+    def test_repeated_ride_weak_evidence_cannot_override_sustained_accent(self):
+        from core.midi.ride_review import recurring_rides
+
+        x = np.zeros((6, 28))
+        x[:, 15] = 8
+        x[0, 15] = 2
+        x[1, 1] = .2
+        scores = np.tile([.01, .93, .04, .02], (6, 1))
+        notes = recurring_rides(x, scores, np.arange(6) / 3, np.ones((6, 2, 1)), np.zeros(6))
+        self.assertEqual(notes.tolist(), [False, False, True, True, True, True])
+
     def test_local_ride_phrase_retains_similar_crashes_and_outer_beats(self):
         from unittest.mock import patch
         from core.midi.cymbals import _match_ride_phrases

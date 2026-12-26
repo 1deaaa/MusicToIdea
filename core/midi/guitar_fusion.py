@@ -23,6 +23,72 @@ def _index(notes):
     return index_onsets((n.pitch, n.start) for n in notes)
 
 
+def _strum_pairs(notes, starts, owner):
+    # 只从原谱统计搭配，新增音不能给后续补音投票。
+    voicings = Counter()
+    for i, n in enumerate(notes):
+        stop = bisect_right(starts, n.start + .045)
+        for j in range(i + 1, stop):
+            if owner[id(n)] == owner[id(notes[j])]:
+                low, high = sorted((n.pitch, notes[j].pitch))
+                voicings[owner[id(n)], low, high] += 1
+    return voicings
+
+
+def complete_guitar_chords(tracks, mix, sketch, palette):
+    """从反复扫弦中补回遗漏的吉他和弦最低音，沿用当下专轨的音色。"""
+    if palette.mode != "auto" or not mix:
+        return tracks
+    parts = [t for t in _active(tracks) if t.role == "guitar" and 24 <= t.program < 32]
+    if not parts or any(t.control_changes or t.pitch_bends for t in parts):
+        return tracks
+    guide = _active(sketch)
+    line = sorted((n for t in guide if 24 <= t.program < 32 for n in t.notes), key=lambda n: n.start)
+    notes = sorted((n for t in parts for n in t.notes), key=lambda n: n.start)
+    matches = pair_onsets(notes, line, .05)
+    if len(matches) < max(24, .5 * len(notes), .55 * len(line)):
+        return tracks
+
+    starts = [n.start for n in notes]
+    owner = {id(n): i for i, t in enumerate(parts) for n in t.notes}
+    voicings = _strum_pairs(notes, starts, owner)
+    occupied = PitchTimeline([n for t in tracks if not t.is_drum for n in t.notes])
+    backing = _index(n for t in guide if not 24 <= t.program < 32 for n in t.notes)
+    extra = [[] for t in parts]
+    last = -1.
+    ends = {}
+    for i, hit in sorted(pair_onsets(line, mix, .05).items()):
+        n = line[i]
+        if (hit.confidence < .6 or not .08 <= n.end - n.start <= .6 or n.start - last < .09
+                or n.start < ends.get(n.pitch, 0.) or occupied.gap_end(n) < n.end or has_onset(backing, n, .08)):
+            continue
+        lo, hi = bisect_left(starts, n.start - .045), bisect_right(starts, n.start + .045)
+        if (hi - lo < 2 or lo == 0 or hi == len(notes)
+                or n.start - starts[lo - 1] > .7 or starts[hi] - n.start > .7):
+            continue
+        chord = notes[lo:hi]
+        dest = owner[id(chord[0])]
+        # 隔八度的低音容易来自贝斯，紧邻二度可能来自另一声部，均不补。
+        if (not 2 <= len({q.pitch for q in chord}) <= 5 or not 3 <= min(q.pitch for q in chord) - n.pitch < 12
+                or any(owner[id(q)] != dest for q in chord)):
+            continue
+        if not any(j in matches and abs(matches[j].start - n.start) <= .05
+                   and voicings[dest, n.pitch, notes[j].pitch] >= 2 for j in range(lo, hi)):
+            continue
+        target = parts[dest]
+        velocity = min(recovered_velocity(n, target.program, True), int(median(q.velocity for q in chord)))
+        end = min(n.end, max(q.end for q in chord) + .05)
+        if end - n.start < .05:
+            continue
+        extra[dest].append(replace(n, end=end, velocity=velocity))
+        last = n.start
+        ends[n.pitch] = end
+
+    revised = {id(t): replace(t, notes=sorted(t.notes + add, key=lambda n: n.start))
+               for t, add in zip(parts, extra) if len(add) >= 4}
+    return [revised.get(id(t), t) for t in tracks] if revised else tracks
+
+
 def _short_plucks(notes, guitar, short, backing):
     """短和弦按组识别，单音必须在同一音高上反复得到短拨弦支持。"""
     total = Counter(n.pitch for n in notes)

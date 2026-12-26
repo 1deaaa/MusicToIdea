@@ -3,8 +3,9 @@
 import unittest
 from dataclasses import replace
 
-from core.midi.guitar_fusion import reconnect_guitar, restore_high_guitar, restore_short_guitar
+from core.midi.guitar_fusion import complete_guitar_chords, reconnect_guitar, restore_high_guitar, restore_short_guitar
 from core.midi.instrumentation import Palette
+from core.midi.mix_evidence import Candidate
 from core.midi.schema import CanonicalNote as Note, CanonicalTrack as Track
 
 
@@ -14,6 +15,29 @@ class GuitarFusionTests(unittest.TestCase):
         self.guide = Track("电吉他", 26, notes=self.notes)
         self.bass = Track("贝斯", 33, notes=self.notes, role="bass")
         self.pad = Track("合成器", 89, notes=self.notes[:16] + [Note(70, 6., 7.)])
+
+    def test_complete_recurrent_strum_keeps_program_and_playing(self):
+        line = [Note(p, i / 4, i / 4 + .18) for i in range(14) for p in (55, 60, 64)]
+        played = [n for n in line if n.pitch != 55 or n.start < 1.]
+        source = Track("过载", 29, notes=played, role="guitar")
+        guide = replace(self.guide, notes=line)
+        mix = [Candidate(n.pitch, n.start, n.end, .8) for n in line]
+        bass = replace(self.bass, notes=[Note(55, 1., 1.18)])
+        track, kept = complete_guitar_chords([source, bass], mix, [guide], Palette())
+        self.assertIs(kept, bass)
+        self.assertEqual(track.program, 29)
+        self.assertEqual([n for n in track.notes if n in played], played)
+        added = [n for n in track.notes if n not in played]
+        self.assertEqual([n.start for n in added], [i / 4 for i in range(5, 13)])
+        self.assertTrue(all(n.pitch == 55 and n.velocity < 80 for n in added))
+        ts = [source]
+        for raw, sketch, palette in (
+            (mix, [guide], Palette("exact", (29,))),
+            (mix, [guide], Palette("family", ("吉他",))),
+            (mix, [guide, replace(bass, notes=line)], Palette()),
+            ([Candidate(n.pitch, n.start, n.end, .3) for n in line], [guide], Palette()),
+        ):
+            self.assertIs(complete_guitar_chords(ts, raw, sketch, palette), ts)
 
     def test_preserves_independent_layer_and_parks_only_doubles(self):
         guide = [self.guide, Track("铺底", 89, notes=self.notes[:2])]

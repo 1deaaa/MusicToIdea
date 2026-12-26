@@ -135,3 +135,17 @@ class QualityRouteTests(unittest.TestCase):
         self.assertEqual(actual[0], Note(46, 0, 0.08, 70))
         self.assertEqual([n.pitch for n in actual[:5]], [46, 35, 46, 51, 42])
         self.assertEqual(refine_hats(first, hits[:2]), first)
+
+    def test_hat_velocity_requires_unique_stick_hit_in_both_directions(self):
+        first = [Note(42, t, t + .08, 110) for t in (0, .2, .4, .45, .6)]
+        hits = [Note(42, i / 5, i / 5 + .1, 50) for i in range(4)]
+        hits[1] = Note(44, .2, .3, 30)
+        hits[2] = Note(42, .42, .52, 60)
+        hits.append(Note(46, .61, .71, 90))
+        for i in range(1, 8):
+            first.append(Note(42, i, i + .08, 110))
+            hits.append(Note(42, i, i + .1, 74))
+        actual = refine_hats(first, hits)
+        self.assertEqual(actual[:5], [Note(42, 0, .08, 96), *first[1:5]])
+        self.assertEqual([n.velocity for n in actual[5:]], [112] * 7)
+        self.assertEqual(sum(n.velocity for n in actual), sum(n.velocity for n in first))

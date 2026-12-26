@@ -44,21 +44,38 @@ def combine_kit(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -
 
 
 def refine_hats(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -> list[CanonicalNote]:
-    """用细粒度鼓件恢复开镲与漏击。同一击有多个镲片标签时沿用原判。"""
+    """用细粒度鼓件恢复开镲、力度与漏击。同一击有多个踩镲标签时沿用原判。"""
     hats = (42, 44, 46)
     detected = sorted((n for n in candidates if n.pitch in hats), key=lambda n: n.start)
     if len(detected) < 8:
         return primary
     times = [n.start for n in detected]
+    hat_times = sorted(n.start for n in primary if n.pitch in hats)
     existing = sorted(n.start for n in primary if n.pitch in (*hats, 49, 51, 53, 57, 59))
     result = list(primary)
+    differences = {}
     for i, note in enumerate(primary):
         if note.pitch != 42:
             continue
         a = bisect_left(times, note.start - 0.035)
         b = bisect_left(times, note.start + 0.035)
-        if b == a + 1 and detected[a].pitch == 46:
+        if b != a + 1 or detected[a].pitch == 44:
+            continue
+        hit = detected[a]
+        if hit.pitch == 46:
             result[i] = CanonicalNote(46, note.start, note.end, note.velocity)
+        # 底鼓、军鼓同击会污染整轨响度。仅在双向唯一匹配时偏重分鼓件力度。
+        left = bisect_left(hat_times, hit.start - .035)
+        right = bisect_left(hat_times, hit.start + .035)
+        if right == left + 1 and hat_times[left] == note.start:
+            differences[i] = hit.velocity - note.velocity
+    # 两个模型的力度基准不同。只恢复强弱起伏，避免整组匹配音相对其余踩镲突然变轻。
+    if len(differences) >= 8:
+        bias = sum(differences.values()) / len(differences)
+        for i, delta in differences.items():
+            note = result[i]
+            velocity = max(1, min(127, round(note.velocity + (delta - bias) * 2 / 3)))
+            result[i] = CanonicalNote(note.pitch, note.start, note.end, velocity)
     for i, note in enumerate(detected):
         if (i and times[i]-times[i-1] < 0.06) or (i+1<len(times) and times[i+1]-times[i] < 0.06):
             continue

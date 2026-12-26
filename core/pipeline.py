@@ -1868,6 +1868,7 @@ class SeparationRunner:
                     stem_audio_paths=stem_audio_map,
                     mix_audio_path=source_audio_path if (source_audio_path and source_audio_path.is_file()) else None,
                     prepared_stems=True,
+                    palette=config.palette,
                     score_reviewer=make_score_reviewer(
                         source_audio_path, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
                         reference=reference,
@@ -2591,6 +2592,7 @@ class SeparationRunner:
                                 stem_audio_paths=stem_audio_map,
                                 mix_audio_path=effective_input,
                                 prepared_stems=True,
+                                palette=config.palette,
                                 score_reviewer=make_score_reviewer(
                                     effective_input, self.models_dir, self.base_dir, log_cb, self._check_cancelled,
                                     reference=reference, fusion=fusion, palette=config.palette,

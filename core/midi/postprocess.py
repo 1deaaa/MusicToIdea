@@ -19,6 +19,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from core.midi.choir import VOCAL_ROLES
+from core.midi.instrumentation import Palette
 from core.midi.vocal_dynamics import balance_vocal_velocities
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
@@ -2102,6 +2103,42 @@ def _drum_attack_count(tracks: Sequence[CanonicalTrack]) -> int:
     return count
 
 
+def _balance_vocal_and_kit(tracks: Sequence[CanonicalTrack], stats: Mapping[str, Tuple[float, float]]) -> None:
+    """仅调整生成总谱中的通道音量，保留逐音力度与分轨原件。"""
+    if "vocals" not in stats or "drums" not in stats:
+        return
+    active = [t for t in tracks if t.notes and not t.default_muted]
+    voices = [t for t in active if t.role in VOCAL_ROLES]
+    kits = [t for t in active if t.role == "drums" and t.is_drum]
+    if len(voices) != 1 or len(kits) != 1 or len(active) < 3:
+        return
+    voice, kit = voices[0], kits[0]
+    if voice.role != "vocals" or voice.is_drum or voice.control_changes or kit.control_changes:
+        return
+    # 排除人声残留、零星打击乐，以及只在不同段落独立演奏的两轨。
+    if len(voice.notes) < 64 or len(kit.notes) < 64:
+        return
+    sung = {int(n.start) for n in voice.notes}
+    beats = {int(n.start) for n in kit.notes if n.pitch in (35, 36, 38, 40, 42, 44, 46, 51)}
+    if len(sung & beats) < 16:
+        return
+
+    vocal_peak, vocal_power = stats["vocals"]
+    drum_peak, drum_power = stats["drums"]
+    if not np.isfinite([vocal_peak, vocal_power, drum_peak, drum_power]).all():
+        return
+    if min(vocal_peak, drum_peak) < -52 or min(vocal_power, drum_power) <= 1e-10:
+        return
+    # 只有人声在活跃高潮和全曲均方能量上都领先才让鼓退后。
+    # 两轨分摊差值，单轨最多 2.5 dB。低频底鼓占优时按全频证据收窄调整。
+    gain = min(2.5, (vocal_peak - drum_peak) / 2, 10 * np.log10(vocal_power / drum_power))
+    if gain < .5:
+        return
+    for track, delta in ((voice, gain), (kit, -gain)):
+        # 常规 GM 通道音量默认 100，幅度近似与控制值的平方成正比。
+        track.control_changes.append(CanonicalCC(7, round(100 * 10 ** (delta / 40)), 0.0))
+
+
 def apply_multistem_mix_intelligence(
     tracks: Sequence[CanonicalTrack],
     *,
@@ -2111,14 +2148,15 @@ def apply_multistem_mix_intelligence(
     auto_mute_aux: bool = True,
     balance_velocities: bool = True,
     prepared_stems: bool = False,
+    palette: Palette = Palette(),
 ) -> List[CanonicalTrack]:
     """多轨总谱智能混音平衡与方案 A 轨管（纯函数，保留真实高潮不削峰，兼顾通用曲风）。
 
     三大核心机制：
     1. 智能碎轨降噪：仅在大型多轨总谱（>=4 轨且 >=300 音符）中剔除极稀疏噪声碎片（<18 音且占比 <0.35%），
        绝不误伤短曲、独奏或主唱/钢琴/鼓组核心轨；
-    2. 跨分轨原曲物理响度锚定：基于各分轨真实 WAV 活跃高潮电平（P98 dB），以全曲最强主角轨为 0 dB 锚点
-       （scale=1.0 绝不削峰），其余弱伴奏/串音分轨按保守 MIDI RP-012 平方响度定律自然退让至贴近原曲层次；
+    2. 跨分轨原曲物理响度锚定：按各分轨活跃高潮电平（P98 dB）缩放力度。
+       自动配器的自产总谱还按人声和鼓组的全曲能量与峰值差设置起始通道音量；
     3. 方案 A 残余辅助轨智能默认静音（零信息损失）：
        - 仅当 Synth_Misc 为低占比残余轨（音频能量占比 <22%）时，将其中的合成器/风琴铺底默认标为静音，
          同时保留交响竖琴、定音鼓等高价值原声轨开启；若是电子/Synthwave 主导曲（占比 >=22%），则全部开启；
@@ -2482,6 +2520,8 @@ def apply_multistem_mix_intelligence(
         if pruned_working:
             working = pruned_working
 
+    if prepared_stems and balance_velocities and palette.mode == "auto":
+        _balance_vocal_and_kit(working, role_stats)
     return working
 
 

@@ -19,6 +19,7 @@ import mido
 import numpy as np
 import pretty_midi
 
+from core.midi.instrumentation import Palette
 from core.midi.review import ReviewedScore, pack_review, unpack_review
 from core.midi.recovery import Onsets, recover_missing
 from core.midi.postprocess import apply_multistem_mix_intelligence
@@ -358,6 +359,7 @@ def merge_midi_files(
     mix_audio_path: Optional[Path] = None,
     smart_mix: bool = True,
     prepared_stems: bool = False,
+    palette: Palette = Palette(),
     onset_provider: Optional[Callable[[], Onsets]] = None,
     score_reviewer: Optional[
         Callable[[Sequence[CanonicalTrack], Sequence[CanonicalTrack], Mapping[str, Path]], List[CanonicalTrack] | ReviewedScore]
@@ -394,6 +396,7 @@ def merge_midi_files(
             stem_audio_paths=stem_audio_paths,
             mix_audio_path=mix_audio_path,
             prepared_stems=prepared_stems,
+            palette=palette,
         )
         if score_reviewer is not None:
             result = score_reviewer(original, merged_tracks, stem_audio_paths or {})

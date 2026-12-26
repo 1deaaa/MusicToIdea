@@ -10,7 +10,8 @@ import numpy as np
 import soundfile as sf
 
 from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_score
-from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
+from core.midi.instrumentation import Palette
+from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 from core.midi.postprocess import apply_multistem_mix_intelligence
 from core.midi_pipeline import (
     MixReference,
@@ -22,6 +23,40 @@ from core.pipeline import SeparationConfig, SeparationRunner
 
 
 class ScorePipelineTest(unittest.TestCase):
+    def test_vocal_balance_preserves_performance_and_existing_mix(self):
+        def part(role, pitch):
+            return CanonicalTrack(role, role=role, is_drum=role == "drums", notes=[
+                CanonicalNote(pitch, i * .5, i * .5 + .2, 80 + i % 10) for i in range(80)
+            ])
+
+        voice, drum, bass = part("vocals", 60), part("drums", 38), part("bass", 40)
+        levels = {"vocals": (-12., .04), "drums": (-20., .01), "bass": (-19., .02)}
+
+        def mix(prepared=True, palette=Palette()):
+            with patch("core.midi.postprocess._measure_audio_stem_stats", side_effect=lambda p: levels[p.name]):
+                return apply_multistem_mix_intelligence(
+                    [voice, drum, bass], prepared_stems=prepared, palette=palette,
+                    stem_audio_paths={role: Path(role) for role in levels},
+                )
+
+        original = mix(False)
+        balanced = mix()
+        self.assertEqual([t.notes for t in balanced], [t.notes for t in original])
+        self.assertEqual([t.control_changes for t in balanced],
+                         [[CanonicalCC(7, 115, 0.)], [CanonicalCC(7, 87, 0.)], []])
+        self.assertFalse(voice.control_changes or drum.control_changes)
+        self.assertEqual(mix(palette=Palette("exact", (0, 40, 128))), original)
+        levels["drums"] = (-20., .05)
+        self.assertEqual(mix(), original)
+        levels["drums"] = (-20., .01)
+        drum.control_changes = [CanonicalCC(11, 88, 1.)]
+        self.assertEqual(mix(), mix(False))
+        drum.control_changes.clear()
+        for n in drum.notes:
+            n.start += 50
+            n.end += 50
+        self.assertEqual(mix(), mix(False))
+
     def test_reference_channels_and_resource_reuse(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "原声.wav"

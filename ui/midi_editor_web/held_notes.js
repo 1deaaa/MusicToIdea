@@ -137,6 +137,9 @@ export function bindHeld(app, { showPhrase, reviewExcerpt, programShortName, sto
         if (rows.some(n => n.reason === "other_chord")) {
           option.title += "，密集和弦中的这些音缺少原声依据，可以先试听再恢复";
         }
+        if (rows.some(n => n.reason === "guitar_double")) {
+          option.title += "，合成器与电吉他反复同度起音，请试听确认是否为真实齐奏";
+        }
         select.add(option);
       }
       if (groups.has(prev)) select.value = prev;

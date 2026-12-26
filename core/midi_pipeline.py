@@ -1913,8 +1913,13 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
         if stereo and not ensemble:
             tracks = align_accompaniment(tracks, mix)
             if fusion:
+                from core.midi.guitar_fusion import reconnect_guitar
                 from core.midi.wind_fusion import recover_missing_woodwinds
 
+                revised = reconnect_guitar(tracks, mix, sketch, palette)
+                if log_cb and revised is not tracks:
+                    log_cb("    [吉他] 接回其他伴奏中跨窗转到键盘的电吉他乐句")
+                tracks = revised
                 revised = recover_missing_woodwinds(tracks, mix, sketch, palette)
                 if log_cb and revised is not tracks:
                     count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
@@ -1946,12 +1951,18 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb:
                     log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
+            from core.midi.guitar_fusion import restore_high_guitar
             from core.midi.wind_fusion import restore_woodwind_phrases
 
             revised = restore_woodwind_phrases(tracks, mix, sketch, palette, original=original)
             if log_cb and revised is not tracks:
                 log_cb(f"    [管乐] 归并分散的木管乐句，{revised[-1].name}共 {len(revised[-1].notes)} 个音")
             tracks = revised
+            tracks, doubles = restore_high_guitar(tracks, mix, sketch, palette)
+            if doubles:
+                records.setdefault("held", []).extend(doubles)
+                if log_cb:
+                    log_cb(f"    [吉他] 从贝斯分轨接回电吉他，暂存 {len(doubles)} 个疑似重复的合成器音")
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

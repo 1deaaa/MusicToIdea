@@ -8,7 +8,7 @@ from .recovery import PitchTimeline, has_onset, index_onsets
 from .review import RESIDUAL_PROGRAMS
 
 
-def _park(tracks, extra, candidates, reason):
+def park_residual(tracks, extra, candidates, reason):
     """原轨必须能唯一定位且保留发声音，保证暂存后仍可原样恢复。"""
     if not candidates or not extra.name or extra.control_changes or extra.pitch_bends:
         return tracks, []
@@ -79,7 +79,7 @@ def review_piano(tracks, mix, side, *, before_fusion=None):
     # 独立声部仅用于保护同度，不能用来证明钢琴专轨可靠。
     others = _other_attacks(tracks, extra)
     missing = {id(n) for n in extra.notes if not has_onset(onsets, n, .1) and not has_onset(others, n, .1)}
-    return _park(tracks, extra, missing, "other_piano")
+    return park_residual(tracks, extra, missing, "other_piano")
 
 
 def _weak_chords(notes, onsets, times):
@@ -121,6 +121,6 @@ def review_chords(tracks, mix, side):
             continue
         others = _other_attacks(tracks, t)
         missing = {id(n) for n in weak if not has_onset(others, n, .1)}
-        result, rows = _park(result, t, missing, "other_chord")
+        result, rows = park_residual(result, t, missing, "other_chord")
         held.extend(rows)
     return result, held

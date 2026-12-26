@@ -197,6 +197,8 @@ def held_review(score, args):
                     if row.get("reason") == "other_piano"
                     else "其他伴奏的密集和弦，原曲与侧声道未检测到对应音高，请对照原曲判断是否恢复"
                     if row.get("reason") == "other_chord"
+                    else "合成器与接回的电吉他反复同度起音，请核对是否为真实齐奏"
+                    if row.get("reason") == "guitar_double"
                     else "疑似高音加倍，管乐分轨较弱，其他声部已有同音"
                     if row.get("reason") == "upper_double"
                     else "原曲和分轨均弱"

@@ -37,6 +37,7 @@ _FIELDS = {"notes": _NOTE, "changes": _CHANGE, "held": _HELD}
 RESIDUAL_PROGRAMS = {
     "other_piano": (0,),
     "other_chord": (*range(8), *range(24, 32)),
+    "guitar_double": tuple(range(80, 96)),
 }
 
 

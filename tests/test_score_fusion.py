@@ -34,6 +34,35 @@ class AcousticBassTests(unittest.TestCase):
             self.assertEqual(fuse_score([source], mix, lambda: sketch, palette), [source])
 
 
+class FragmentedSaxTests(unittest.TestCase):
+    def setUp(self):
+        self.notes = [Note(60 + i % 7, i / 4, i / 4 + .2, 60 + i) for i in range(60)]
+        self.sax = Track("独奏", 66, notes=self.notes)
+        self.parts = [Track("高音萨克斯", 64, notes=self.notes[:20] + self.notes[40:]),
+                      Track("单簧管", 71, notes=self.notes[20:40])]
+
+    def test_reconnects_window_changes_without_moving_chord_or_retiming(self):
+        held = Note(45, 6, 8)
+        self.parts[1].notes = [*self.parts[1].notes, held]
+        guide = replace(self.sax, notes=[n for i, n in enumerate(self.notes) if i != 26])
+        chord, solo = restore_woodwind_phrases(self.parts, self.notes, [guide], Palette())
+        self.assertEqual(chord.notes, [held])
+        self.assertEqual(solo.program, 66)
+        self.assertEqual(solo.notes, self.notes)
+
+    def test_protects_answering_parts_competing_guides_and_instrument_locks(self):
+        answers = [replace(self.parts[0], notes=self.notes[:30]),
+                   replace(self.parts[1], notes=self.notes[30:])]
+        for parts, guide, palette in (
+            (answers, [self.sax], Palette()),
+            (self.parts, [self.sax, Track("同度", 0, notes=self.notes)], Palette()),
+            (self.parts, [self.sax, Track("合奏", 56, notes=self.notes)], Palette()),
+            (self.parts, [self.sax], Palette("exact", (64, 71))),
+            (self.parts, [self.sax], Palette("family", ("管乐",))),
+        ):
+            self.assertIs(restore_woodwind_phrases(parts, self.notes, guide, palette), parts)
+
+
 class AltoContinuationTests(unittest.TestCase):
     def setUp(self):
         from core.midi.mix_evidence import Candidate

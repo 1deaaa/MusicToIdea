@@ -30,6 +30,11 @@ def _woodwind_phrase(phrase, matches, raw):
         return []
     if sum(has_onset(raw, matches[id(n)], .08) for n in hits) < .6 * len(hits):
         return []
+    return _line_with_gaps(phrase, matches, hits)
+
+
+def _line_with_gaps(phrase, matches, hits):
+    """已确认的单线占用发声区间，空隙中的短音保留原有衔接。"""
     starts = [n.start for n in hits]
     ends = list(accumulate((n.end for n in hits), max))
     selected = []
@@ -184,6 +189,46 @@ def _woodwind_guide(sketch):
     return wind, backing
 
 
+def _fragmented_sax(tracks, active, wind, backing, raw):
+    """吉他等伴奏仍在演奏时，单独核对反复在分窗边界换色的萨克斯独奏。"""
+    if not 64 <= wind.program <= 67 or not _single_line(sorted(wind.notes, key=lambda n: n.start)):
+        return tracks
+    parts = [t for t in active if 56 <= t.program < 80 and t.role in ("other", "recovered")]
+    if len({t.program for t in parts}) < 2 or any(t.control_changes or t.pitch_bends for t in parts):
+        return tracks
+    notes = [n for t in parts for n in t.notes]
+    pairs = pair_onsets(notes, wind.notes, .1)
+    # 原声只确认音高与起音。排除速写中也由伴奏演奏的音和越过独奏的长音。
+    confirmed = {id(notes[i]) for i, guide in pairs.items()
+                 if not has_onset(backing, guide, .08) and has_onset(raw, guide, .08)
+                 and notes[i].end <= guide.end + .2}
+    if len(confirmed) < max(24, .7 * len(wind.notes)):
+        return tracks
+    by_program = defaultdict(list)
+    for t in parts:
+        by_program[t.program].extend(t.notes)
+    # 同一音色的补音和原轨一起看，避免短暂漏检时又跳回原来的音色。
+    moved = []
+    for program, group in by_program.items():
+        for phrase in separate_phrases(group, gap=1.):
+            hits = [n for n in phrase if id(n) in confirmed]
+            if len(hits) >= max(3, .6 * len(phrase)):
+                hits = _line_with_gaps(phrase, confirmed, hits)
+            moved.extend((n, program) for n in hits)
+    moved.sort(key=lambda item: item[0].start)
+    line = [n for n, _ in moved]
+    if not _single_line(line):
+        return tracks
+    seams = set()
+    for (a, p), (b, q) in zip(moved, moved[1:]):
+        boundary = 5 * round(b.start / 5)
+        if p != q and boundary > 0 and b.start - a.end < 1.4 and abs(b.start - boundary) <= .35:
+            seams.add(boundary)
+    if len(seams) < 2:
+        return tracks
+    return _merge_woodwind(tracks, line, wind.program)
+
+
 def _wind_neighbors(tracks, wind, backing, mix, additions, occupied):
     """新补乐句与已有伴奏交接时，带回附近有独立起音的同一声部。"""
     # 合唱和其他管乐的归并留给独立的乐句复核，不能凭相邻的补音夺走人声。
@@ -280,6 +325,10 @@ def restore_woodwind_phrases(tracks, mix, sketch, palette, *, original=()):
     revised = _whole_phrases(tracks, active, wind, matches, raw, palette, choir)
     if revised is not tracks or palette.target(wind.program) != wind.program:
         return revised
+    if palette.mode == "auto":
+        revised = _fragmented_sax(tracks, active, wind, backing, raw)
+        if revised is not tracks:
+            return revised
 
     parts = [t for t in active if t.role == "other" or
              (t.role == "recovered" and t.source_engine == "consensus")]

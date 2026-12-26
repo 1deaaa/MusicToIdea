@@ -23,6 +23,38 @@ from core.pipeline import SeparationConfig, SeparationRunner
 
 
 class ScorePipelineTest(unittest.TestCase):
+    def test_near_silent_drum_stem_is_reversible_and_preserves_single_hits(self):
+        kit = CanonicalTrack("鼓", role="drums", is_drum=True, notes=[CanonicalNote(36, .2, .3)])
+        piano = CanonicalTrack("钢琴", role="piano", notes=[CanonicalNote(60, .2, .6)])
+        with tempfile.TemporaryDirectory() as folder:
+            drum = Path(folder) / "drums.wav"
+            mix = Path(folder) / "mix.wav"
+            noise = np.full((80000, 2), .0001, dtype=np.float32)
+            sf.write(drum, noise, 16000, subtype="FLOAT")
+            sf.write(mix, noise * 1000, 16000, subtype="FLOAT")
+
+            def result(prepared=True, **options):
+                tracks = apply_multistem_mix_intelligence(
+                    [piano, kit], stem_audio_paths={"drums": drum}, mix_audio_path=mix,
+                    prepared_stems=prepared, **options,
+                )
+                return next(t for t in tracks if t.is_drum)
+
+            muted = result()
+            self.assertTrue(muted.default_muted)
+            self.assertEqual(muted.notes, kit.notes)
+            self.assertFalse(kit.default_muted)
+            self.assertFalse(result(prepared=False).default_muted)
+            self.assertFalse(result(auto_mute_aux=False).default_muted)
+            self.assertFalse(result(palette=Palette("exact", (0, 128))).default_muted)
+            sf.write(mix, noise * 10, 16000, subtype="FLOAT")
+            self.assertFalse(result().default_muted)
+            sf.write(mix, noise * 1000, 16000, subtype="FLOAT")
+            # 末尾仅一击，左右反相，在单声道统计中会消失。
+            noise[-1] = [.02, -.02]
+            sf.write(drum, noise, 16000, subtype="FLOAT")
+            self.assertFalse(result().default_muted)
+
     def test_prominent_bass_keeps_the_stem_balance_with_half_timbre_trim(self):
         def part(role, pitch, program=0):
             return CanonicalTrack(role, role=role, program=program, is_drum=role == "drums",

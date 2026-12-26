@@ -2127,6 +2127,41 @@ def _prominent_electric_bass(
     return bass if len(low & beats) >= 16 else None
 
 
+def _mute_silent_kit(tracks: Sequence[CanonicalTrack], path: Path, drum_power: float, mix_power: float) -> None:
+    """分离底噪也能触发鼓模型。只在总谱标记静音，保留可独听的原始击打。"""
+    # 整轨均方根低于 -70 dBFS，且比原曲低至少 50 dB。独立鼓谱不处理。
+    limit = min(1e-7, mix_power * 1e-5)
+    if not np.isfinite(mix_power) or not 0 <= drum_power < limit:
+        return
+    active = [t for t in tracks if t.notes and not t.default_muted]
+    drums = [t for t in active if t.role == "drums" or t.is_drum]
+    if len(drums) != 1 or len(active) < 2:
+        return
+    kit = drums[0]
+    if not kit.is_drum or kit.role != "drums" or kit.control_changes or kit.pitch_bends:
+        return
+
+    # 仅对极弱候选核对全部声道，避免漏掉反相、单侧或只出现一次的真实鼓击。
+    import soundfile as sf
+
+    try:
+        with sf.SoundFile(path) as audio:
+            if audio.frames <= max(n.start for n in kit.notes) * audio.samplerate:
+                return
+            energy = np.zeros(audio.channels)
+            for block in audio.blocks(blocksize=65536, dtype="float32", always_2d=True):
+                peak = np.max(np.abs(block))
+                if not np.isfinite(peak) or peak >= .002:
+                    return
+                energy += np.sum(block * block, axis=0, dtype=np.float64)
+                if np.max(energy) >= limit * audio.frames:
+                    return
+    except (OSError, sf.SoundFileError):
+        return
+    kit.default_muted = True
+    kit.aux_reason = "鼓组分轨全程接近无声，疑似分离残留。可取消静音复核。"
+
+
 def _balance_vocal_and_kit(tracks: Sequence[CanonicalTrack], stats: Mapping[str, Tuple[float, float]]) -> None:
     """仅调整生成总谱中的通道音量，保留逐音力度与分轨原件。"""
     if "vocals" not in stats or "drums" not in stats:
@@ -2185,6 +2220,7 @@ def apply_multistem_mix_intelligence(
        - 仅当 Synth_Misc 为低占比残余轨（音频能量占比 <22%）时，将其中的合成器/风琴铺底默认标为静音，
          同时保留交响竖琴、定音鼓等高价值原声轨开启；若是电子/Synthwave 主导曲（占比 >=22%），则全部开启；
        - 极弱串音分轨（能量占比 <1.8% 且低于主干 -11 dB 的非主唱/钢琴轨）默认标为静音；
+       - 自动配器下，鼓分轨各声道全程接近无声且远低于原曲时，保留击打并默认静音；
        - 纯交响编制（存在弓弦+管弦木铜管主奏）下的低占比萨克斯泛音副轨默认标为静音；
        - 任何情况均保证至少保留核心主奏轨发声，且所有静音轨保留完整音符供编辑器一键开启。
     """
@@ -2229,13 +2265,17 @@ def apply_multistem_mix_intelligence(
 
     # 1. 测量可用真实分轨 WAV 的高潮电平 (P98 dB) 与能量占比
     role_stats: Dict[str, Tuple[float, float]] = {}
+    drum_path = None
     if stem_audio_paths:
         for role_key, path_val in stem_audio_paths.items():
             if path_val is None:
                 continue
             st = _measure_audio_stem_stats(Path(path_val))
             if st is not None:
-                role_stats[str(role_key).lower()] = st
+                role = str(role_key).lower()
+                role_stats[role] = st
+                if role == "drums":
+                    drum_path = Path(path_val)
 
     mix_stats = _measure_audio_stem_stats(Path(mix_audio_path)) if mix_audio_path else None
     total_mean_sq = (
@@ -2550,6 +2590,9 @@ def apply_multistem_mix_intelligence(
             working = pruned_working
 
     if auto_mix:
+        # 在碎轨清理之后标记，少于 50 个击打也保留在总谱里。
+        if auto_mute_aux and mix_stats and drum_path:
+            _mute_silent_kit(working, drum_path, role_stats["drums"][1], mix_stats[1])
         _balance_vocal_and_kit(working, role_stats)
     return working
 

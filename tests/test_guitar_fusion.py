@@ -6,6 +6,7 @@ from dataclasses import replace
 from core.midi.guitar_fusion import (
     complete_guitar_chords,
     reconnect_guitar,
+    recover_short_chords,
     restore_high_guitar,
     restore_short_guitar,
     tighten_short_strums,
@@ -21,6 +22,25 @@ class GuitarFusionTests(unittest.TestCase):
         self.guide = Track("电吉他", 26, notes=self.notes)
         self.bass = Track("贝斯", 33, notes=self.notes, role="bass")
         self.pad = Track("合成器", 89, notes=self.notes[:16] + [Note(70, 6., 7.)])
+
+    def test_sparse_short_guitar_cannot_validate_its_own_recovery(self):
+        notes = [replace(n, end=n.start + .08) for n in self.notes]
+        guide = replace(self.guide, notes=notes)
+        played = replace(self.guide, notes=notes[:12], role="guitar")
+        other = replace(self.pad, notes=notes[12:14])
+        updated, kept = recover_short_chords([played, other], notes, [guide], Palette())
+        self.assertIs(kept, other)
+        self.assertEqual(updated.notes[:12], played.notes)
+        self.assertEqual([n.start for n in updated.notes[12:]], [n.start for n in notes[14:]])
+        self.assertTrue(all(n.velocity < 80 for n in updated.notes[12:]))
+        for track, evidence, palette in (
+            (replace(played, source_engine="consensus"), notes, Palette()),
+            (replace(played, default_muted=True), notes, Palette()),
+            (played, notes[:16], Palette()),
+            (played, notes, Palette("exact", (26,))),
+        ):
+            tracks = [track]
+            self.assertIs(recover_short_chords(tracks, evidence, [guide], palette), tracks)
 
     def test_short_articulation_preserves_sustains_and_original_attacks(self):
         guide = replace(self.guide, notes=[replace(n, end=n.start + .07) for n in self.notes])

@@ -89,6 +89,53 @@ def complete_guitar_chords(tracks, mix, sketch, palette):
     return [revised.get(id(t), t) for t in tracks] if revised else tracks
 
 
+def recover_short_chords(tracks, mix, sketch, palette):
+    """已有电吉他只接住少数短奏时，补上同一音型中反复出现的缺音。"""
+    if palette.mode != "auto" or not mix:
+        return tracks
+    guide = _active(sketch)
+    leads = [t for t in guide if 24 <= t.program < 32]
+    if len(leads) != 1 or leads[0].program < 26:
+        return tracks
+    lead = leads[0]
+    if sum(n.end - n.start <= .14 for n in lead.notes) < .5 * len(lead.notes):
+        return tracks
+    parts = [t for t in tracks if not t.is_drum and t.notes and 24 <= t.program < 32]
+    if any(t.default_muted for t in parts):
+        return tracks
+    # 已经由速写生成的声部不能反过来充当独立依据。
+    targets = [t for t in parts if t.program == lead.program and t.role in ("other", "guitar")
+               and t.source_engine != "consensus" and not t.pitch_bends and not t.control_changes]
+    if len(targets) != 1:
+        return tracks
+    target = targets[0]
+    matches = pair_onsets(lead.notes, [n for t in parts for n in t.notes], .08)
+    if len(matches) > .5 * len(lead.notes):
+        return tracks
+    ids = set(map(id, target.notes))
+    known = Counter(lead.notes[i].pitch for i, n in matches.items()
+                    if id(n) in ids and lead.notes[i].end - lead.notes[i].start <= .14)
+    if sum(known.values()) < 12:
+        return tracks
+    occupied = PitchTimeline([n for t in tracks if not t.is_drum for n in t.notes])
+    backing = _index(n for t in guide if t is not lead for n in t.notes)
+    raw = pair_onsets(lead.notes, mix, .05)
+    ends = {}
+    extra = []
+    for i, n in sorted(enumerate(lead.notes), key=lambda pair: pair[1].start):
+        if i in matches or i not in raw or known[n.pitch] < 2 or has_onset(backing, n, .08):
+            continue
+        if (not .025 <= n.end - n.start <= .14 or n.velocity < 60
+                or n.start < ends.get(n.pitch, 0.) or occupied.gap_end(n) < n.end):
+            continue
+        extra.append(replace(n, velocity=recovered_velocity(n, target.program, True)))
+        ends[n.pitch] = n.end
+    if len(extra) < 12 or len({int(n.start) for n in extra}) < 4:
+        return tracks
+    updated = replace(target, notes=sorted(target.notes + extra, key=lambda n: n.start))
+    return [updated if t is target else t for t in tracks]
+
+
 def tighten_short_strums(tracks, mix, sketch, palette):
     """只收短成片短奏中的拖尾，不改起音、力度或控制曲线。"""
     if not mix or palette.mode != "auto":

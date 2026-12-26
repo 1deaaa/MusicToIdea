@@ -23,6 +23,37 @@ from core.pipeline import SeparationConfig, SeparationRunner
 
 
 class ScorePipelineTest(unittest.TestCase):
+    def test_prominent_bass_keeps_the_stem_balance_with_half_timbre_trim(self):
+        def part(role, pitch, program=0):
+            return CanonicalTrack(role, role=role, program=program, is_drum=role == "drums",
+                                  notes=[CanonicalNote(pitch, i, i + .3, 80) for i in range(65)])
+
+        bass = part("bass", 36, 33)
+        parts = [bass, part("drums", 38), part("vocals", 68, 66), part("piano", 60)]
+        levels = {"bass": (-16., .025), "drums": (-15., .02), "vocals": (-12., .04)}
+
+        def velocity(palette=Palette()):
+            with patch("core.midi.postprocess._measure_audio_stem_stats", side_effect=lambda p: levels[p.name]):
+                tracks = apply_multistem_mix_intelligence(
+                    parts, prepared_stems=True, palette=palette,
+                    stem_audio_paths={role: Path(role) for role in levels},
+                )
+            return tracks[0].notes[0].velocity
+
+        # 保留按原声的 -4 dB 差值计算的力度，只叠加音色表中一半的衰减。
+        self.assertEqual(velocity(), 66)
+        self.assertEqual(bass.notes[0].velocity, 80)
+        self.assertEqual(velocity(Palette("exact", (33, 66, 128))), 62)
+        levels["bass"] = (-16., .01)
+        self.assertEqual(velocity(), 62)
+        levels["bass"] = (-16., .025)
+        bass.control_changes.append(CanonicalCC(7, 90, 0.))
+        self.assertEqual(velocity(), 62)
+        bass.control_changes.clear()
+        for note in bass.notes:
+            note.pitch = 60
+        self.assertEqual(velocity(), 62)
+
     def test_nonfinite_separator_retry_is_isolated_and_bounded(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

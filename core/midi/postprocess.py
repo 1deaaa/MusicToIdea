@@ -1874,7 +1874,7 @@ ORCHESTRAL_STRING_PROGRAMS = frozenset({40, 41, 42, 43, 45, 48, 49})
 
 # 跨主流 GM SoundFont (MuseScore General SF3 & GeneralUser GS SF2) 实测标定的温和固有响度补偿系数：
 # 用于弥合不同 GM 采样间天然存在的 6~13 dB 响度鸿沟（如长号/大号/双簧管/独奏大提琴远响于弦乐合奏/钢琴/合唱），
-# 仅补偿约一半的固有偏移量，保证跨任意 GM 音源/DAW 均自然平衡且绝不削弱高潮。
+# 只补偿部分固有偏移量。不同音源的采样响度仍有差异。
 _GM_INTRINSIC_LOUDNESS_TRIM: Dict[int, float] = {
     0: 1.04,  # Acoustic Grand Piano（较柔和，微托）
     32: 0.88,  # Acoustic Bass（低音采样偏响）
@@ -2103,6 +2103,28 @@ def _drum_attack_count(tracks: Sequence[CanonicalTrack]) -> int:
     return count
 
 
+def _prominent_electric_bass(
+    tracks: Sequence[CanonicalTrack], stats: Mapping[str, Tuple[float, float]],
+) -> Optional[CanonicalTrack]:
+    """识别人声和低音能量都不弱于鼓组的电贝斯专轨。"""
+    if not {"bass", "vocals", "drums"} <= stats.keys():
+        return None
+    bass_power, vocal_power, drum_power = (stats[r][1] for r in ("bass", "vocals", "drums"))
+    if not (bass_power >= drum_power > 1e-10 and vocal_power >= drum_power):
+        return None
+    active = [t for t in tracks if not t.default_muted and len(t.notes) >= 64]
+    parts = [t for t in active if t.role == "bass" and not t.is_drum]
+    if len(parts) != 1 or not any(t.role == "vocals" for t in active):
+        return None
+    bass = parts[0]
+    if bass.program != 33 or bass.control_changes or bass.pitch_bends:
+        return None
+    # 跳过高音串入的假贝斯，以及只有零散鼓声或两轨先后独奏的片段。
+    low = {int(n.start) for n in bass.notes if n.pitch < 45}
+    beats = {int(n.start) for t in active if t.role == "drums" and t.is_drum for n in t.notes}
+    return bass if len(low & beats) >= 16 else None
+
+
 def _balance_vocal_and_kit(tracks: Sequence[CanonicalTrack], stats: Mapping[str, Tuple[float, float]]) -> None:
     """仅调整生成总谱中的通道音量，保留逐音力度与分轨原件。"""
     if "vocals" not in stats or "drums" not in stats:
@@ -2286,7 +2308,9 @@ def apply_multistem_mix_intelligence(
     assign_section_programs(working)
 
     # 3. 跨分轨原曲物理响度锚定 + GM 固有响度均衡（主角 scale=1.0 绝不削峰，次要轨温和自然退让）
+    auto_mix = prepared_stems and balance_velocities and palette.mode == "auto"
     if balance_velocities and len(working) >= 2:
+        bass = _prominent_electric_bass(working, role_stats) if auto_mix else None
         # 两套常用音源里的强起音铜管会盖住弓弦。仅在弦乐成段出现时追加小幅补偿。
         orchestral = any(t.role == "strings" and not t.default_muted and
                          t.program in ORCHESTRAL_STRING_PROGRAMS and len(t.notes) >= 60 for t in working)
@@ -2304,7 +2328,10 @@ def apply_multistem_mix_intelligence(
 
             # 叠加跨主流 SoundFont 实测的温和 GM 固有响度校准（仅作用于 4+ 轨大型合奏总谱，单轨钢琴/二重奏不动）
             if len(working) >= 4:
-                scale *= _GM_INTRINSIC_LOUDNESS_TRIM.get(tr.program, 1.0)
+                trim = _GM_INTRINSIC_LOUDNESS_TRIM.get(tr.program, 1.0)
+                # 分轨能量支持贝斯时，只施加一半的音色衰减（按分贝计）。
+                # 完全取消衰减会让部分音源的贝斯盖住其他伴奏。
+                scale *= trim ** .5 if tr is bass else trim
                 if orchestral and tr.role == "wind" and tr.program in (56, 57, 58, 61):
                     scale *= 0.88
 
@@ -2520,7 +2547,7 @@ def apply_multistem_mix_intelligence(
         if pruned_working:
             working = pruned_working
 
-    if prepared_stems and balance_velocities and palette.mode == "auto":
+    if auto_mix:
         _balance_vocal_and_kit(working, role_stats)
     return working
 

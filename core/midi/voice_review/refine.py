@@ -278,8 +278,11 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
         for t in tracks
         if not t.is_drum and not t.default_muted and t.notes
     )
-    if not conservative and orchestra is not None and model.phrase is not None:
-        from .orchestral import review_orchestra
+    use_orchestra = (
+        not conservative and orchestra is not None and model.phrase is not None
+    )
+    if use_orchestra:
+        from .orchestral import review_orchestra, split_duet
 
         try:
             result = review_orchestra(
@@ -377,6 +380,14 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
         restored = reconnect(result, guide, cancel)
         if restored:
             log(f"    [声部复核] 按连续声部归位 {restored} 音")
+    if use_orchestra:
+        try:
+            split = split_duet(result, guide, paths[0], orchestra, cancel)
+        except (KeyError, ValueError, OSError, IndexError) as exc:
+            log(f"    [声部复核] 无法区分弦乐与键盘，保留现有分轨。{exc}")
+        else:
+            if split:
+                log(f"    [声部复核] 从混合轨分出 {split} 个弦乐或键盘音")
     log(
         f"    [声部复核] 补入 {sum(map(len, extra.values()))} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"
     )

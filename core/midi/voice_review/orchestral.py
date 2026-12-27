@@ -9,7 +9,7 @@ import torch
 
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import indexed_events, reassign
-from .features import candidates, stereo_view
+from .features import align, candidates, stereo_view
 from .model import PhraseTone, pitch_duration
 
 _DEFAULT = {5: 40, 6: 48, 7: 60, 8: 68, 9: 73}
@@ -27,9 +27,154 @@ def _load(weights, prefix):
     return net.eval()
 
 
+def _duet_keyboard(notes, guide):
+    """在同一段里同时找到小提琴和键盘，确定是否需要分辨轨内音色。"""
+    if len(guide) < 30 or not len(notes):
+        return None
+    family = notes[:, 3] // 8
+    if (
+        (guide[:, 3] == 40).mean() > 0.15
+        and (guide[:, 3] == 6).mean() > 0.095
+        and (guide[:, 3] // 8 == 5).mean() > 0.18
+        and np.isin(family, [7, 8, 9]).mean() < 0.12
+        and np.isin(family, [0, 3, 5, 6]).mean() > 0.75
+    ):
+        return 6
+    if (
+        np.count_nonzero(guide[:, 3] == 0) >= max(20, len(guide) * 0.1)
+        and np.count_nonzero(guide[:, 3] == 40) >= 12
+        and (guide[:, 3] // 8 == 5).mean() > 0.12
+        and np.isin(guide[:, 3], [0, 40, 41, 42, 43]).mean() >= 0.90
+        and np.isin(family, [0, 3, 5, 6]).mean() > 0.80
+    ):
+        return 0
+    return None
+
+
+def _piano_strings(net, events, guide, features):
+    """钢琴和弦乐常有同音齐奏，保留钢琴轨，只处理被完整拆出的弦乐段落。"""
+    pairs = align(events, guide, 0.068)
+    h = net(features, torch.from_numpy(pitch_duration(events)))
+    confidence = net.tag(h)[:, 5].sigmoid().numpy()
+    selected = {}
+    for track in np.unique(events[:, 4]):
+        ids = np.flatnonzero(events[:, 4] == track)
+        if len(ids) < 4 or events[ids[0], 3] // 8 not in (3, 6):
+            continue
+        matches = [pairs[j] for j in ids if j in pairs]
+        if len(matches) < 0.35 * len(ids) or confidence[ids].mean() < 0.45:
+            continue
+        if (guide[matches, 3] // 8 == 5).mean() <= 0.65:
+            continue
+        if any(
+            np.any(
+                (abs(events[:, 0] - events[i, 0]) < 0.07)
+                & (events[:, 1] == events[i, 1])
+                & (events[:, 3] // 8 == 5)
+            )
+            for i in ids
+        ):
+            continue
+        selected.update(dict.fromkeys(ids, 40))
+    return selected
+
+
+def _duet_labels(net, events, guide, features):
+    pairs = align(events, guide)
+    keys = [i for i, j in pairs.items() if guide[j, 3] == 6]
+    if len(keys) < 12:
+        return {}
+    h = net(features, torch.from_numpy(pitch_duration(events)))
+    p = net.tag(h)[:, [0, 5]].sigmoid()
+    evidence = p[:, 1] - p[:, 0]
+    if evidence[keys].mean() > -0.22:
+        return {}
+    # 音符级余弦相似度投票。分批计算，避免把整首曲子的两两相似度放进内存。
+    vectors = torch.nn.functional.normalize(h, dim=1)
+    score = evidence.clone()
+    for ids in torch.arange(len(events)).split(256):
+        similarity = vectors[ids] @ vectors.T
+        similarity[torch.arange(len(ids)), ids] = 0
+        score[ids] = (evidence[ids] + (similarity / 0.14).softmax(1) @ evidence) / 2
+    # 速写可能也叫错乐器。只复用其分组，实际乐器由组内声学证据决定。
+    groups = defaultdict(list)
+    for i, j in pairs.items():
+        groups[guide[j, 4]].append(i)
+    for ids in groups.values():
+        if len(ids) >= 5:
+            mean = score[ids].mean()
+            if abs(mean) > 0.25:
+                score[ids] += mean.sign() * 0.85
+    return {i: 40 if s > 0 else 6 for i, s in enumerate(score.tolist())}
+
+
+@torch.inference_mode()
+def split_duet(tracks, guide, original, path, cancel):
+    """仅分开同一轨中的弦乐和键盘。保留所有音符及其演奏参数。"""
+    if not path.is_file() or not np.any(guide[:, 3] == 40):
+        return 0
+    indexed = indexed_events(tracks)
+    if not indexed:
+        return 0
+    notes = np.asarray(indexed, float)
+    chosen = {}
+    net = None
+    for start in range(0, int(notes[-1, 0]) + 1, 30):
+        if cancel:
+            cancel()
+        lo, hi = np.searchsorted(notes[:, 0], [start, start + 30])
+        b = notes[lo:hi].copy()
+        g = guide[(guide[:, 0] >= start) & (guide[:, 0] < start + 30)]
+        keyboard = _duet_keyboard(b, g)
+        if len(b) + len(g) > 4000 or keyboard is None:
+            continue
+        if net is None:
+            try:
+                with np.load(path, allow_pickle=False) as weights:
+                    if int(weights["version"]) != 1 or "duet.tag.weight" not in weights:
+                        return 0
+                    net = _load(weights, "duet.")
+            except (BadZipFile, RuntimeError, TypeError, EOFError) as exc:
+                raise ValueError(f"弦键模型读取失败 {path}，{exc}") from exc
+        rate = sf.info(original).samplerate
+        audio, _ = sf.read(
+            original,
+            start=start * rate,
+            frames=30 * rate,
+            dtype="float32",
+            always_2d=True,
+        )
+        if not len(audio):
+            return 0
+        b[:, [0, 2]] -= start
+        g[:, [0, 2]] -= start
+        features = (
+            torch.tensor(stereo_view(audio, rate, b), dtype=torch.float32) - 4
+        ) / 3
+        predict = _duet_labels if keyboard == 6 else _piano_strings
+        for i, program in predict(net, b, g, features).items():
+            if b[i, 3] // 8 == program // 8 or tracks[int(b[i, 4])].role in _PROTECTED:
+                continue
+            if (
+                keyboard == 0
+                or np.count_nonzero(
+                    (abs(b[:, 0] - b[i, 0]) < 0.07) & (b[:, 1] == b[i, 1])
+                )
+                == 1
+            ):
+                chosen[lo + i] = program
+    return reassign(tracks, indexed, chosen)
+
+
 def _eligible(notes, guide, roles):
     return (
         len(guide) >= 20
+        # 训练配器包含弦乐。纯管乐合奏容易被误分出并不存在的弦乐。
+        and (
+            np.any(notes[:, 3] // 8 == 5)
+            or np.any(guide[:, 3] // 8 == 5)
+            or np.any(np.isin(notes[:, 3], [48, 49]))
+        )
         and np.isin(guide[:, 3] // 8, _FAMILIES).mean() > 0.30
         and np.isin(notes[:, 3] // 8, _FAMILIES).mean() > 0.18
         and np.isin(roles[notes[:, 4].astype(int)], _PROTECTED).mean() <= 0.2

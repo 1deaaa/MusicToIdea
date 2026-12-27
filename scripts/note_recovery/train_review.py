@@ -13,8 +13,10 @@ from core.midi.voice_review.model import (
     Line,
     NoteNet,
     Offset,
+    PhraseTone,
     Tone,
     onset_inputs,
+    pitch_duration,
     pitches,
 )
 
@@ -194,8 +196,94 @@ def train_duration(x, y):
     return trees, bias
 
 
-def fit(rows, colors, out):
-    entries = {"version": np.array(1)}
+class ColorLink(PhraseTone):
+    """仅训练阶段用近邻对约束音色编码，推理不对每个音对做分类。"""
+
+    def __init__(self):
+        super().__init__()
+        self.pair = nn.Sequential(
+            nn.Linear(64 * 2 + 13, 80),
+            nn.SiLU(),
+            nn.Dropout(0.12),
+            nn.Linear(80, 40),
+            nn.SiLU(),
+            nn.Linear(40, 1),
+        )
+
+    def compare(self, a, b, c):
+        return self.pair(torch.cat([abs(a - b), a * b, c], 1)).flatten()
+
+
+def pair_examples(colors):
+
+    offset = 0
+    aa = []
+    xx = []
+    yy = []
+    pairs = []
+    for data in colors:
+        c = data["c"]
+        x = data["a"]
+        y = data["y"]
+        aa.append(x)
+        xx.append(pitch_duration(c))
+        yy.append(y)
+        # 只配同曲近邻，打破同时间多个音的排列顺序。
+        i = np.arange(len(c))
+        for gap in range(1, 14):
+            j = i[:-gap]
+            k = j + gap
+            near = abs(c[j, 0] - c[k, 0]) < 1.55
+            pairs.append(np.column_stack((j[near] + offset, k[near] + offset)))
+        offset += len(x)
+    return [
+        torch.tensor(np.concatenate(z), dtype=dt)
+        for z, dt in zip([aa, xx, yy, pairs], [torch.float32] * 3 + [torch.long])
+    ]
+
+
+def fit_phrase(colors):
+    torch.manual_seed(747)
+    a, c, y, pairs = pair_examples(colors)
+    net = ColorLink()
+    opt = torch.optim.AdamW(net.parameters(), lr=0.003)
+
+    for ep in range(11):
+        if ep == 8:
+            opt.param_groups[0]["lr"] = 0.001
+
+        for ix in torch.randperm(len(pairs))[:240000].split(768):
+            l, r = pairs[ix].T
+            ids = torch.cat((l, r))
+            x = a[ids]
+            x += torch.randn(len(ids), 1, 1) * 0.6
+            x[:, :, 17:34] += torch.randn(len(ids), 1, 1) * 0.45
+            # 对音色做独立混合扰动。
+            z = net((x - 4) / 3, c[ids])
+            tag = net.tag(z)
+            a1, b1 = z.chunk(2)
+            same = net.compare(a1, b1, abs(c[l] - c[r]))
+            target = ((y[l] * y[r]).sum(1) > 0).float()
+            cost = nn.functional.binary_cross_entropy_with_logits(
+                same, target
+            ) + 3 * nn.functional.binary_cross_entropy_with_logits(tag, y[ids])
+            opt.zero_grad()
+            cost.backward()
+            opt.step()
+
+    return {
+        key: value.numpy()
+        for key, value in net.state_dict().items()
+        if not key.startswith("pair.")
+    }
+
+
+def fit(rows, colors, out, legacy=False):
+    entries = {"version": np.array(1 if legacy else 2)}
+    if not legacy:
+        entries.update(
+            {"phrase." + key: value for key, value in fit_phrase(colors).items()}
+        )
 
     def save(name, i, net, mu=None, sd=None):
         params = dict(net.state_dict())
@@ -268,8 +356,16 @@ if __name__ == "__main__":
     parser.add_argument("clips", type=Path)
     parser.add_argument("timbre", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument(
+        "--legacy", action="store_true", help="复现早期不含乐句音色编码器的权重"
+    )
     args = parser.parse_args()
     if args.output.exists():
         parser.error("请使用新的输出路径")
     torch.set_num_threads(4)
-    fit(list(examples(args.clips)), list(examples(args.timbre)), args.output)
+    fit(
+        list(examples(args.clips)),
+        list(examples(args.timbre)),
+        args.output,
+        args.legacy,
+    )

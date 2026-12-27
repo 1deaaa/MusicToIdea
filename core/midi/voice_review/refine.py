@@ -6,7 +6,10 @@ from dataclasses import replace
 import numpy as np
 
 from ..schema import CanonicalNote
+from .continuity import reconnect
 from .features import acoustic, align, candidates
+from .phrases import fragment_programs, phrase_programs
+from .repeats import sync_repeats
 
 
 def _events(tracks):
@@ -75,7 +78,27 @@ def _shifts(b, timing, families):
     return shifts
 
 
-def _additions(b, c, confidence, shifts, conservative):
+def _protect_sustains(original, revised, hidden):
+    """防止降噪和提前收尾共同挖掉整段伴奏。按时间覆盖统计，和弦只算一次。"""
+    edges = np.unique(np.concatenate((original[:, [0, 2]], revised[:, [0, 2]])).ravel())
+
+    def coverage(notes):
+        delta = np.zeros(len(edges), dtype=int)
+        np.add.at(delta, np.searchsorted(edges, notes[:, 0]), 1)
+        np.add.at(delta, np.searchsorted(edges, notes[:, 2]), -1)
+        return np.cumsum(delta)[:-1] > 0
+
+    gaps = coverage(original) & ~coverage(revised[~hidden])
+    boundaries = np.flatnonzero(np.diff(np.r_[False, gaps, False]))
+    for start, end in edges[boundaries].reshape(-1, 2):
+        if end - start < 0.25:
+            continue
+        sounding = (original[:, 0] < end) & (original[:, 2] > start)
+        hidden[sounding] = False
+        revised[sounding, 2] = np.maximum(revised[sounding, 2], original[sounding, 2])
+
+
+def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
     """只给已有乐器补音。优先沿用附近的音色，避免在速写切换音色时开新轨。"""
     accepted = defaultdict(list)
     for j in np.argsort(-confidence):
@@ -94,6 +117,13 @@ def _additions(b, c, confidence, shifts, conservative):
         near = b[b[:, 1] == pitch]
         if np.any(abs(near[:, 0] - start) <= 0.08):
             continue
+        if protect_lines:
+            # 另一声部刚弹下并仍在保持同音时，不能仅凭速写再叠一层音色。
+            recent = near[(near[:, 0] < start) & (near[:, 0] > start - 0.42)]
+            if np.any(recent[:, 2] > start + 0.05) and not np.any(
+                recent[:, 3] // 8 == family
+            ):
+                continue
         start = max(0, start + shifts[j])
         if np.any((near[:, 3] // 8 == family) & (np.abs(near[:, 0] - start) < 0.065)):
             continue
@@ -103,10 +133,10 @@ def _additions(b, c, confidence, shifts, conservative):
         yield start, pitch, max(start + 0.025, end), int(nearest[4]), vel
 
 
-def _block(v, model, conservative):
+def _block(v, model, conservative, piano_tracks):
     b, c = v["b"], v["c"]
     n = len(b)
-    p, t, timing, (alt, q) = model.predict(v)
+    p, t, timing, (alt, q), phrase = model.predict(v)
     f = v["u"][: n + len(c), 3].astype(int) // 8
     confidence = (p * 0.7 + t * 0.3)[np.arange(len(f)), f]
     changed = _programs(b, v["g"], p, t) if not conservative else {}
@@ -114,6 +144,16 @@ def _block(v, model, conservative):
     shifts = np.zeros(len(f)) if conservative else _shifts(b, timing, f)
     hidden = np.zeros(n, dtype=bool)
     if not conservative:
+        if phrase is not None:
+            candidates_by_note = phrase_programs(b, v["g"], p, t, phrase)
+            local = ~np.isin(b[:, 4], list(changed))
+            # 整句延展不能覆盖速写明确分给另一声部的起音。
+            for i, j in align(b, v["g"], 0.065).items():
+                if v["g"][j, 3] // 8 != candidates_by_note[i] // 8:
+                    local[i] = False
+            if np.count_nonzero(f[:n] == 3) <= 20:
+                local &= candidates_by_note // 8 != 3
+            out[local, 3] = candidates_by_note[local]
         ix = (q - [0, 0.24, 0.24]).argmax(1)
         out[:, 2] = alt[np.arange(n), ix]
         out[:, 0] = np.maximum(0, b[:, 0] + shifts[:n])
@@ -124,12 +164,40 @@ def _block(v, model, conservative):
             & (f[:n] != 4)
             & ~np.isin(b[:, 4], list(changed))
         )
+        if phrase is not None:
+            # 音色样本较少的乐器不做自动静音。换色与静音互斥。
+            hidden &= np.isin(f[:n], [0, 3, 6]) & (out[:, 3] == b[:, 3])
+            # 专用钢琴分轨与其他伴奏中的钢琴不能共用同一静音策略。
+            piano_count = np.count_nonzero(v["g"][:, 3] // 8 == 0)
+            for track in piano_tracks:
+                ids = b[:, 4] == track
+                count = ids.sum()
+                if (
+                    count
+                    and piano_count > 0.3 * count
+                    and (b[ids, 2] - b[ids, 0] > 0.08).mean() > 0.4
+                ):
+                    hidden[ids] = False
+            sync_repeats(b, out, hidden, v["raw"], v["g"], p, t)
         # 模型可能不认识整个音色。即将静音过半时，保留原声确认的演奏。
         for track in np.unique(b[:, 4]):
             ids = b[:, 4] == track
-            if hidden[ids].mean() > 0.5:
+            if phrase is not None and hidden[ids].mean() > 0.62:
+                hidden[ids] = False
+            elif phrase is None and hidden[ids].mean() > 0.5:
                 hidden[ids] &= v["x"][:n, 21][ids] == 0
-    additions = list(_additions(b, c, confidence[n:], shifts[n:], conservative))
+        if phrase is not None:
+            _protect_sustains(b, out, hidden)
+    additions = list(
+        _additions(
+            b,
+            c,
+            confidence[n:],
+            shifts[n:],
+            conservative,
+            protect_lines=phrase is not None,
+        )
+    )
     return out, hidden, changed, additions
 
 
@@ -160,6 +228,43 @@ def _expressive(t):
     )
 
 
+def _join_fragments(tracks, guide, cancel):
+    """只接受各窗口一致的整轨建议。真实同音齐奏保留两个音色。"""
+    notes = _events(tracks)
+    if not len(notes):
+        return 0
+    decisions = defaultdict(set)
+    for offset in range(0, int(notes[-1, 0]) + 1, 30):
+        if cancel:
+            cancel()
+        b = _slice(notes, offset)
+        suggestions = fragment_programs(b, _slice(guide, offset))
+        for i in np.unique(b[:, 4]).astype(int):
+            decisions[i].add(suggestions.get(i))
+    changes = {}
+    for i, votes in decisions.items():
+        if len(votes) == 1 and None not in votes:
+            changes[i] = next(iter(votes))
+    if not changes:
+        return 0
+    # 同时检查两轨一起被归入第三种音色，以及跨窗口的齐奏。
+    previous = defaultdict(list)
+    conflicts = set()
+    for start, pitch, _, program, index, _ in notes:
+        i = int(index)
+        key = pitch, changes.get(i, int(program)) // 8
+        recent = [(t, j) for t, j in previous[key] if start - t <= 0.05]
+        for _, j in recent:
+            if tracks[j].program // 8 != program // 8:
+                conflicts.update((i, j))
+        previous[key] = [*recent, (start, i)]
+    for i in changes.keys() - conflicts:
+        tracks[i] = replace(
+            tracks[i], program=changes[i], name=f"声部衔接 GM {changes[i] + 1}"
+        )
+    return len(changes.keys() - conflicts)
+
+
 def refine(tracks, mix, sketch, paths, model, log, cancel):
     baseline = _events(tracks)
     guide = _events(sketch)
@@ -176,6 +281,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel):
     kept = defaultdict(list)
     hidden = defaultdict(list)
     extra = defaultdict(list)
+    moved = defaultdict(list)
+    piano_tracks = [i for i, track in enumerate(tracks) if track.role == "piano"]
     decisions = defaultdict(set)
     for offset in range(0, int(baseline[-1, 0]) + 1, 30):
         if cancel:
@@ -192,7 +299,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel):
         v = candidates(b, g, m)
         try:
             acoustic(v, paths, offset)
-            out, mask, programs, added = _block(v, model, conservative)
+            out, mask, programs, added = _block(v, model, conservative, piano_tracks)
         except (ValueError, RuntimeError, OSError, IndexError) as exc:
             log(f"    [声部复核] 第 {offset} 秒处理失败，保留原谱。{exc}")
             return tracks
@@ -200,6 +307,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel):
             tr = int(row[4])
             if mask[idx]:
                 hidden[tr].append(_note(b[idx], offset))
+            elif row[3] != b[idx, 3]:
+                moved[tr, int(row[3])].append(_note(row, offset))
             else:
                 kept[tr].append(_note(row, offset))
             decisions[tr].add(programs.get(tr))
@@ -238,7 +347,25 @@ def refine(tracks, mix, sketch, paths, model, log, cancel):
                     result[i], name=result[i].name + " · 补音", notes=_ordered(extra[i])
                 )
             )
+    for (i, program), notes in moved.items():
+        revised = replace(
+            tracks[i],
+            notes=_ordered(notes),
+            program=program,
+            name=f"乐句归位 GM {program + 1}",
+        )
+        if len(notes) == len(tracks[i].notes):
+            result[i] = revised
+        else:
+            result.append(revised)
+    if not conservative and model.phrase is not None:
+        joined = _join_fragments(result, guide, cancel)
+        if joined:
+            log(f"    [声部复核] 根据速写与主谱共同支持的音色衔接 {joined} 条碎轨")
+        restored = reconnect(result, guide, cancel)
+        if restored:
+            log(f"    [声部复核] 按连续声部归位 {restored} 音")
     log(
-        f"    [声部复核] 补入 {sum(map(len, extra.values()))} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨"
+        f"    [声部复核] 补入 {sum(map(len, extra.values()))} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"
     )
     return result

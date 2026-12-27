@@ -132,13 +132,55 @@ def _end_probability(x, trees, bias):
     return expit(result)
 
 
+def pitch_duration(c):
+    pitch = pitches(c)
+    return np.column_stack([pitch, np.log1p(np.clip(c[:, 2] - c[:, 0], 0, 3))]).astype(
+        np.float32
+    )
+
+
+class PhraseTone(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.env = nn.Sequential(
+            nn.Linear(52, 48), nn.SiLU(), nn.Linear(48, 24), nn.SiLU()
+        )
+        self.encode = nn.Sequential(
+            nn.Linear(12 * 24 + 13, 128),
+            nn.BatchNorm1d(128),
+            nn.SiLU(),
+            nn.Dropout(0.15),
+            nn.Linear(128, 64),
+            nn.BatchNorm1d(64),
+            nn.SiLU(),
+        )
+        self.tag = nn.Linear(64, 16)
+
+    def forward(self, x, c):
+        a = self.env(x).flatten(1)
+        return self.encode(torch.cat([a, c], 1))
+
+
 class Reviewer:
     def __init__(self, path):
         self.nets = {}
         self.stats = {}
         with np.load(path, allow_pickle=False) as weights:
-            if int(weights["version"]) != 1:
+            version = int(weights["version"])
+            if version not in (1, 2):
                 raise ValueError("声部模型版本不兼容")
+            self.phrase = None
+            if version == 2:
+                with torch.device("meta"):
+                    self.phrase = PhraseTone()
+                self.phrase.load_state_dict(
+                    {
+                        key: torch.from_numpy(weights["phrase." + key])
+                        for key in self.phrase.state_dict()
+                    },
+                    assign=True,
+                )
+                self.phrase.eval()
             self.trees = weights["trees"]
             self.bias = weights["bias"]
             for name, constructor in [
@@ -200,6 +242,11 @@ class Reviewer:
         a = (torch.tensor(v["tone"], dtype=torch.float32) - 4) / 3
         c = torch.from_numpy(pitches(v["u"]))
         tone = sum(m(a, c).sigmoid().numpy() for m in self.nets["color"]) / 2
+        phrase = None
+        if self.phrase is not None:
+            info = torch.from_numpy(pitch_duration(v["b"]))
+            h = self.phrase(a[: len(info)], info)
+            phrase = self.phrase.tag(h).sigmoid().numpy()
         w, meta = onset_inputs(v)
         timing = sum(m(w, meta).softmax(1).numpy() for m in self.nets["onset"]) / 2
         feats, alt = release(v)
@@ -208,4 +255,5 @@ class Reviewer:
             tone,
             timing,
             (alt, _end_probability(feats, self.trees, self.bias)),
+            phrase,
         )

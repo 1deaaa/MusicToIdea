@@ -1,8 +1,9 @@
-"""校准拨弦音尾，并从吉他分轨中找回连续重拨。"""
+"""校准拨弦音尾，从吉他分轨中找回连续重拨和扫弦缺音。"""
 
-from bisect import bisect_left
-from collections import defaultdict
+from bisect import bisect_left, bisect_right
+from collections import Counter, defaultdict
 from dataclasses import replace
+from statistics import median
 
 from .recovery import PitchTimeline, has_onset, index_onsets
 from .schema import CanonicalNote
@@ -10,8 +11,64 @@ from .schema import CanonicalNote
 _MIN_CONFIDENCE = .5
 
 
+def _strums(tracks):
+    """只认同一轨同时弹下的不同音高，不把两把吉他的并奏当作一种指法。"""
+    events = sorted(
+        ((n, i) for i, t in enumerate(tracks) if not t.is_drum and not t.default_muted
+         for n in t.notes),
+        key=lambda item: item[0].start,
+    )
+    left = 0
+    while left < len(events):
+        first, i = events[left]
+        right = bisect_right(events, first.start + .05, lo=left, key=lambda item: item[0].start)
+        group = events[left:right]
+        left = right
+        if not 2 <= len(group) <= 5 or any(index != i for _, index in group):
+            continue
+        track = tracks[i]
+        if not 24 <= track.program < 32 or track.control_changes or track.pitch_bends:
+            continue
+        keys = tuple(sorted({n.pitch for n, _ in group}))
+        if len(keys) == len(group):
+            yield i, keys, [n for n, _ in group]
+
+
+def _missing_strings(tracks, cues, occupied):
+    """用本轨出现过至少两次的完整和弦复核单个缺音，保留旋律走向。"""
+    strums = list(_strums(tracks))
+    played = Counter((i, keys) for i, keys, _ in strums)
+    ends = {}
+    for i, keys, notes in strums:
+        if len(keys) == 5:
+            continue
+        start = notes[0].start
+        left = bisect_left(cues, start - .05, key=lambda c: c.start)
+        right = bisect_right(cues, start + .05, key=lambda c: c.start)
+        possible = []
+        for cue in cues[left:right]:
+            p = cue.pitch
+            if cue.confidence < .65 or cue.end - cue.start < .10 or p in keys:
+                continue
+            # 不改最高音。密集扫弦也不向下扩张，避免把贝斯叠进吉他。
+            if not 34 <= p < keys[-1] or (len(keys) == 4 and p < keys[0]):
+                continue
+            if played[i, tuple(sorted((*keys, p)))] < 2:
+                continue
+            if any(abs(n.end - cue.end) > .05 for n in notes):
+                continue
+            if cue.start < ends.get(p, 0) or occupied.overlaps(p, cue.start - .025, cue.end):
+                continue
+            possible.append(cue)
+        if len(possible) == 1:
+            cue = possible[0]
+            ends[cue.pitch] = cue.end
+            velocity = round(median(n.velocity for n in notes))
+            yield i, CanonicalNote(cue.pitch, cue.start, cue.end, velocity)
+
+
 def restore_guitar_repeats(tracks, candidates):
-    """只在同轨前后两次已确认的拨弦之间补音，新音不参与下一次判断。"""
+    """重拨与扫弦只使用原谱作证，已补回的音仅用于防重。"""
     cues = sorted((n for n in candidates if n.confidence >= _MIN_CONFIDENCE),
                   key=lambda n: (n.start, -n.confidence))
     evidence = index_onsets((n.pitch, n.start) for n in cues)
@@ -62,6 +119,15 @@ def restore_guitar_repeats(tracks, candidates):
         velocity = round((left.velocity + right.velocity) / 2)
         added[i].append(CanonicalNote(cue.pitch, start, end, velocity))
         last_end[cue.pitch] = end
+
+    if cues:
+        if added:
+            sounding = PitchTimeline(
+                n for i, track in enumerate(tracks) if not track.is_drum and not track.default_muted
+                for n in [*track.notes, *added.get(i, ())]
+            )
+        for i, note in _missing_strings(tracks, cues, sounding):
+            added[i].append(note)
 
     result = list(tracks)
     for i, extra in added.items():

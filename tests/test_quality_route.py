@@ -20,6 +20,45 @@ from core.subroformer import _vocals
 
 
 class QualityRouteTests(unittest.TestCase):
+    def test_guitar_strum_needs_two_original_voicings_and_one_missing_note(self):
+        def chord(t, keys):
+            return [Note(p, t, t + .3, 70 + i * 10) for i, p in enumerate(keys)]
+
+        full = chord(0, [48, 52, 55]) + chord(1, [48, 52, 55])
+        partial = chord(2, [48, 55])
+        track = Track("吉他", 26, notes=partial + full)
+        cue = Candidate(52, 2.01, 2.32, .8)
+        updated, count = restore_guitar_repeats([track], [cue])
+        self.assertEqual(count, 1)
+        self.assertIn(Note(52, 2.01, 2.32, 75), updated[0].notes)
+        self.assertEqual(track.notes, partial + full)
+        self.assertEqual(restore_guitar_repeats(updated, [cue]), (updated, 0))
+
+        # 只听过一次完整和弦，或两个不同的缺音都能凑出常用指法，均不猜。
+        once = Track("净音", 26, notes=full[:3] + partial)
+        alternatives = chord(.5, [48, 51, 55]) + chord(1.5, [48, 51, 55])
+        ambiguous = Track("净音", 26, notes=track.notes + alternatives)
+        self.assertEqual(restore_guitar_repeats([once], [cue]), ([once], 0))
+        other = Candidate(51, 2, 2.3, .9)
+        self.assertEqual(restore_guitar_repeats([ambiguous], [cue, other]), ([ambiguous], 0))
+
+    def test_guitar_strum_protects_melody_expression_and_other_parts(self):
+        full = [Note(p, t, t + .3) for t in [0, 1] for p in [48, 52, 55]]
+        partial = [Note(48, 2, 2.3), Note(55, 2, 2.3)]
+        guitar = Track("净音", 26, notes=full + partial)
+        cue = Candidate(52, 2, 2.3, .9)
+        for tracks, candidate in (
+            ([guitar], Candidate(52, 2, 2.47, .9)),
+            ([guitar], Candidate(52, 2, 2.3, .4)),
+            ([Track("旋律", 26, notes=full + [partial[0], Note(52, 2, 2.3)])],
+             Candidate(55, 2, 2.3, .9)),
+            ([Track("带表情", 26, notes=guitar.notes, control_changes=[CanonicalCC(11, 92, 1)])], cue),
+            ([guitar, Track("持续音", 29, notes=[Note(52, 1.7, 2.2)])], cue),
+            ([Track("净音", 26, notes=full + partial[:1]), Track("失真", 30, notes=partial[1:])], cue),
+        ):
+            with self.subTest(tracks=tracks, candidate=candidate):
+                self.assertEqual(restore_guitar_repeats(tracks, [candidate]), (tracks, 0))
+
     def test_guitar_repeat_uses_two_confirmed_attacks_and_ignores_echoes(self):
         track = Track("净音", 26, notes=[Note(52, 0, .32, 70), Note(52, .6, .86, 90)])
         cues = [Candidate(52, t, t + .34, .85) for t in (0, .3, .31, .6)]

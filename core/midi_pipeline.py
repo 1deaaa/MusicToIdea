@@ -1759,7 +1759,7 @@ def transcribe_muscriptor(
                 if prof_low == "guitar":
                     cleaned_tracks, added = restore_guitar_repeats(cleaned_tracks, candidates)
                     if added and log_cb:
-                        log_cb(f"    [吉他] 补回 {added} 个重复拨弦起音")
+                        log_cb(f"    [吉他] 补回 {added} 个重拨或扫弦漏音")
             except (OSError, ImportError, RuntimeError, ValueError) as exc:
                 if log_cb:
                     log_cb(f"    [Dettato] 保留原有拨弦音尾：{exc}")

@@ -12,6 +12,23 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_hat_review_only_rejects_extra_closed_hat_on_drum(self):
+        from core.midi.hat_review import review
+
+        primary = [CanonicalNote(p, t, t + 0.08) for p, t in
+                   [(38, .2), (38, .4), (42, .4), (36, .6), (49, .8), (51, .8)]]
+        extra = [CanonicalNote(p, t, t + 0.08) for p, t in
+                 [(42, .2), (42, .6), (46, .6), (44, .6), (42, .8)]]
+        keys = [42, 44, 46]
+        scores = np.zeros((50, len(keys)))
+        scores[30, 1] = .9
+        noise = np.random.default_rng(3).normal(size=8820)
+        wave = np.tile(noise, 5)
+        notes = primary + extra
+        updated = review(notes, primary, wave, scores, scores, keys, 50)
+        self.assertEqual(updated, primary + extra[1:])
+        self.assertEqual(review(notes, primary, wave * 0, scores, scores, keys, 50), notes)
+
     def test_band_dynamics_preserve_solo_hats_and_native_hits(self):
         t = np.arange(44100) / 44100
         wave = np.sin(2 * np.pi * 1000 * t) + np.sin(2 * np.pi * 10000 * t)

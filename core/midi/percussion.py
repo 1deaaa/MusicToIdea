@@ -198,8 +198,12 @@ def detect_percussion(
             if probs["router"] < model.th_router:
                 refined = balance_cymbals(refined, segment_kit)
                 refined = refine_hats(refined, segment_kit)
-            primary = _tame_bleed(refined, segment, primary)
-            segment_kit = primary if covered else combine_kit(primary, segment_kit)
+            balanced = _tame_bleed(refined, segment, primary)
+            segment_kit = balanced if covered else combine_kit(balanced, segment_kit)
+            if len(refined) > len(primary):
+                from .hat_review import review
+
+                segment_kit = review(segment_kit, primary, segment, probs["kit"], probs["drum"], KEYS, FPS)
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"
         for n in segment_kit:

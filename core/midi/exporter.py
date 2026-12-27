@@ -407,6 +407,12 @@ def merge_midi_files(
         elif onset_provider is not None:
             merged_tracks = recover_missing(original, merged_tracks, onset_provider)
 
+        # 管弦复核记录按修订后的力度定位音符，不能再对这类总谱做二次校准。
+        if prepared_stems and mix_audio_path and not (review and review.get("changes")):
+            from core.midi.mix_dynamics import balance_mix_dynamics
+
+            merged_tracks = balance_mix_dynamics(merged_tracks, mix_audio_path)
+
     return export_canonical_tracks_to_midi(
         merged_tracks,
         out_midi_path,

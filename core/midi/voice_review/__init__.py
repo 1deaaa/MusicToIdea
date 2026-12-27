@@ -20,4 +20,13 @@ def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None):
     except (ImportError, OSError, RuntimeError, KeyError, ValueError) as exc:
         log(f"    [联合转谱] 声部模型加载失败，保留原结果。{exc}")
         return tracks
-    return refine(tracks, mix, sketch, paths, model, log, cancel)
+    return refine(
+        tracks,
+        mix,
+        sketch,
+        paths,
+        model,
+        log,
+        cancel,
+        orchestra=weights.with_name("voice-orchestra-v1.npz"),
+    )

@@ -115,14 +115,19 @@ def _targets(notes, guide, roles):
                 yield j, program
 
 
-def reconnect(tracks, guide, cancel):
-    """对新谱重新分组。保持原音符对象，跨窗口检查同音齐奏和相互冲突的建议。"""
-    events = sorted(
+def indexed_events(tracks):
+    """在声部事件末尾附上原音符下标，便于保留演奏。"""
+    return sorted(
         (n.start, n.pitch, n.end, t.program, i, n.velocity, j)
         for i, t in enumerate(tracks)
         if not t.is_drum and not t.default_muted
         for j, n in enumerate(t.notes)
     )
+
+
+def reconnect(tracks, guide, cancel):
+    """对新谱重新分组。保持原音符对象，跨窗口检查同音齐奏和相互冲突的建议。"""
+    events = indexed_events(tracks)
     if not events:
         return 0
     notes = np.asarray(events, dtype=float)
@@ -136,6 +141,11 @@ def reconnect(tracks, guide, cancel):
         for j, program in _targets(notes[lo:hi], g, roles):
             votes[lo + j].add(program)
     chosen = {i: next(iter(v)) for i, v in votes.items() if len(v) == 1}
+    return reassign(tracks, events, chosen)
+
+
+def reassign(tracks, events, chosen):
+    """过滤可能合并齐奏的建议，再修改新谱中的轨道。"""
     if not chosen:
         return 0
 

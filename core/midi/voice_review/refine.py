@@ -265,7 +265,7 @@ def _join_fragments(tracks, guide, cancel):
     return len(changes.keys() - conflicts)
 
 
-def refine(tracks, mix, sketch, paths, model, log, cancel):
+def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
     baseline = _events(tracks)
     guide = _events(sketch)
     raw = np.asarray(
@@ -278,6 +278,18 @@ def refine(tracks, mix, sketch, paths, model, log, cancel):
         for t in tracks
         if not t.is_drum and not t.default_muted and t.notes
     )
+    if not conservative and orchestra is not None and model.phrase is not None:
+        from .orchestral import review_orchestra
+
+        try:
+            result = review_orchestra(
+                tracks, baseline, guide, paths[0], orchestra, log, cancel
+            )
+        except (KeyError, ValueError, OSError, IndexError) as exc:
+            log(f"    [管弦声部] 无法复核，改用常规声部模型。{exc}")
+        else:
+            if result is not None:
+                return result
     kept = defaultdict(list)
     hidden = defaultdict(list)
     extra = defaultdict(list)

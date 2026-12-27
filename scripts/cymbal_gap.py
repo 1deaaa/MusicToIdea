@@ -108,14 +108,16 @@ def run(holdout=False, extra=False, *, layered=False, long_takes=False):
 
 
 def check_yuuhizaka():
-    """用用户听辨确认的连续重镲复核正式转谱出口。"""
+    """按初版原声与参考谱对齐的四次连续重镲复核正式转谱出口。"""
     from core.midi.exporter import read_midi_score
     from core.midi.schema import MasterTempoGrid
     from core.midi_pipeline import transcribe_stem_to_midi
 
-    source, = Path("output/夕日坂-流行").rglob("*_(Drums).wav")
-    dest = Path("output/镲片试听/夕日坂真重镲回归.mid")
-    dest.parent.mkdir(exist_ok=True)
+    folder = Path("output/同版验收/doriko初版/夕日坂")
+    source = folder / "sw" / "drums.wav"
+    if not source.is_file() or abs(sf.info(source).duration - 380.347) > 0.02:
+        raise ValueError(f"需要由 380.347 秒的《夕日坂》初版分离出的鼓轨：{source}")
+    dest = folder / "真重镲回归.mid"
     transcribe_stem_to_midi(
         audio_path=source, stem_role="drums", out_midi_path=dest,
         models_dir=Path("models"), base_dir=Path.cwd(), tempo_grid=MasterTempoGrid(), log_cb=print,
@@ -123,7 +125,8 @@ def check_yuuhizaka():
     tracks = read_midi_score(dest)[0]
     hits = [n for t in tracks if t.is_drum for n in t.notes
             if n.pitch in evaluation.GROUPS["Crash"] and 253 <= n.start < 257]
-    expected = [254.51, 255.20, 255.55, 255.89]
+    # 参考谱在同一时刻叠了两种重镲，这里按四个独立起音计。
+    expected = [254.455, 255.145, 255.489, 255.834]
     print("重镲起音与力度", sorted((round(n.start, 3), n.velocity) for n in hits))
     if tuple(evaluation.counts(expected, [n.start for n in hits])) != (4, 4, 4):
         raise AssertionError("夕日坂 4:13–4:17 的四次重镲应逐击匹配")

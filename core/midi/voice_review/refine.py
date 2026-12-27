@@ -285,6 +285,14 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
         from .orchestral import review_orchestra, split_duet
 
         try:
+            # 只有所有窗口的弦键证据都充分，才允许整曲采用这个分组。
+            direct = list(tracks)
+            resolved = split_duet(
+                direct, guide, paths[0], orchestra, cancel, complete=True
+            )
+            if resolved:
+                log(f"    [声部复核] 沿已确认的弦乐和键盘乐句归位 {resolved} 音")
+                return direct
             result = review_orchestra(
                 tracks, baseline, guide, paths[0], orchestra, log, cancel
             )

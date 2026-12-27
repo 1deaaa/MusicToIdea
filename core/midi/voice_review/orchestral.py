@@ -108,10 +108,56 @@ def _duet_labels(net, events, guide, features):
     return {i: 40 if s > 0 else 6 for i, s in enumerate(score.tolist())}
 
 
+def _matched_lines(net, events, guide, features):
+    """两种乐器都已确认时，优先保持完整乐句，避免大提琴的低音被反复分给键盘。"""
+    pairs = align(events, guide)
+    if len(pairs) < 0.85 * len(events):
+        return {}
+    keys = [i for i, j in pairs.items() if guide[j, 3] == 6]
+    violin = [i for i, j in pairs.items() if guide[j, 3] == 40]
+    if min(len(keys), len(violin)) < 12:
+        return {}
+    h = net(features, torch.from_numpy(pitch_duration(events)))
+    p = net.tag(h)[:, [0, 5]].sigmoid().numpy()
+    score = p[:, 1] - p[:, 0]
+    if score[keys].mean() > -0.50 or score[violin].mean() < 0.45:
+        return {}
+
+    groups = defaultdict(list)
+    for i, j in pairs.items():
+        groups[guide[j, 4]].append(i)
+    labels = {}
+    for indices in groups.values():
+        program = int(guide[pairs[indices[0]], 3])
+        support = score[indices].mean()
+        if program != 6 and not (40 <= program <= 43 and support > 0):
+            if abs(support) < 0.60:
+                continue
+            program = 40 if support > 0 else 6
+        labels.update(dict.fromkeys(indices, program))
+    # 邻近音只使用已经配对的主谱音，推断不能逐个向外传播。
+    anchors = np.array(list(labels), dtype=int)
+    for i in range(len(events)):
+        if i in pairs:
+            continue
+        nearby = anchors[
+            (abs(events[anchors, 0] - events[i, 0]) <= 0.6)
+            & (abs(events[anchors, 1] - events[i, 1]) <= 6)
+        ]
+        programs = Counter(labels[j] for j in nearby)
+        if len({program // 8 for program in programs}) == 1:
+            labels[i] = programs.most_common(1)[0][0]
+        else:
+            labels[i] = 40 if score[i] > 0 else 6
+    return labels
+
+
 @torch.inference_mode()
-def split_duet(tracks, guide, original, path, cancel):
+def split_duet(tracks, guide, original, path, cancel, *, complete=False):
     """仅分开同一轨中的弦乐和键盘。保留所有音符及其演奏参数。"""
     if not path.is_file() or not np.any(guide[:, 3] == 40):
+        return 0
+    if complete and np.any((guide[:, 3] < 8) & (guide[:, 3] != 6)):
         return 0
     indexed = indexed_events(tracks)
     if not indexed:
@@ -124,9 +170,20 @@ def split_duet(tracks, guide, original, path, cancel):
             cancel()
         lo, hi = np.searchsorted(notes[:, 0], [start, start + 30])
         b = notes[lo:hi].copy()
+        if not len(b):
+            continue
         g = guide[(guide[:, 0] >= start) & (guide[:, 0] < start + 30)]
-        keyboard = _duet_keyboard(b, g)
-        if len(b) + len(g) > 4000 or keyboard is None:
+        if len(b) + len(g) > 4000:
+            if complete:
+                return 0
+            continue
+        if complete:
+            if not np.any(g[:, 3] == 6):
+                return 0
+            keyboard = 6
+        else:
+            keyboard = _duet_keyboard(b, g)
+        if keyboard is None:
             continue
         if net is None:
             try:
@@ -151,9 +208,20 @@ def split_duet(tracks, guide, original, path, cancel):
         features = (
             torch.tensor(stereo_view(audio, rate, b), dtype=torch.float32) - 4
         ) / 3
-        predict = _duet_labels if keyboard == 6 else _piano_strings
-        for i, program in predict(net, b, g, features).items():
-            if b[i, 3] // 8 == program // 8 or tracks[int(b[i, 4])].role in _PROTECTED:
+        if complete:
+            labels = _matched_lines(net, b, g, features)
+            if not labels:
+                return 0
+        else:
+            predict = _duet_labels if keyboard == 6 else _piano_strings
+            labels = predict(net, b, g, features)
+        for i, program in labels.items():
+            if tracks[int(b[i, 4])].role in _PROTECTED:
+                continue
+            # 整谱只确认一种键盘时，避免伴奏中的同一句在钢琴与羽管键琴间轮换。
+            if b[i, 3] // 8 == program // 8 and not (
+                complete and program == 6 and b[i, 3] == 0
+            ):
                 continue
             if (
                 keyboard == 0

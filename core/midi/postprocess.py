@@ -20,6 +20,7 @@ import numpy as np
 
 from core.midi.choir import VOCAL_ROLES
 from core.midi.instrumentation import Palette
+from core.midi.solo_dynamics import match_bass_dynamics
 from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
@@ -1841,6 +1842,11 @@ def estimate_harmonic_velocities_grouped(
         vels = np.clip(np.round(v_fused), 32, 122).astype(np.int32)
         if tr.role in VOCAL_ROLES and len(tracks) == 1:
             vels = balance_vocal_velocities(tr.notes, vels, mag, times, df)
+        elif (
+            tr.role == "bass" and len(tracks) == 1 and 32 <= tr.program <= 39
+            and not tr.has_native_velocity and not tr.control_changes and not tr.pitch_bends
+        ):
+            vels = match_bass_dynamics(tr.notes, vels, wave, sr, max_vel)
         new_notes = [
             CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
             for n, v in zip(tr.notes, vels)

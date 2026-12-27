@@ -1,4 +1,4 @@
-"""人声乐句平衡的声学门限和转谱入口回归测试。"""
+"""人声与单声部力度校准的声学门限和转谱入口回归测试。"""
 
 import unittest
 from dataclasses import replace
@@ -6,7 +6,8 @@ from dataclasses import replace
 import numpy as np
 
 from core.midi.postprocess import estimate_harmonic_velocities, estimate_harmonic_velocities_grouped
-from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
+from core.midi.solo_dynamics import match_bass_dynamics
 from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
 
 
@@ -17,6 +18,39 @@ class SoloDynamicsTests(unittest.TestCase):
         self.wave = np.ones(9000, dtype=np.float32)
         self.wave[:200] *= 2
         self.wave[250:450] *= .5
+
+    def test_bass_calibration_preserves_order_and_ignores_attack_noise(self):
+        self.wave[500:700] = 0
+        self.wave[750:760] = 20
+        for scale in (1., .01):
+            result = match_bass_dynamics(self.notes[::-1], self.values, self.wave * scale, 1000, 114)
+            np.testing.assert_array_equal(result[::-1], [95, 67] + [80] * 34)
+        np.testing.assert_array_equal(self.values, np.full(36, 80))
+
+    def test_bass_leaves_multiple_parts_and_sparse_evidence_alone(self):
+        for notes, wave in (
+            ([replace(n, end=n.start + .4) for n in self.notes], self.wave),
+            (self.notes, self.wave[:7000]),
+        ):
+            result = match_bass_dynamics(notes, self.values, wave, 1000, 114)
+            self.assertIs(result, self.values)
+
+    def test_bass_only_calibrates_a_single_unexpressed_bass_track(self):
+        sr = 16000
+        wave = np.sin(np.arange(sr * 9) * 440 * 2 * np.pi / sr).astype(np.float32)
+        wave[int(sr * .08):int(sr * .2)] *= 4
+        bass = CanonicalTrack("贝斯", notes=self.notes, role="bass", program=33)
+
+        def velocities(track):
+            result = estimate_harmonic_velocities_grouped([track], wave, sr)[0]
+            return [n.velocity for n in result.notes]
+
+        control = velocities(replace(bass, role="other"))
+        self.assertNotEqual(velocities(bass), control)
+        self.assertEqual(velocities(replace(bass, program=42)), control)
+        expressive = replace(bass, control_changes=[CanonicalCC(11, 70, .1)])
+        self.assertEqual(velocities(expressive), control)
+        self.assertEqual(velocities(replace(bass, has_native_velocity=True)), [80] * 36)
 
     def test_relative_level_and_limits(self):
         self.wave[500:700] = 0

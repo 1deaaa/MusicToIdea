@@ -5,6 +5,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from .schema import CanonicalNote
+from .solo_dynamics import match_relative_power
 
 
 def match_solo_dynamics(notes: Sequence[CanonicalNote], velocities: np.ndarray,
@@ -27,16 +28,8 @@ def match_solo_dynamics(notes: Sequence[CanonicalNote], velocities: np.ndarray,
         if power > 1e-12 and np.isfinite(power):
             indices.append(i)
             powers.append(power)
-    if len(indices) < 32:
-        return velocities
-
-    # 按常见音源的平方力度响应换算。去掉整轨电平偏移，只补偿一半的相对差异。
-    current = velocities[indices].astype(float)
-    residual = 10 * np.log10(powers) - 40 * np.log10(current)
-    correction = np.clip((residual - np.median(residual)) / 2, -2., 2.)
-    result = velocities.copy()
-    result[indices] = np.clip(np.rint(current * 10 ** (correction / 40)), minimum, maximum)
-    return result
+    return match_relative_power(velocities, indices, powers, minimum, maximum,
+                                strength=.5, limit_db=2.)
 
 
 def _measure(note: CanonicalNote, mag: np.ndarray, times: np.ndarray, df: float):

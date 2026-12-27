@@ -7,8 +7,49 @@ from unittest.mock import Mock
 
 from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
-from core.midi.score_fusion import fuse_score
+from core.midi.score_fusion import fuse_score, restore_string_unisons
 from core.midi.wind_fusion import complete_brass, extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
+
+
+class StringUnisonTests(unittest.TestCase):
+    def setUp(self):
+        self.n = Note(67, 1, 1.7, 88)
+        self.strings = Track("弦乐", 48, notes=[Note(62, 0, .6)])
+        self.raw = replace(self.strings, notes=[*self.strings.notes, self.n])
+        self.piano = Track("钢琴", 0, notes=[Note(67, 1.02, 1.4)], role="piano")
+        self.guide = Track("小提琴", 40, notes=[Note(67, .98, 1.74)])
+
+    def test_restore_only_once_and_keep_keyboard_unchanged(self):
+        before = [self.piano, self.strings]
+        after = restore_string_unisons(before, [self.raw], before, [self.guide])
+        self.assertIs(after[0], self.piano)
+        self.assertEqual(len(after), 2)
+        self.assertEqual(after[1].notes, [*self.strings.notes, replace(self.n, velocity=50)])
+        self.assertEqual(len(self.strings.notes), 1)
+        self.assertIs(restore_string_unisons(after, [self.raw], before, [self.guide]), after)
+
+    def test_keep_expression_muting_and_later_edits(self):
+        for track, raw, piano, guide in (
+            (self.strings, self.raw, self.piano, replace(self.guide, program=52)),
+            (self.strings, self.raw, replace(self.piano, role="other"), self.guide),
+            (self.strings, replace(self.raw, default_muted=True), self.piano, self.guide),
+            (self.strings, replace(self.raw, name="另一轨"), self.piano, self.guide),
+            (replace(self.strings, pitch_bends=[(0, 200)]), self.raw, self.piano, self.guide),
+            (replace(self.strings, default_muted=True), self.raw, self.piano, self.guide),
+        ):
+            current = [piano, track]
+            self.assertIs(restore_string_unisons(current, [raw], current, [guide]), current)
+        current = [self.piano, self.strings]
+        for earlier in ([self.raw], [Track("长音", 41, notes=[Note(67, .8, 1.21)])]):
+            self.assertIs(restore_string_unisons(current, [self.raw], earlier, [self.guide]), current)
+
+    def test_uncertain_release_needs_another_string_in_the_chord(self):
+        guide = [replace(self.guide, notes=[Note(67, 1, 2.5)])]
+        current = [self.piano, self.strings]
+        self.assertIs(restore_string_unisons(current, [self.raw], current, guide), current)
+        current[1] = replace(self.strings, notes=[Note(62, 1, 1.72)])
+        result = restore_string_unisons(current, [self.raw], current, guide)
+        self.assertEqual(len(result[1].notes), 2)
 
 
 class BrassTests(unittest.TestCase):

@@ -2005,11 +2005,17 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 log_cb("    [合成器] 将伴奏中误归合唱的主奏与铺底分轨")
             tracks = revised
             if palette.mode == "auto":
+                from core.midi.score_fusion import restore_string_unisons
                 from core.midi.voice_review import review as review_voices
 
                 tracks = review_voices(
                     tracks, mix, sketch, audio_path, paths, models_dir, log, check_cancelled
                 )
+                revised = restore_string_unisons(tracks, original, merged, sketch)
+                if log_cb and revised is not tracks:
+                    count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
+                    log_cb(f"    [弦乐] 接回合谱时与钢琴同音的 {count} 个弦乐音")
+                tracks = revised
         if any(records.values()):
             return ReviewedScore(tracks, records)
         return tracks

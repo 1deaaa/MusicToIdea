@@ -12,9 +12,11 @@ from .keyboard_fusion import (
 )
 from .pad_fusion import restore_pad_phrases
 from .postprocess import separate_phrases
-from .recovery import PitchTimeline, has_onset, index_onsets
+from .recovery import PitchTimeline, has_onset, index_onsets, recovered_velocity
 from .schema import CanonicalTrack
 from .wind_fusion import restore_ensemble_sax, restore_wind_solo
+
+_SUSTAINED_STRINGS = (40, 41, 42, 43, 44, 48, 49, 50, 51)
 
 
 def _chords(notes):
@@ -55,7 +57,7 @@ def _recover_strings(tracks, mix, load_guide):
     candidates = []
     sustained = defaultdict(list)
     for track in load_guide():
-        if track.is_drum or track.default_muted or track.program not in (40, 41, 42, 43, 44, 48, 49, 50, 51):
+        if track.is_drum or track.default_muted or track.program not in _SUSTAINED_STRINGS:
             continue
         for n in track.notes:
             if n.end - n.start >= 1:
@@ -100,6 +102,66 @@ def _recover_strings(tracks, mix, load_guide):
     layer.sort(key=lambda n: (n.start, n.pitch))
     return [*result, CanonicalTrack("补音 · 弦乐长音", 48, notes=layer,
                                    role="recovered", source_engine="consensus")]
+
+
+def restore_string_unisons(tracks, original, merged, sketch):
+    """分轨和速写都听到了弦乐时，找回合谱去重丢掉的钢琴同音齐奏。"""
+
+    def section(t):
+        return (t.role == "other" and t.program in (48, 49) and t.notes
+                and not t.is_drum and not t.default_muted and not t.pitch_bends and not t.control_changes)
+
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    piano = index_onsets((n.pitch, n.start) for t in active if t.role == "piano" and t.program < 8
+                          for n in t.notes)
+    if not piano or not any(section(t) for t in active):
+        return tracks
+    guide = [n for t in sketch if not t.is_drum and not t.default_muted
+             and t.program in _SUSTAINED_STRINGS for n in t.notes]
+    if not guide:
+        return tracks
+
+    # 合谱时还在、后续才换轨或暂存的音，不能在这里再次加回。
+    sounding = PitchTimeline(n for t in (*merged, *active) if not t.is_drum and not t.default_muted
+                             and 40 <= t.program < 56 for n in t.notes)
+    added = []
+    for i, t in enumerate(tracks):
+        if not section(t):
+            continue
+        # 只接回原来就有的音，不能靠速写单独给钢琴加一层弦乐。
+        source = [n for s in original if section(s) and (s.program, s.name) == (t.program, t.name)
+                  for n in s.notes]
+        pairs = pair_onsets(source, guide, .08)
+        notes = sorted(t.notes, key=lambda n: n.start)
+        starts = [n.start for n in notes]
+
+        for j, m in pairs.items():
+            n = source[j]
+            if (min(n.end - n.start, m.end - m.start) < .2 or not has_onset(piano, n, .08)
+                    or sounding.overlaps(n.pitch, n.start - .08, n.end + .025)):
+                continue
+            # 两路音尾分歧大时，还要有原轨其他弦乐同起同收。
+            left = bisect_left(starts, n.start - .1)
+            right = bisect_right(starts, n.start + .1)
+            if abs(n.end - m.end) > .2 and not any(abs(q.end - n.end) <= .2 for q in notes[left:right]):
+                continue
+            added.append((i, n))
+
+    if not added:
+        return tracks
+    by_track = defaultdict(list)
+    last_end = {}
+    for i, n in sorted(added, key=lambda item: item[1].start):
+        if n.start < last_end.get(n.pitch, 0):
+            continue
+        velocity = recovered_velocity(n, tracks[i].program, True, crossing=True)
+        by_track[i].append(replace(n, velocity=velocity))
+        last_end[n.pitch] = n.end
+    result = list(tracks)
+    for i, notes in by_track.items():
+        combined = sorted([*tracks[i].notes, *notes], key=lambda n: (n.start, n.pitch))
+        result[i] = replace(tracks[i], notes=combined)
+    return result
 
 
 def _keyboard_support(phrase, evidence, acoustic):

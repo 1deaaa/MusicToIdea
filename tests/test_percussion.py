@@ -5,13 +5,39 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from core.midi.cymbals import refine_cymbals
+from core.midi.cymbals import balance_kit_dynamics, refine_cymbals
 from core.midi.percussion import _tame_bleed, decode_hits
 from core.midi.schema import CanonicalNote
 from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_relative_cymbal_dynamics_keep_accents_and_other_instruments(self):
+        # 相同力度的底鼓上，闭镲第一击偏轻，第二击偏响。
+        time = np.arange(4410) / 44100
+        bass = .4 * np.sin(2 * np.pi * 100 * time)
+        strike = np.sin(2 * np.pi * 10000 * time)
+        wave = np.concatenate([bass + amp * strike for amp in [.01, .4] + [.1] * 14])
+        for pitch in (42, 51):
+            notes = [CanonicalNote(pitch, i / 10, i / 10 + .08, 60 if i == 1 else 90)
+                     for i in range(16)]
+            notes.extend(CanonicalNote(key, 0, .08, 110) for key in (36, 38, 46, 49, 57))
+            notes.append(CanonicalNote(pitch, 0, .08, 110))  # 同键但来自管弦分支
+            updated = balance_kit_dynamics(notes, wave, range(len(notes) - 1))
+            self.assertEqual([n.velocity for n in updated[:2]], [74, 66])
+            self.assertEqual(updated[2:], notes[2:])
+            self.assertEqual([n.velocity for n in notes[:2]], [90, 60])
+            self.assertEqual([(n.pitch, n.start, n.end) for n in updated],
+                             [(n.pitch, n.start, n.end) for n in notes])
+
+    def test_cymbal_dynamics_skip_sparse_or_band_limited_recordings(self):
+        notes = [CanonicalNote(42, i / 10, i / 10 + .08, 60 + i * 4) for i in range(16)]
+        time = np.arange(44100 * 2) / 44100
+        bass = np.sin(2 * np.pi * 100 * time)
+        self.assertEqual(balance_kit_dynamics(notes, bass, range(16)), notes)
+        high = np.sin(2 * np.pi * 10000 * time)
+        self.assertEqual(balance_kit_dynamics(notes, high, range(15)), notes)
+
     def test_hat_review_only_rejects_extra_closed_hat_on_drum(self):
         from core.midi.hat_review import review
 

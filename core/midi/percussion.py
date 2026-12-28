@@ -9,7 +9,7 @@ from typing import Callable
 import numpy as np
 import torch
 
-from .cymbals import balance_cymbals, refine_cymbals
+from .cymbals import balance_cymbals, balance_kit_dynamics, refine_cymbals
 from .schema import CanonicalNote, CanonicalTrack
 
 
@@ -162,6 +162,7 @@ def detect_percussion(
     cfg = json.loads(weights.with_name("config.json").read_text(encoding="utf-8"))
     model = DrumTranscriber(cfg, load_file(str(weights)), device)
     step = SR * 300
+    kit_indices = []
     for start in range(0, len(wave), step):
         end = min(start + step, len(wave))
         left = max(0, start - SR * 4)
@@ -208,5 +209,9 @@ def detect_percussion(
             kit.source_engine = "adtof+dettato"
         for n in segment_kit:
             if start / SR <= n.start + left / SR < end / SR:
+                if use_kit:
+                    kit_indices.append(len(kit.notes))
                 kit.notes.append(CanonicalNote(n.pitch, n.start + left / SR, n.end + left / SR, n.velocity))
+    if kit_indices:
+        kit.notes = balance_kit_dynamics(kit.notes, wave, kit_indices)
     return [tr for tr in (kit, tuned) if tr.notes] or [kit]

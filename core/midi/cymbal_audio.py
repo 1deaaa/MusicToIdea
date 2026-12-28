@@ -3,6 +3,22 @@
 import numpy as np
 
 
+def cymbal_peaks(wave, times):
+    """取起音后四个 20 毫秒窗的高频和全频峰值，限制长录音的临时内存。"""
+    window = np.hanning(882)
+    offsets = np.arange(4 * len(window))
+    peaks = np.empty((2, len(times)))
+    for start in range(0, len(times), 64):
+        frames = np.rint(np.asarray(times[start:start + 64]) * 44100).astype(int)
+        indices = (frames[:, None] + offsets).clip(0, len(wave) - 1)
+        samples = wave[indices].reshape(-1, 4, len(window))
+        power = np.abs(np.fft.rfft(samples * window)) ** 2
+        # 7.5–16 kHz，减少底鼓、军鼓同击对力度的影响。
+        peaks[0, start:start + 64] = power[:, :, 150:320].sum(-1).max(1)
+        peaks[1, start:start + 64] = power.sum(-1).max(1)
+    return 10 * np.log10(peaks + 1e-10)
+
+
 def _envelope(wave: np.ndarray, start: float) -> tuple[float, float, float]:
     """比较击打前、瞬态、60–120 毫秒尾响的高频电平，减少低频鼓件干扰。"""
     # 与打击乐分支共用 44.1 kHz 单声道输入，20 毫秒一帧，每个频点 50 Hz。

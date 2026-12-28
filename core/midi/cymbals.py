@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from .cymbal_audio import _envelope, _profiles
+from .cymbal_audio import _envelope, _profiles, cymbal_peaks
 from .schema import CanonicalNote
 
 
@@ -57,6 +57,32 @@ def balance_cymbals(notes: list[CanonicalNote], detected: list[CanonicalNote]) -
             if bisect_right(primary, t+.05) - bisect_left(primary, t-.05) != 1:
                 continue
             result[i] = replace(n, velocity=round((n.velocity + velocity) / 2))
+    return result
+
+
+def balance_kit_dynamics(notes: list[CanonicalNote], wave: np.ndarray,
+                         kit_indices: Sequence[int]) -> list[CanonicalNote]:
+    """闭镲和 Ride 各自校准强弱。跨分段共用基准，跳过管弦打击乐分支。"""
+    result = list(notes)
+    for pitch in (42, 51):
+        indices = [i for i in kit_indices if notes[i].pitch == pitch]
+        if len(indices) < 16:
+            continue
+        high, full = cymbal_peaks(wave, [notes[i].start for i in indices])
+        center = np.median(high)
+        # 高频缺失、底噪占主导或输入异常时，不根据微小起伏改写力度。
+        if not np.isfinite(high).all() or center < max(-35, np.median(full) - 45):
+            continue
+        velocity = np.array([notes[i].velocity for i in indices])
+        median = np.median(velocity)
+        # 以振幅近似正比于力度平方估算相对变化，保留模型原有的部分强弱差。
+        target = median * 10 ** (np.clip(high - center, -18, 12) / 40)
+        # 回升只限偏轻的击打，避免把疑似串音变成重音。
+        boost = np.clip(median - velocity, 0, 6)
+        delta = np.clip(.6 * (target - velocity), -16, boost)
+        for i, value in zip(indices, np.rint(velocity + delta).astype(int)):
+            if value != notes[i].velocity:
+                result[i] = replace(notes[i], velocity=int(value))
     return result
 
 

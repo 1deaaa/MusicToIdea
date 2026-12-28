@@ -1,12 +1,14 @@
-"""联合声部复核中补音的轨道选择。"""
+"""联合声部复核的乐器归属与齐奏保护。"""
 
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
+import torch
 
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalNote
-from core.midi.voice_review.orchestral import _guide_gaps
+from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import _additions
 
 
@@ -44,3 +46,26 @@ class OrchestraGapTests(unittest.TestCase):
         self.assertTrue(all(n.velocity < 80 for _, n in extra))
         scores[:, 8] = .95
         self.assertEqual(list(_guide_gaps(main, line, candidates, scores, occupied)), [])
+
+
+class KeyboardViolinTests(unittest.TestCase):
+    def test_mixed_track_preserves_keyboard_and_existing_unison(self):
+        notes = np.array([[i * .2, 60 + i % 5, i * .2 + .15, 0, 0, 80]
+                          for i in range(40)])
+        guide = notes.copy()
+        guide[:20, 3] = 40
+        guide[20:, 3] = 7
+        self.assertEqual(_duet_keyboard(notes, guide), 0)
+        guide[20:, 3] = 6
+        self.assertEqual(_duet_keyboard(notes, guide), 6)
+        notes = np.vstack((notes, [0, 60, .15, 40, 1, 80]))
+        net = Mock()
+        logits = torch.full((len(notes), 16), -5.)
+        logits[:20, 5] = 5.
+        logits[2, 0] = 4.
+        net.tag.return_value = logits
+        selected, doubled = _piano_strings(net, notes, guide, None)
+        self.assertEqual(selected, dict.fromkeys(range(1, 20), 40))
+        self.assertEqual(doubled, {2})
+        logits[:, 0] = 5.
+        self.assertEqual(_piano_strings(net, notes, guide, None), ({}, set()))

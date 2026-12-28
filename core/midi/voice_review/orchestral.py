@@ -41,25 +41,44 @@ def _duet_keyboard(notes, guide):
         and np.isin(family, [0, 3, 5, 6]).mean() > 0.75
     ):
         return 6
+    keyboard = (guide[:, 3] // 8 == 0) & (guide[:, 3] != 6)
     if (
-        np.count_nonzero(guide[:, 3] == 0) >= max(20, len(guide) * 0.1)
+        np.count_nonzero(keyboard) >= max(20, len(guide) * 0.1)
         and np.count_nonzero(guide[:, 3] == 40) >= 12
         and (guide[:, 3] // 8 == 5).mean() > 0.12
-        and np.isin(guide[:, 3], [0, 40, 41, 42, 43]).mean() >= 0.90
+        and (keyboard | np.isin(guide[:, 3], [40, 41, 42, 43])).mean() >= 0.90
         and np.isin(family, [0, 3, 5, 6]).mean() > 0.80
     ):
         return 0
     return None
 
 
+def _single_attack(events, i):
+    return np.count_nonzero(
+        (events[:, 1] == events[i, 1]) & (abs(events[:, 0] - events[i, 0]) < .07)
+    ) == 1
+
+
 def _piano_strings(net, events, guide, features):
-    """钢琴和弦乐常有同音齐奏，保留钢琴轨，只处理被完整拆出的弦乐段落。"""
+    """分辨键盘中的小提琴线和被拆出的弦乐轨，保留同音齐奏。"""
     pairs = align(events, guide, 0.068)
     h = net(features, torch.from_numpy(pitch_duration(events)))
-    confidence = net.tag(h)[:, 5].sigmoid().numpy()
+    p = net.tag(h)[:, [0, 5]].sigmoid().numpy()
+    confidence = p[:, 1]
     selected = {}
+    doubled = set()
     for track in np.unique(events[:, 4]):
         ids = np.flatnonzero(events[:, 4] == track)
+        if events[ids[0], 3] == 0:
+            # 混合轨按整组判断，逐个音筛掉较弱的弓弦音会在句中切回钢琴。
+            line = [i for i in ids if i in pairs and guide[pairs[i], 3] == 40
+                    and _single_attack(events, i)]
+            if (len(line) >= max(12, .3 * len(ids))
+                    and (confidence[line] - p[line, 0]).mean() > .6):
+                selected.update(dict.fromkeys(line, 40))
+                # 两个独立的输出都很强时，保留同音键盘，不以较高的一方覆盖。
+                doubled.update(i for i in line if min(p[i]) >= .85)
+            continue
         if len(ids) < 4 or events[ids[0], 3] // 8 not in (3, 6):
             continue
         matches = [pairs[j] for j in ids if j in pairs]
@@ -77,7 +96,7 @@ def _piano_strings(net, events, guide, features):
         ):
             continue
         selected.update(dict.fromkeys(ids, 40))
-    return selected
+    return selected, doubled
 
 
 def _duet_labels(net, events, guide, features):
@@ -165,6 +184,7 @@ def split_duet(tracks, guide, original, path, cancel, *, complete=False):
         return 0
     notes = np.asarray(indexed, float)
     chosen = {}
+    keyboard_doubles = set()
     net = None
     for start in range(0, int(notes[-1, 0]) + 1, 30):
         if cancel:
@@ -213,9 +233,11 @@ def split_duet(tracks, guide, original, path, cancel, *, complete=False):
             labels = _matched_lines(net, b, g, features)
             if not labels:
                 return 0
+        elif keyboard == 6:
+            labels = _duet_labels(net, b, g, features)
         else:
-            predict = _duet_labels if keyboard == 6 else _piano_strings
-            labels = predict(net, b, g, features)
+            labels, doubled = _piano_strings(net, b, g, features)
+            keyboard_doubles.update(lo + i for i in doubled)
         for i, program in labels.items():
             if tracks[int(b[i, 4])].role in _PROTECTED:
                 continue
@@ -224,15 +246,19 @@ def split_duet(tracks, guide, original, path, cancel, *, complete=False):
                 complete and program == 6 and b[i, 3] == 0
             ):
                 continue
-            if (
-                keyboard == 0
-                or np.count_nonzero(
-                    (abs(b[:, 0] - b[i, 0]) < 0.07) & (b[:, 1] == b[i, 1])
-                )
-                == 1
-            ):
+            if keyboard == 0 or _single_attack(b, i):
                 chosen[lo + i] = program
-    return reassign(tracks, indexed, chosen)
+    moved = reassign(tracks, indexed, chosen)
+    # reassign 会排除跨窗同音冲突，只给实际移走的音保留轻声键盘。
+    retained = []
+    for i in sorted(keyboard_doubles & chosen.keys()):
+        start, pitch, end, _, _, velocity, _ = indexed[i]
+        note = CanonicalNote(pitch, start, end, velocity)
+        note.velocity = recovered_velocity(note, 0, direct=False)
+        retained.append(note)
+    if retained:
+        tracks.append(CanonicalTrack("键盘齐奏", 0, notes=retained, role="recovered"))
+    return moved
 
 
 def _eligible(notes, guide, roles):

@@ -9,11 +9,26 @@ import torch
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.continuity import connect_wind_chords
+from core.midi.voice_review.phrases import keep_wind_octaves
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import _additions, _missing_winds, _resolve_programs, refine
 
 
 class WindProgramTests(unittest.TestCase):
+    def test_octave_line_stops_at_unpaired_note_and_rests(self):
+        times = [i / 5 for i in range(10)] + [4., 4.2, 4.4]
+        upper = [CanonicalNote(60 + i % 3, t, t + .1) for i, t in enumerate(times)]
+        lower = [CanonicalNote(n.pitch - 12, n.start, n.end)
+                 for i, n in enumerate(upper) if i != 6]
+        source = CanonicalTrack("高音萨克斯", 64, notes=upper)
+        partner = CanonicalTrack("次中音萨克斯", 66, notes=lower)
+        result = [CanonicalTrack("小号", 56, notes=upper), partner]
+        keep_wind_octaves(result, [source, partner], [0])
+        self.assertEqual(result[0].notes, upper[6:])
+        self.assertEqual(result[2].notes, upper[:6])
+        self.assertEqual(result[2].program, 64)
+        self.assertEqual(len(source.notes), 13)
+
     def test_wind_chord_keeps_distant_notes_and_dedicated_parts(self):
         wind = CanonicalTrack("小号", 56, role="recovered", notes=[CanonicalNote(67, 2., 2.2)])
         other = CanonicalTrack("伴奏", 16, notes=[

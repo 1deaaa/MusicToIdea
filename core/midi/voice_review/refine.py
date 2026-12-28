@@ -11,7 +11,7 @@ from ..recovery import PitchTimeline, has_onset, recovered_velocity
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import connect_wind_chords, reconnect
 from .features import acoustic, align, candidates
-from .phrases import fragment_programs, phrase_programs
+from .phrases import fragment_programs, keep_wind_octaves, phrase_programs
 from .repeats import sync_repeats
 
 
@@ -534,6 +534,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         joined = _join_fragments(result, guide, cancel)
         if joined:
             log(f"    [声部复核] 根据速写与主谱共同支持的音色衔接 {joined} 条碎轨")
+        # 跨窗补票可能只改到八度齐奏的一侧。先合碎轨，否则保护的短句会再被合回。
+        keep_wind_octaves(result, tracks, [i for i in changed if None in decisions[i]])
         restored = reconnect(result, guide, cancel)
         if restored:
             log(f"    [声部复核] 按连续声部归位 {restored} 音")

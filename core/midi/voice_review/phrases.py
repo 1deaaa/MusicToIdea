@@ -1,13 +1,45 @@
 """利用整曲速写把拆散的乐句接回同一音色。"""
 
 from collections import Counter, defaultdict
+from dataclasses import replace
+from itertools import groupby
 
 import numpy as np
 
+from ..accompaniment import pair_onsets
+from ..postprocess import separate_phrases
 from .features import align
 
 # 钢琴、吉他和弦乐常被速写当作兜底音色，不据此合并其他声部。
 _DISTINCT_FAMILIES = {1, 2, 7, 8, 9, 10}
+
+
+def keep_wind_octaves(tracks, original, changed):
+    """保留与另一条同族管乐连续平行八度的乐句，零散八度和弦不算。"""
+    for i in changed:
+        family = original[i].program // 8
+        notes = tracks[i].notes
+        preserved = set()
+        for partner in tracks:
+            if partner.is_drum or partner.default_muted or partner.program // 8 != family:
+                continue
+            for step in (-12, 12):
+                octave = [replace(n, pitch=n.pitch + step) for n in partner.notes]
+                pairs = pair_onsets(notes, octave, .06)
+                for hit, indices in groupby(range(len(notes)), key=pairs.__contains__):
+                    if not hit:
+                        continue
+                    for line in separate_phrases([notes[j] for j in indices], gap=.5):
+                        if len(line) >= 6 and len({n.pitch for n in line}) >= 3:
+                            preserved.update(map(id, line))
+        if preserved:
+            retained = replace(original[i], notes=[n for n in notes if id(n) in preserved])
+            rest = [n for n in notes if id(n) not in preserved]
+            if rest:
+                tracks.append(retained)
+                tracks[i] = replace(tracks[i], notes=rest)
+            else:
+                tracks[i] = retained
 
 
 def fragment_programs(notes, guide):

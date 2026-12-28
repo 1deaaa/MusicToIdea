@@ -9,9 +9,27 @@ import torch
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.continuity import connect_wind_chords
-from core.midi.voice_review.phrases import keep_wind_octaves
+from core.midi.voice_review.phrases import keep_wind_octaves, phrase_programs
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import _additions, _missing_winds, _resolve_programs, refine
+
+
+class RepeatedPitchTests(unittest.TestCase):
+    def test_repeated_key_does_not_recolor_interleaved_guitar(self):
+        # 钢琴连续重复同一键，漏掉最后一次。中间的拨弦没有键盘证据。
+        notes = np.array([
+            (i * 0.10, pitch, i * 0.10 + 0.09, 24, 0, 84)
+            for i, pitch in enumerate([42, 42, 42, 50, 53, 50, 53, 42])
+        ])
+        guide = notes[:3].copy()
+        guide[:, 3] = 0
+        confidence = np.zeros((len(notes), 16))
+        confidence[:, 0] = 0.35
+        confidence[:, 3] = 0.65
+        confidence[:3, 0] = 0.85
+        confidence[:3, 3] = 0.15
+        result = phrase_programs(notes, guide, confidence, confidence, confidence)
+        np.testing.assert_array_equal(result, [0, 0, 0, 24, 24, 24, 24, 0])
 
 
 class WindProgramTests(unittest.TestCase):

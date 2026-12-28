@@ -12,6 +12,7 @@ from .features import align
 
 # 钢琴、吉他和弦乐常被速写当作兜底音色，不据此合并其他声部。
 _DISTINCT_FAMILIES = {1, 2, 7, 8, 9, 10}
+_PHRASE_SUPPORT = 0.44
 
 
 def keep_wind_octaves(tracks, original, changed):
@@ -131,9 +132,14 @@ def phrase_programs(notes, guide, event, tone, phrase):
             if not len(moved):
                 continue
             program, count = Counter(programs[moved]).most_common(1)[0]
-            if count >= max(3, len(ids) * 0.44):
-                programs[ids] = program
-                continue
+            if count >= 3:
+                # 单音反复可能与另一声部交错。整句票数不足且证据只有一个音高时，
+                # 只在这个音高上补齐反复，避免新改色的邻音继续给别的声部投票。
+                if count < len(ids) * _PHRASE_SUPPORT and np.ptp(notes[moved, 1]) == 0:
+                    ids = ids[notes[ids, 1] == notes[moved[0], 1]]
+                if count >= len(ids) * _PHRASE_SUPPORT:
+                    programs[ids] = program
+                    continue
             for j in moved:
                 near = ids[
                     (abs(notes[ids, 0] - notes[j, 0]) <= 0.62)

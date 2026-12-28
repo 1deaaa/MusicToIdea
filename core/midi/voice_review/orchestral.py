@@ -7,6 +7,7 @@ import numpy as np
 import soundfile as sf
 import torch
 
+from ..recovery import PitchTimeline, has_onset, recovered_velocity
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import indexed_events, reassign
 from .features import align, candidates, stereo_view
@@ -283,6 +284,43 @@ def _supplement(notes, candidates, confidence, families):
             yield family, CanonicalNote(int(pitch), start, end, int(velocity))
 
 
+def _guide_gaps(notes, guide, candidates, confidence, occupied):
+    """速写与管弦模型都认同的声部，可以补入主谱没有覆盖的音区。"""
+    for track in np.unique(candidates[:, 4]):
+        ids = np.flatnonzero(candidates[:, 4] == track)
+        if len(ids) < 6:
+            continue
+        program = int(candidates[ids[0], 3])
+        family = program // 8
+        if family not in _DEFAULT or confidence[ids].mean(0).argmax() != family:
+            continue
+        line = guide[guide[:, 4] == track]
+        # 附近已有同一条旋律归到别的乐器时，避免在乐句中途插入新音色。
+        conflicts = [i for i, j in align(line, notes, .075).items()
+                     if notes[j, 3] // 8 != family]
+        part = []
+        for i in ids:
+            if confidence[i].argmax() != family or confidence[i, family] < .70:
+                continue
+            start, pitch, end, _, _, velocity = candidates[i]
+            if any(abs(line[j, 0] - start) < 1 and abs(line[j, 1] - pitch) < 12
+                   for j in conflicts):
+                continue
+            note = CanonicalNote(int(pitch), start, end, int(velocity))
+            if (not occupied.overlaps(note.pitch, start - .025, end + .025)
+                    and not has_onset(occupied.starts, note, .09)):
+                part.append(note)
+        # 反复出现的同一个泛音可能被两路同时认成缺音。
+        counts = Counter(n.pitch for n in part)
+        if len(counts) < 2:
+            continue
+        for n in part:
+            if counts[n.pitch] < 3 or counts[n.pitch] <= len(part) / 2:
+                # 原专轨没有独立起音作证，沿用补音的伴奏力度。
+                n.velocity = recovered_velocity(n, program, direct=False)
+                yield family, n
+
+
 @torch.inference_mode()
 def review_orchestra(tracks, notes, guide, original, path, log, cancel):
     """返回新谱。配器证据不足时交回常规复核器。"""
@@ -367,6 +405,17 @@ def review_orchestra(tracks, notes, guide, original, path, log, cancel):
         for family, note in _supplement(
             notes[left:right], c, confidence, families[left:right]
         ):
+            extra[family].append(note)
+    # 先保留原有补音。按整曲检查同音占用，跨过窗口的长音也不重复补。
+    existing = [n for t in result if not t.is_drum and not t.default_muted for n in t.notes]
+    occupied = PitchTimeline(existing + [n for part in extra.values() for n in part])
+    resolved = np.asarray(indexed_events(result), dtype=float)
+    for start, c, confidence in blocks:
+        if cancel:
+            cancel()
+        left, right = np.searchsorted(resolved[:, 0], [start - 1, start + 31])
+        local = guide[(guide[:, 0] >= start - 1) & (guide[:, 0] < start + 31)]
+        for family, note in _guide_gaps(resolved[left:right], local, c, confidence, occupied):
             extra[family].append(note)
     for family, part in extra.items():
         # 不同速写乐器归到同一族后，同音重复不得互相截断。

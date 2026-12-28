@@ -139,6 +139,24 @@ class BrassAdditionTests(unittest.TestCase):
         self.assertEqual(self.target(58), 0)
         self.assertEqual(self.target(56, protect=False), 0)
 
+    def test_conservative_brass_needs_a_clear_line(self):
+        def targets(program=56, source=56, confidence=.8, reed=50, protect=True, onset=1.):
+            parts = np.array([[onset, 65, onset + .1, source, 0, 80],
+                              [2., reed, 2.2, 65, 1, 80]])
+            extra = np.array([[2., 70, 2.2, program, 2, 80]])
+            return [row[3] for row in _additions(
+                parts, extra, np.array([confidence]), np.zeros(1), True,
+                protect_lines=protect)]
+
+        self.assertEqual(targets(), [0])
+        self.assertEqual(targets(57, 57), [0])
+        self.assertEqual(targets(60, 60), [])
+        self.assertEqual(targets(source=57), [])
+        self.assertEqual(targets(reed=67), [])
+        self.assertEqual(targets(confidence=.5), [])
+        self.assertEqual(targets(protect=False), [])
+        self.assertEqual(targets(onset=5.), [])
+
 
 class OrchestraGapTests(unittest.TestCase):
     def test_conflicts_long_tails_and_repeated_partials(self):

@@ -143,15 +143,21 @@ def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
         if not len(active):
             continue
         # 小号和长号常同拍齐奏，单按时间最近会把同一句拆到不同音色。
-        # 沿用本窗已经在演奏的同种铜管，缺席时仍由同族就近承接。
-        if protect_lines and not conservative and family == 7:
+        # 有人声或表情轨时，只补已有的小号和长号。圆号容易和低音簧管或弦乐混淆。
+        if protect_lines and family == 7:
             same = active[active[:, 3] == program]
+            if conservative:
+                if program not in (56, 57) or not len(same) or confidence[j] < 0.55:
+                    continue
+                reeds = b[b[:, 3] // 8 == 8]
+                if np.any((abs(reeds[:, 0] - start) < 0.25) & (abs(reeds[:, 1] - pitch) < 12)):
+                    continue
             if len(same):
                 active = same
+        elif conservative and family not in (0, 3, 8, 9):
+            continue
         nearest = active[np.argmin(abs(active[:, 0] - start))]
-        if conservative and (
-            family not in (0, 3, 8, 9) or abs(nearest[0] - start) >= 2
-        ):
+        if conservative and abs(nearest[0] - start) >= 2:
             continue
         near = b[b[:, 1] == pitch]
         if np.any(abs(near[:, 0] - start) <= 0.08):

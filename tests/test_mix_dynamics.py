@@ -52,6 +52,71 @@ class MixDynamicsTests(unittest.TestCase):
             sf.write(path, np.column_stack([x, -x]), 48000)
             np.testing.assert_allclose(mix._recording_power(path), np.full(550, 0.0625))
 
+    def test_vocal_fade_resets_before_next_note_and_ignores_recovering_dip(self):
+        power = np.ones(500)
+        power[10:20] = 0.01
+        power[30:51] = 0.01
+        voice = CanonicalTrack(
+            "主唱", role="vocals", control_changes=[CanonicalCC(7, 96, 0)],
+            notes=[CanonicalNote(60, 0, 1, 90), CanonicalNote(62, 1.2, 2, 90)],
+        )
+        with patch.object(mix, "_recording_power", return_value=power):
+            result = mix.shape_vocal_releases([voice], Path("voice.wav"))
+        self.assertIs(result[0].notes, voice.notes)
+        volume, *curve = result[0].control_changes
+        self.assertEqual(voice.control_changes, [volume])
+        self.assertEqual(curve[-1], CanonicalCC(11, 127, 1.18))
+        self.assertGreater(curve[0].time, 0.5)
+        values = [127] + [cc.value for cc in curve if cc.time < 1]
+        self.assertGreater(len(values), 1)
+        self.assertTrue(all(0 < a - b <= 12 for a, b in zip(values, values[1:])))
+        reset = [values[-1]] + [cc.value for cc in curve if cc.time > 1]
+        self.assertTrue(all(0 < b - a <= 12 for a, b in zip(reset, reset[1:])))
+        self.assertIs(mix.shape_vocal_releases(result, Path("voice.wav")), result)
+
+    def test_vocal_fade_protects_shared_channels_and_performance(self):
+        note = CanonicalNote(60, 0, 1, 90)
+        voice = CanonicalTrack("主唱", role="vocals", notes=[note])
+        power = np.ones(500)
+        power[25:51] = 0.01
+        with patch.object(mix, "_recording_power", return_value=power):
+            for tracks in (
+                [voice, voice],
+                [replace(voice, notes=[note, CanonicalNote(55, 0.3, 0.8, 60)])],
+                [replace(voice, notes=[note, CanonicalNote(62, 1.05, 1.4, 80)])],
+                [replace(voice, pitch_bends=[(0.5, 100)])],
+                [replace(voice, control_changes=[CanonicalCC(7, 64, 0.5)])],
+                [replace(voice, default_muted=True)],
+            ):
+                self.assertIs(mix.shape_vocal_releases(tracks, Path("v.wav")), tracks)
+
+    def test_exported_fade_only_targets_prepared_vocals(self):
+        from core.midi.exporter import (
+            export_canonical_tracks_to_midi, merge_midi_files, read_midi_score,
+        )
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            stem, merged = root / "vocals.mid", root / "merged.mid"
+            track = CanonicalTrack("主唱", program=65, notes=[CanonicalNote(60, 0, 1, 90)])
+            export_canonical_tracks_to_midi([track], stem)
+            source = stem.read_bytes()
+            power = np.ones(500)
+            power[25:51] = 0.01
+            for prepared in (False, True):
+                with patch.object(mix, "_recording_power", return_value=power):
+                    merge_midi_files(
+                        [("vocals", stem)], merged, prepared_stems=prepared,
+                        mix_audio_path=root / "mix.wav",
+                        stem_audio_paths={"vocals": root / "vocals.wav"},
+                    )
+                result = read_midi_score(merged)[0][0]
+                curve = [cc.value for cc in result.control_changes if cc.number == 11]
+                self.assertEqual(bool(curve), prepared)
+                if prepared:
+                    self.assertEqual(curve[-1], 127)
+                self.assertEqual(stem.read_bytes(), source)
+
     def test_power_estimate_distinguishes_bass_and_drum_hits(self):
         note = CanonicalNote(49, 0, 0.2, 100)
         track = CanonicalTrack("弦乐", program=48, notes=[note])

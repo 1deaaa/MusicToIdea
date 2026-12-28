@@ -1,4 +1,4 @@
-"""用未分离的原录音检查自动合奏中同一时刻的整体强弱。"""
+"""自动合谱的整体力度与独唱长音收尾。"""
 
 import logging
 from dataclasses import replace
@@ -6,7 +6,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .schema import CanonicalTrack
+from .schema import CanonicalCC, CanonicalTrack
 
 _FPS = 50
 _MAIN_DRUMS = (35, 36, 38, 40)
@@ -35,7 +35,7 @@ def _recording_power(path: Path) -> np.ndarray | None:
             return np.concatenate(blocks) if blocks else None
     except (OSError, sf.LibsndfileError) as exc:
         logging.getLogger(__name__).warning(
-            "无法读取合奏力度参考 %s，保留原力度：%s", path, exc
+            "无法读取力度参考 %s，保留原动态：%s", path, exc
         )
         return None
 
@@ -124,3 +124,65 @@ def balance_mix_dynamics(
         return replace(track, notes=notes)
 
     return [adjust(t) for t in tracks]
+
+
+def shape_vocal_releases(
+    tracks: list[CanonicalTrack], path: Path
+) -> list[CanonicalTrack]:
+    """在整体力度校准之后，按人声分轨的持续衰减写入 CC11。"""
+    from scipy.ndimage import gaussian_filter1d
+
+    voices = [
+        t for t in tracks
+        if t.role == "vocals" and t.notes and not t.is_drum and not t.default_muted
+    ]
+    if len(voices) != 1:
+        return tracks
+    voice = voices[0]
+    # 允许合谱阶段写入的起始通道音量，保护已有演奏控制。
+    if voice.pitch_bends or any(
+        c.number != 7 or c.time != 0 for c in voice.control_changes
+    ):
+        return tracks
+    power = _recording_power(path)
+    if power is None or not np.isfinite(power).all() or power.max() < 1e-10:
+        return tracks
+    level = 10 * np.log10(gaussian_filter1d(power, 0.04 * _FPS) + 1e-10)
+    floor = level.max() - 25
+    notes = sorted(voice.notes, key=lambda n: n.start)
+    controls = []
+    end = 0.0
+    for i, note in enumerate(notes):
+        previous_end, end = end, max(end, note.end)
+        # CC11 作用于整个通道。和声、连唱、释放后没有复位空间时都跳过。
+        if note.start < previous_end or note.end - note.start < 0.45:
+            continue
+        gap = notes[i + 1].start - note.end if i + 1 < len(notes) else float("inf")
+        if gap < 0.12:
+            continue
+        left, right = round(note.start * _FPS), round(note.end * _FPS)
+        if right >= len(level):
+            continue
+        body = level[left:right]
+        onset = np.percentile(body[2:9], 70)
+        if onset < floor or onset - np.median(body[-6:]) < 5:
+            continue
+        # 后面还会回升的低谷不跟随，避免把颤音变成音量抖动。
+        envelope = np.maximum.accumulate(body[::-1])[::-1]
+        last = 127
+        for frame in range(6, len(body), 2):
+            db = np.clip(0.65 * (envelope[frame] - onset), -10, 0)
+            value = max(last - 12, round(127 * 10 ** (db / 40)))
+            if last - value >= 3:
+                controls.append(CanonicalCC(11, value, (left + frame) / _FPS))
+                last = value
+        if last != 127:
+            # 音源在松键后仍有余响。按分贝匀速复位，防止尾响突然变大。
+            steps = min(127 - last, int(min(0.36, gap - 0.005) * _FPS))
+            for step in range(1, steps + 1):
+                value = round(last * (127 / last) ** (step / steps))
+                controls.append(CanonicalCC(11, value, note.end + step / _FPS))
+    if not controls:
+        return tracks
+    revised = replace(voice, control_changes=voice.control_changes + controls)
+    return [revised if t is voice else t for t in tracks]

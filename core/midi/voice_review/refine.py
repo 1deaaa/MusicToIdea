@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..piano_release import reviewable_piano
 from ..schema import CanonicalNote
 from .continuity import reconnect
 from .features import acoustic, align, candidates
@@ -137,6 +138,38 @@ def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
             continue
         accepted[pitch].append(start)
         yield start, pitch, max(start + 0.025, end), int(nearest[4]), vel
+
+
+def _bass_unisons(v, piano, bass_tracks, offset):
+    """找出两路均支持贝斯、钢琴只有弱短音的同音起奏。"""
+    if piano is None or not bass_tracks:
+        return
+    track, pedals = piano
+    b, guide = v["b"], v["g"]
+    keys = np.flatnonzero(b[:, 4] == track)
+    bass = np.flatnonzero(np.isin(b[:, 4], bass_tracks) & (b[:, 3] // 8 == 4))
+    if min(len(keys), len(bass)) < 6:
+        return
+    pairs = align(b[keys], b[bass], 0.065)
+    supported = align(b[keys], guide[guide[:, 3] // 8 == 4])
+    doubled = align(b[keys], guide[guide[:, 3] < 8])
+    ids = [i for i in pairs if i in supported and i not in doubled]
+    if len(ids) < 6:
+        return
+    # 起音后 20–90 毫秒。先要求整组钢琴分轨弱约 6 dB，再核实单音和基频。
+    levels = v["a"][keys[ids], :, 3:6].mean(axis=2, dtype=float)
+    gap = levels[:, 1] - levels[:, 3]
+    if np.median(gap[:, -1]) >= -np.log(2):
+        return
+    for i, diff in zip(ids, gap):
+        key, low = keys[i], bass[pairs[i]]
+        start, _, end = b[key, :3]
+        if diff[-1] >= -0.5 or diff[1] >= -1:
+            continue
+        if end - start >= min(0.4, b[low, 2] - b[low, 0]):
+            continue
+        if not any(start + offset < z and end + offset > a for a, z in pedals):
+            yield key, low
 
 
 def _block(v, model, conservative, piano_tracks):
@@ -334,6 +367,10 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     extra = defaultdict(list)
     moved = defaultdict(list)
     piano_tracks = [i for i, track in enumerate(tracks) if track.role == "piano"]
+    piano = reviewable_piano(tracks)
+    bass_tracks = [i for i, t in enumerate(tracks)
+                   if t.role == "bass" and not t.is_drum and not _expressive(t)]
+    rebalanced = set()
     guitar = (_guitar_support(baseline, tracks, guitar_cues)
               if guitar_cues and model.phrase is not None and not conservative else None)
     decisions = defaultdict(set)
@@ -353,6 +390,15 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         try:
             acoustic(v, paths, offset)
             out, mask, programs, added = _block(v, model, conservative, piano_tracks)
+            for key, low in _bass_unisons(v, piano, bass_tracks, offset):
+                if any(mask[i] or b[i, 4] in programs or out[i, 3] != b[i, 3] for i in (key, low)):
+                    continue
+                # 与合奏功率估计一致，最多补偿约 3 dB，避免把贝斯弱拍推成重拍。
+                velocity = out[low, 5]
+                power = velocity**4 + min(velocity, b[key, 5])**4
+                out[low, 5] = min(127, round(power**0.25))
+                mask[key] = True
+                rebalanced.update((int(b[key, 4]), int(b[low, 4])))
             if guitar is not None and mask.any():
                 start = np.searchsorted(baseline[:, 0], offset)
                 _protect_guitar_phrase(b, mask, guitar[start:start + len(b)])
@@ -381,7 +427,10 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     result = list(tracks)
     for i in sorted(decisions):
         t = tracks[i]
-        if not conservative:
+        if conservative and i in rebalanced:
+            # 保守模式只重分配同音，不执行全轨收尾或换色。
+            result[i] = replace(t, notes=kept[i])
+        elif not conservative:
             result[i] = replace(t, notes=_ordered(kept[i]))
             if i in changed:
                 result[i] = replace(

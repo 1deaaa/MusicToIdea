@@ -7,9 +7,40 @@ import numpy as np
 import torch
 
 from core.midi.recovery import PitchTimeline
-from core.midi.schema import CanonicalNote
+from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
-from core.midi.voice_review.refine import _additions
+from core.midi.voice_review.refine import _additions, refine
+
+
+class BassUnisonTests(unittest.TestCase):
+    def test_weak_doubles_keep_pedal_long_notes_and_confirmed_unisons(self):
+        from unittest.mock import Mock, patch
+
+        piano = CanonicalTrack("琴", role="piano", control_changes=[
+            CanonicalCC(67, 127, 31.), CanonicalCC(67, 0, 31.8)])
+        bass = CanonicalTrack("贝斯", program=32, role="bass")
+        for i in range(8):
+            t = 30. + i
+            piano.notes.append(CanonicalNote(40, t, t + (.5 if i == 2 else .1), 45))
+            bass.notes.append(CanonicalNote(40, t, t + .6, 60))
+        guide = [bass, CanonicalTrack("同奏", notes=[piano.notes[3]])]
+
+        def acoustic(v, paths, offset):
+            v["a"] = np.zeros((len(v["b"]), 5, 15, 32))
+            v["a"][:, 3] = 2.
+
+        def block(v, *args):
+            return v["b"].copy(), np.zeros(len(v["b"]), bool), {}, []
+
+        module = "core.midi.voice_review.refine"
+        with patch(module + ".acoustic", acoustic), patch(module + "._block", block):
+            kept, low, muted = refine([piano, bass], [], guide, [], Mock(), lambda _: None, None)
+        self.assertEqual([n.start for n in kept.notes], [31., 32., 33.])
+        self.assertEqual(kept.control_changes, piano.control_changes)
+        self.assertTrue(muted.default_muted)
+        self.assertEqual(len(muted.notes), 5)
+        self.assertEqual([n.velocity for n in low.notes], [64, 60, 60, 60, 64, 64, 64, 64])
+        self.assertEqual(bass.notes[0].velocity, 60)
 
 
 class BrassAdditionTests(unittest.TestCase):

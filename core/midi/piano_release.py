@@ -84,23 +84,34 @@ def _supported_release(wave, note, end):
             and np.median(power[13:]) > attack * 10 ** (-7 / 10))
 
 
+def reviewable_piano(tracks):
+    """只复核唯一的普通钢琴专轨，返回轨号和需要避开的弱音踏板区间。"""
+    sources = [i for i, t in enumerate(tracks) if not t.is_drum and t.role == "piano" and t.notes]
+    if len(sources) != 1:
+        return None
+    index = sources[0]
+    source = tracks[index]
+    if (source.default_muted or source.pitch_bends or source.program != 0
+            or any(c.number != 67 for c in source.control_changes)):
+        return None
+    pedals = _extract_pedal_intervals(source.control_changes, cc_number=67, threshold=1,
+                                      fallback_end=max(n.end for n in source.notes) + .5)
+    return index, pedals
+
+
 def repair_piano_releases(tracks, mix, sketch, palette, load_piano):
     """根据钢琴分轨复核松键，保护连击间隙、踏板和已有表情。"""
     if palette.mode != "auto" or not mix:
         return tracks
-    sources = [t for t in tracks if not t.is_drum and t.role == "piano" and t.notes]
-    if len(sources) != 1:
+    piano = reviewable_piano(tracks)
+    if piano is None:
         return tracks
-    source = sources[0]
-    if (source.default_muted or source.pitch_bends or source.program != 0
-            or any(c.number != 67 for c in source.control_changes)):
-        return tracks
+    index, pedals = piano
+    source = tracks[index]
     guide = [n for t in sketch if not t.is_drum and not t.default_muted and 0 <= t.program < 8 for n in t.notes]
     if not guide:
         return tracks
     notes = source.notes
-    pedals = _extract_pedal_intervals(source.control_changes, cc_number=67, threshold=1,
-                                      fallback_end=max(n.end for n in notes) + .5)
     candidates = [(i, end) for i, end in _release_candidates(notes, mix, guide)
                   if not any(notes[i].start < b and max(end, notes[i].end) > a for a, b in pedals)]
     if not candidates:

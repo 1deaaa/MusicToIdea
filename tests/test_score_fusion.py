@@ -11,6 +11,7 @@ from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score, restore_string_unisons
 from core.midi.wind_fusion import (
+    _split_sax_line,
     complete_brass,
     extend_alto_solo,
     recover_missing_woodwinds,
@@ -181,6 +182,25 @@ class FragmentedSaxTests(unittest.TestCase):
             (self.parts, [self.sax], Palette("family", ("管乐",))),
         ):
             self.assertIs(restore_woodwind_phrases(parts, self.notes, guide, palette), parts)
+
+
+class SaxAndTrumpetTests(unittest.TestCase):
+    def split(self, pitches, guide, solo=()):
+        notes = [Note(p, 1, 1.2, 80) for p in pitches]
+        sax = Track("萨克斯", 66, notes=[Note(p, 1, 1.2, 84) for p in solo])
+        brass = Track("小号", 56, notes=[Note(p, 1.02, 1.2, 84) for p in guide])
+        return _split_sax_line(
+            [(64, n) for n in notes], {0: 64}, sax, [sax, brass], Track("小号", 56)
+        )
+
+    def test_dense_trumpet_needs_distinct_chord_tones(self):
+        guide = [60, 61, 64, 65, 67, 72]
+        line, chord = self.split([60, 64, 67, 70], guide)
+        self.assertEqual([n.pitch for n in chord], [60, 64, 67])
+        self.assertEqual([n.pitch for n in line], [70])
+        for notes in ([60], [60, 64], [60, 64, 72], [60, 61, 64]):
+            self.assertFalse(self.split(notes, guide)[1])
+        self.assertFalse(self.split([60, 64, 67], guide, solo=[67])[1])
 
 
 class AltoContinuationTests(unittest.TestCase):

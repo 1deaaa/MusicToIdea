@@ -659,10 +659,15 @@ def _split_sax_line(rows, chosen, solo, sketch, trumpet):
     attacks = [n.start for n in possible]
     ends = {}
     for n in possible:
-        # 速写一次给出密集半音簇时，单个音高的命中不足以证明小号齐奏。
-        if bisect_right(times, n.start + .08) - bisect_left(times, n.start - .08) > 4:
-            continue
         nearby = possible[bisect_left(attacks, n.start - .05):bisect_right(attacks, n.start + .05)]
+        # 速写密集时要求分轨在更窄的起音窗口内也支持完整和弦。
+        # 同音重击、八度加倍和挤在一起的半音不能单独证明是小号。
+        if bisect_right(times, n.start + .08) - bisect_left(times, n.start - .08) > 4:
+            common = {m.pitch for m in nearby if has_onset(brass, m, .035)}
+            if n.pitch not in common or len({p % 12 for p in common}) < 3:
+                continue
+            if any(p + 1 in common for p in common):
+                continue
         if n.start >= ends.get(n.pitch, 0.) and any(m.pitch != n.pitch for m in nearby):
             chords.append(n)
             ends[n.pitch] = n.end

@@ -2,11 +2,14 @@
 
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Sequence
+from dataclasses import replace
+from itertools import pairwise
+from statistics import median
 
 import numpy as np
 
-from .schema import CanonicalNote
-
+from .accompaniment import pair_onsets
+from .schema import CanonicalNote, CanonicalTrack
 
 VOCAL_ROLES = frozenset({"vocals", "lead_vocals", "backing_vocals"})
 
@@ -36,6 +39,104 @@ def vocal_onset_groups(notes: Iterable[CanonicalNote]) -> list[list[CanonicalNot
         if not any(n.pitch == note.pitch for n in groups[-1]):
             groups[-1].append(note)
     return groups
+
+
+def _lower_interval(high, low):
+    return 3 <= high.pitch - low.pitch <= 5
+
+
+def vocal_bleed_anchors(notes: Sequence[CanonicalNote]) -> Sequence[CanonicalNote]:
+    """总人声的响度主要来自主唱，不能据此认定较轻的下声部盖住了同音伴奏。"""
+    ordered = sorted(notes, key=lambda n: n.start)
+    starts = [n.start for n in ordered]
+    lead = []
+    for n in ordered:
+        left = bisect_left(starts, n.start - .08)
+        right = bisect_right(starts, n.start)
+        if any(_lower_interval(v, n) and v.end >= n.end and n.velocity <= .7 * v.velocity
+               for v in ordered[left:right]):
+            continue
+        # 仍有独立复音时，不能假设整轨只有一个主唱。
+        if lead and lead[-1].end > n.start:
+            return notes
+        lead.append(n)
+    return lead
+
+
+def _duet_strength(wave, high, low):
+    """在共同发声的中段找两个音各自的谱峰，避开换字的瞬态。"""
+    start, end = max(high.start, low.start), min(high.end, low.end)
+    sr = 16000
+    center = round((start + end) * sr / 2)
+    half = round(min(.05, (end - start) * .45) * sr)
+    frame = wave[center - half:center + half]
+    if len(frame) < .07 * sr or np.max(np.abs(frame)) < 1e-5:
+        return 0.
+    spectrum = np.abs(np.fft.rfft(frame * np.hanning(len(frame)), 4096))
+    peak = spectrum.max()
+
+    def strength(pitch):
+        fundamental = 440 * 2 ** ((pitch - 69) / 12) * 4096 / sr
+        best = 0.
+        for harmonic in (1, 2, 3):
+            k = harmonic * fundamental
+            radius = max(2, k * .034)
+            left, right = round(k - radius), round(k + radius)
+            if left < 3 or right + 3 >= len(spectrum):
+                continue
+            value = spectrum[left:right + 1].max()
+            if value >= 1.2 * max(spectrum[left - 3], spectrum[right + 3]):
+                best = max(best, value)
+        return best
+
+    return min(strength(high.pitch), strength(low.pitch)) / max(peak, 1e-8)
+
+
+def lower_harmonies(track: CanonicalTrack, candidates, wave_16k) -> list[CanonicalNote]:
+    """主旋律稳定时，只保留与它同起同收、连续同行的下方和声。"""
+    from .postprocess import in_instrument_range
+
+    lead = track.notes
+    if not lead or any(a.end > b.start for a, b in pairwise(lead)):
+        return []
+    groups = vocal_onset_groups(candidates)
+    lower = {}
+    for group in groups:
+        if len(group) == 2:
+            low, high = sorted(group, key=lambda n: n.pitch)
+            if _lower_interval(high, low) and abs(high.end - low.end) < .14:
+                lower[id(high)] = low
+    if not lower:
+        return []
+    pairs = pair_onsets(lead, [n for group in groups for n in group], .08)
+    if len(pairs) * 3 < len(lead) * 2:
+        return []
+
+    phrases = []
+    previous = None
+    for i, guide in sorted(pairs.items()):
+        high, low = lead[i], lower.get(id(guide))
+        if low is None or abs(high.start - low.start) > .08 or abs(high.end - low.end) > .14:
+            continue
+        start, end = max(high.start, low.start), min(high.end, low.end)
+        if end - start < .09:
+            continue
+        if previous is None or i != previous + 1 or high.start - lead[previous].end > .65:
+            phrases.append([])
+        phrases[-1].append((high, replace(low, start=start, end=end)))
+        previous = i
+
+    additions = []
+    for phrase in phrases:
+        if len({high.pitch for high, _ in phrase}) < 3:
+            continue
+        if not all(in_instrument_range(track.program, low.pitch) for _, low in phrase):
+            continue
+        if median(_duet_strength(wave_16k, high, low) for high, low in phrase) < .2:
+            continue
+        # 只在主音内部补较轻的下声部，保留主唱原来的力度、时值和整轨音色。
+        additions.extend(replace(low, velocity=round(.62 * high.velocity)) for high, low in phrase)
+    return additions
 
 
 def resolve_vocal_phrases(

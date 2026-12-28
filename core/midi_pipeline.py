@@ -1034,7 +1034,7 @@ def transcribe_vocals_game(
     # 先完成 GAME 推理并释放 ONNX 会话，再启动独立复音检测。
     del enc, seg, est, dur2bd, bd2dur
     if choir_weights is not None:
-        from core.midi.choir import audible_candidates, resolve_vocal_phrases
+        from core.midi.choir import audible_candidates, lower_harmonies, resolve_vocal_phrases
         from core.midi.mix_evidence import detect_notes
 
         mono = vocal_track.notes
@@ -1042,15 +1042,25 @@ def transcribe_vocals_game(
         candidates = detect_notes(wave_16k, choir_weights)
         if len(mono) < 2 and mix_reference is not None:
             candidates = audible_candidates(candidates, wave_16k, mix_reference.channels[0])
+        candidates = list(candidates)
         vocal_track.notes = resolve_vocal_phrases(mono, candidates)
         if vocal_track.notes != mono:
-            vocal_track.name = "Vocals (GAME + Dettato)"
             vocal_track.source_engine = "game+dettato"
             if log_cb:
                 log_cb(f"    [合唱复核] {len(mono)} 个单旋律音符 → {len(vocal_track.notes)} 个声部音符")
     vocal_track = estimate_harmonic_velocities(vocal_track, wave, sr, min_vel=48, max_vel=115)
     vocal_track = sanitize_track_notes(vocal_track)
     vocal_track.program = match_vocal_program(vocal_track, wave, sr, log_cb)
+    # 先完成单旋律力度和音色匹配，避免双声部触发整轨的合唱音色。
+    if choir_weights is not None and vocal_track.source_engine == "game":
+        harmony = lower_harmonies(vocal_track, candidates, wave_16k)
+        if harmony:
+            vocal_track.notes = sorted(vocal_track.notes + harmony, key=lambda n: (n.start, n.pitch))
+            vocal_track.source_engine = "game+dettato"
+            if log_cb:
+                log_cb(f"    [人声] 保留主唱，在双声部乐句中接回 {len(harmony)} 个下方和声音符")
+    if vocal_track.source_engine == "game+dettato":
+        vocal_track.name = "Vocals (GAME + Dettato)"
 
     grid = tempo_grid
     if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:

@@ -4,11 +4,16 @@ import unittest
 
 import numpy as np
 
-from core.midi.choir import resolve_vocal_phrases
+from core.midi.choir import lower_harmonies, resolve_vocal_phrases, vocal_bleed_anchors
 from core.midi.percussion import combine_kit, kit_coverage
-from core.midi.postprocess import _drum_attack_count, assign_section_programs, apply_multistem_mix_intelligence
-from core.midi.vocal_timbre import match_vocal_program
+from core.midi.postprocess import (
+    _drum_attack_count,
+    apply_multistem_mix_intelligence,
+    assign_section_programs,
+    suppress_residual_stem_bleed_notes,
+)
 from core.midi.schema import CanonicalNote, CanonicalTrack
+from core.midi.vocal_timbre import match_vocal_program
 
 
 def note(key, time):
@@ -16,6 +21,43 @@ def note(key, time):
 
 
 class EnsembleTests(unittest.TestCase):
+    def test_lower_harmony_needs_two_audible_voices_over_a_phrase(self):
+        lead = [note(p, i * .3) for i, p in enumerate((67, 69, 71, 72))]
+        lower = [note(n.pitch - 4, n.start) for n in lead]
+        track = CanonicalTrack("主唱", 40, notes=lead)
+
+        def signal(notes):
+            wave = np.zeros(20000)
+            for n in notes:
+                start = round(n.start * 16000)
+                freq = 440 * 2 ** ((n.pitch - 69) / 12)
+                wave[start:start + 4000] = np.sin(np.arange(4000) * freq * 2 * np.pi / 16000)
+            return wave
+
+        solo = signal(lead)
+        wave = solo + .5 * signal(lower)
+        candidates = lead + lower
+        result = lower_harmonies(track, candidates, wave)
+        self.assertEqual([n.pitch for n in result], [n.pitch for n in lower])
+        self.assertTrue(all(0 < n.velocity < 77 for n in result))
+        self.assertEqual(track.notes, lead)
+        self.assertEqual(lower_harmonies(track, candidates, solo), [])
+        self.assertEqual(lower_harmonies(track, lower, wave), [])
+        self.assertEqual(lower_harmonies(track, lead + lower[:2], wave), [])
+        self.assertEqual(lower_harmonies(track, candidates + [note(58, .3)], wave), [])
+        self.assertEqual(lower_harmonies(track, candidates, np.zeros(0)), [])
+
+    def test_quiet_lower_voice_cannot_suppress_a_sustained_string(self):
+        high = note(71, 1)
+        low = CanonicalNote(67, 1.02, 1.23, 48)
+        voices = CanonicalTrack("人声", 65, notes=[low, high], role="vocals")
+        sustain = CanonicalNote(67, .99, 2.38, 80)
+        strings = CanonicalTrack("弦乐", 48, notes=[sustain, note(71, 1)])
+        result = suppress_residual_stem_bleed_notes([voices, strings])
+        self.assertEqual(result[1].notes, [sustain])
+        choir = [high, low, note(64, 1)]
+        self.assertEqual(vocal_bleed_anchors(choir), choir)
+
     def test_solo_stays_intact_despite_octave_aliases(self):
         mono = [note(60 + i, i) for i in range(6)]
         doubled = mono + [note(72 + i, i) for i in range(6)]

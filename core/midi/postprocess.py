@@ -18,7 +18,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
-from core.midi.choir import VOCAL_ROLES
+from core.midi.choir import VOCAL_ROLES, vocal_bleed_anchors
 from core.midi.instrumentation import Palette
 from core.midi.solo_dynamics import match_bass_dynamics
 from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
@@ -1980,7 +1980,8 @@ def suppress_residual_stem_bleed_notes(
     for tr in tracks:
         if tr.is_drum or tr.default_muted or tr.role not in core_roles:
             continue
-        for n in tr.notes:
+        anchors = vocal_bleed_anchors(tr.notes) if tr.role == "vocals" else tr.notes
+        for n in anchors:
             core_by_pitch.setdefault(int(n.pitch), []).append((float(n.start), float(n.end)))
     for ivs in core_by_pitch.values():
         ivs.sort()

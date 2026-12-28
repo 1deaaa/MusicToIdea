@@ -12,6 +12,21 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_crash_keeps_hits_and_uses_the_tail_to_check_loud_accents(self):
+        time = np.arange(8820) / 44100
+        strike = np.sin(2 * np.pi * 10000 * time)
+        short = np.where(time < .08, strike, .05 * strike)
+        wave = np.concatenate([short, strike] + [strike] * 13 + [short])
+        notes = [CanonicalNote(49, i / 5, i / 5 + .1, 110 if i < 10 else 70) for i in range(16)]
+        notes.extend([CanonicalNote(35, 0, .1, 112), CanonicalNote(49, 0, .1, 120)])
+        result = balance_kit_dynamics(notes, wave, range(17))
+        self.assertEqual(result[0], CanonicalNote(49, 0, .1, 93))
+        self.assertEqual(result[1:], notes[1:])
+        self.assertEqual(notes[0].velocity, 110)
+        steady = [CanonicalNote(49, n.start, n.end, 110) for n in notes[:16]]
+        self.assertEqual(balance_kit_dynamics(steady, wave, range(16)), steady)
+        self.assertEqual(balance_kit_dynamics(notes, np.zeros_like(wave), range(16)), notes)
+
     def test_relative_cymbal_dynamics_keep_accents_and_other_instruments(self):
         # 相同力度的底鼓上，闭镲第一击偏轻，第二击偏响。
         time = np.arange(4410) / 44100

@@ -60,27 +60,50 @@ def balance_cymbals(notes: list[CanonicalNote], detected: list[CanonicalNote]) -
     return result
 
 
+def _crash_velocities(wave, times, velocity, attack, floor):
+    """同击的鼓声会抬高力度，结合起音和尾响，只减轻相对过响的重镲。"""
+    # 原轨强弱接近时，不凭其他鼓件和伴奏泄漏造成的差异改写重音。
+    if np.ptp(np.percentile(velocity, [10, 90])) < 20:
+        return velocity
+    tail, _ = cymbal_peaks(wave, times + .08)
+    if not np.isfinite(tail).all() or np.median(tail) < floor:
+        return velocity
+
+    center = np.median(velocity)
+    observed = .5 * (attack - np.median(attack) + tail - np.median(tail))
+    expected = 40 * np.log10(np.maximum(velocity, 1) / max(center, 1))
+    # 允许 1 dB 偏差，最多回收 3 dB，不再削弱本已偏轻的击打。
+    gain = np.clip(.6 * (observed - expected + 1), -3, 0)
+    complete = (times >= 0) & (times + .16 <= len(wave) / 44100)
+    return np.where(complete & (velocity >= center), np.rint(velocity * 10 ** (gain / 40)), velocity)
+
+
 def balance_kit_dynamics(notes: list[CanonicalNote], wave: np.ndarray,
                          kit_indices: Sequence[int]) -> list[CanonicalNote]:
-    """闭镲和 Ride 各自校准强弱。跨分段共用基准，跳过管弦打击乐分支。"""
+    """分别校准闭镲、Ride 和重镲。跨分段共用基准，跳过管弦打击乐分支。"""
     result = list(notes)
-    for pitch in (42, 51):
+    for pitch in (42, 51, 49):
         indices = [i for i in kit_indices if notes[i].pitch == pitch]
         if len(indices) < 16:
             continue
-        high, full = cymbal_peaks(wave, [notes[i].start for i in indices])
+        times = np.array([notes[i].start for i in indices])
+        high, full = cymbal_peaks(wave, times)
         center = np.median(high)
         # 高频缺失、底噪占主导或输入异常时，不根据微小起伏改写力度。
-        if not np.isfinite(high).all() or center < max(-35, np.median(full) - 45):
+        floor = max(-35, np.median(full) - 45)
+        if not np.isfinite(high).all() or center < floor:
             continue
         velocity = np.array([notes[i].velocity for i in indices])
-        median = np.median(velocity)
-        # 以振幅近似正比于力度平方估算相对变化，保留模型原有的部分强弱差。
-        target = median * 10 ** (np.clip(high - center, -18, 12) / 40)
-        # 回升只限偏轻的击打，避免把疑似串音变成重音。
-        boost = np.clip(median - velocity, 0, 6)
-        delta = np.clip(.6 * (target - velocity), -16, boost)
-        for i, value in zip(indices, np.rint(velocity + delta).astype(int)):
+        if pitch == 49:
+            adjusted = _crash_velocities(wave, times, velocity, high, floor)
+        else:
+            median = np.median(velocity)
+            # 以振幅近似正比于力度平方估算相对变化，保留模型原有的部分强弱差。
+            target = median * 10 ** (np.clip(high - center, -18, 12) / 40)
+            # 回升只限偏轻的击打，避免把疑似串音变成重音。
+            boost = np.clip(median - velocity, 0, 6)
+            adjusted = np.rint(velocity + np.clip(.6 * (target - velocity), -16, boost))
+        for i, value in zip(indices, adjusted):
             if value != notes[i].velocity:
                 result[i] = replace(notes[i], velocity=int(value))
     return result

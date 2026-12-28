@@ -7,8 +7,9 @@ import numpy as np
 
 from ..accompaniment import pair_onsets
 from ..piano_release import reviewable_piano
-from ..schema import CanonicalNote
-from .continuity import reconnect
+from ..recovery import PitchTimeline, has_onset, recovered_velocity
+from ..schema import CanonicalNote, CanonicalTrack
+from .continuity import connect_wind_chords, reconnect
 from .features import acoustic, align, candidates
 from .phrases import fragment_programs, phrase_programs
 from .repeats import sync_repeats
@@ -268,7 +269,7 @@ def _block(v, model, conservative, piano_tracks):
             protect_lines=phrase is not None,
         )
     )
-    return out, hidden, changed, additions
+    return out, hidden, changed, additions, confidence[n:]
 
 
 def _note(row, offset):
@@ -286,6 +287,41 @@ def _ordered(notes):
             n.end = max(n.start + 0.001, next_hit[n.pitch] - 0.005)
         next_hit[n.pitch] = n.start
     return notes
+
+
+def _missing_winds(result, blocks):
+    """速写和混音支持一组独立起音时，才给缺失的管乐声部开轨。"""
+    if not blocks:
+        return []
+    active = [n for t in result if not t.is_drum and not t.default_muted for n in t.notes]
+    occupied = PitchTimeline(active)
+    restored = defaultdict(list)
+    for offset, rows, scores, raw in blocks:
+        for track in np.unique(rows[:, 4]):
+            ids = np.flatnonzero(rows[:, 4] == track)
+            if len(ids) < 6:
+                continue
+            program = int(rows[ids[0], 3])
+            strong = rows[ids[scores[ids] >= .4]]
+            part = []
+            for i, j in align(strong, raw, .06).items():
+                if raw[j, 3] < .5:
+                    continue
+                n = _note(strong[i], offset)
+                if has_onset(occupied.starts, n, .09) or occupied.overlaps(
+                    n.pitch, n.start - .025, n.end + .025
+                ):
+                    continue
+                n.velocity = recovered_velocity(n, program, direct=False)
+                part.append(n)
+            # 零星缺音不能证明整条声部缺失。反复的单音也可能来自泛音。
+            if len(part) < max(6, len(ids) / 3) or len({n.pitch for n in part}) < 3:
+                continue
+            restored[program].extend(part)
+            active.extend(part)
+            occupied = PitchTimeline(active)
+    return [CanonicalTrack(f"管乐补音 GM {gm + 1}", gm, role="recovered", notes=_ordered(part))
+            for gm, part in restored.items()]
 
 
 def _expressive(t):
@@ -403,6 +439,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     guitar = (_guitar_support(baseline, tracks, guitar_cues)
               if guitar_cues and model.phrase is not None and not conservative else None)
     decisions = defaultdict(set)
+    missing_winds = {7, 8} - {t.program // 8 for t in tracks if not t.is_drum}
+    wind_blocks = []
     for offset in range(0, int(baseline[-1, 0]) + 1, 30):
         if cancel:
             cancel()
@@ -418,7 +456,12 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         v = candidates(b, g, m)
         try:
             acoustic(v, paths, offset)
-            out, mask, programs, added = _block(v, model, conservative, piano_tracks)
+            out, mask, programs, added, scores = _block(v, model, conservative, piano_tracks)
+            if missing_winds and not conservative and model.phrase is not None:
+                c = v["c"]
+                missing = np.isin(c[:, 3] // 8, list(missing_winds))
+                if missing.any():
+                    wind_blocks.append((offset, c[missing], scores[missing], m))
             for key, low in _bass_unisons(v, piano, bass_tracks, offset):
                 if any(mask[i] or b[i, 4] in programs or out[i, 3] != b[i, 3] for i in (key, low)):
                     continue
@@ -502,7 +545,13 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         else:
             if split:
                 log(f"    [声部复核] 从混合轨分出 {split} 个弦乐或键盘音")
+    winds = _missing_winds(result, wind_blocks)
+    result.extend(winds)
+    connected = connect_wind_chords(result, guide, winds)
+    if connected:
+        log(f"    [声部复核] 接回管乐和弦 {connected} 音")
+    added_count = sum(map(len, extra.values())) + sum(len(t.notes) for t in winds)
     log(
-        f"    [声部复核] 补入 {sum(map(len, extra.values()))} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"
+        f"    [声部复核] 补入 {added_count} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"
     )
     return result

@@ -144,6 +144,32 @@ def reconnect(tracks, guide, cancel):
     return reassign(tracks, events, chosen)
 
 
+def connect_wind_chords(tracks, guide, winds):
+    """只接回和新补管乐同拍、同音区且速写也认领的伴奏音。"""
+    if not winds:
+        return 0
+    events = indexed_events(tracks)
+    notes = np.asarray(events, dtype=float)
+    votes = defaultdict(set)
+    for wind in winds:
+        anchors = np.array([(n.start, n.pitch) for n in wind.notes])
+        line = guide[guide[:, 3] == wind.program]
+        # 只匹配补音所在的窗口，避免长曲同音匹配矩阵过大。
+        for block in np.unique(anchors[:, 0] // 30):
+            start = block * 30
+            lo, hi = np.searchsorted(notes[:, 0], [start, start + 30])
+            local = line[(line[:, 0] >= start) & (line[:, 0] < start + 30)]
+            for i, j in align(local, notes[lo:hi], .07).items():
+                t, pitch = local[i, :2]
+                source = tracks[events[lo + j][4]]
+                if source.role != "other" or source.program // 8 in (4, wind.program // 8):
+                    continue
+                if np.any((abs(anchors[:, 0] - t) < .15) & (abs(anchors[:, 1] - pitch) < 12)):
+                    votes[lo + j].add(wind.program)
+    chosen = {i: next(iter(v)) for i, v in votes.items() if len(v) == 1}
+    return reassign(tracks, events, chosen)
+
+
 def reassign(tracks, events, chosen):
     """过滤可能合并齐奏的建议，再修改新谱中的轨道。"""
     if not chosen:

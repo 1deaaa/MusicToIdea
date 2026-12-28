@@ -8,11 +8,42 @@ import torch
 
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
+from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
-from core.midi.voice_review.refine import _additions, _resolve_programs, refine
+from core.midi.voice_review.refine import _additions, _missing_winds, _resolve_programs, refine
 
 
 class WindProgramTests(unittest.TestCase):
+    def test_wind_chord_keeps_distant_notes_and_dedicated_parts(self):
+        wind = CanonicalTrack("小号", 56, role="recovered", notes=[CanonicalNote(67, 2., 2.2)])
+        other = CanonicalTrack("伴奏", 16, notes=[
+            CanonicalNote(63, 2., 2.2), CanonicalNote(40, 2., 2.2),
+            CanonicalNote(65, 3., 3.2)])
+        keys = CanonicalTrack("钢琴", 0, role="piano", notes=[CanonicalNote(70, 2., 2.2)])
+        tracks = [wind, other, keys]
+        guide = np.array([[n.start, n.pitch, n.end, 56, 0, 80]
+                          for n in other.notes + keys.notes])
+        self.assertEqual(connect_wind_chords(tracks, guide, [wind]), 1)
+        self.assertEqual([n.pitch for n in tracks[1].notes], [40, 65])
+        self.assertEqual(tracks[-1].program, 56)
+        self.assertEqual(tracks[-1].notes, [other.notes[0]])
+
+    def test_missing_section_respects_held_pitch_and_mix_evidence(self):
+        # 上一窗的长音仍在响，另一路没有确认最后一个起音。
+        held = CanonicalTrack("弦乐", 48, notes=[CanonicalNote(60, 29., 30.7)])
+        guide = np.array([[i * .2, 60 + i, i * .2 + .1, 56, 1, 90]
+                          for i in range(8)])
+        mix = guide[:, :4].copy()
+        mix[:, 3] = .8
+        mix[-1, 3] = .1
+        block = (30, guide, np.full(8, .6), mix)
+        added, = _missing_winds([held], [block, block])
+        self.assertEqual(added.program, 56)
+        self.assertEqual([n.pitch for n in added.notes], list(range(61, 67)))
+        self.assertTrue(all(n.start > 30. and n.velocity < 90 for n in added.notes))
+        mix[1, 3] = .1
+        self.assertFalse(_missing_winds([held], [block]))
+
     def test_abstention_conflict_and_unison(self):
         phrase = [CanonicalNote(60, i, i + .2) for i in range(16)]
         sax = CanonicalTrack("萨克斯", 64, notes=phrase)
@@ -46,7 +77,7 @@ class BassUnisonTests(unittest.TestCase):
             v["a"][:, 3] = 2.
 
         def block(v, *args):
-            return v["b"].copy(), np.zeros(len(v["b"]), bool), {}, []
+            return v["b"].copy(), np.zeros(len(v["b"]), bool), {}, [], np.zeros(len(v["c"]))
 
         module = "core.midi.voice_review.refine"
         with patch(module + ".acoustic", acoustic), patch(module + "._block", block):

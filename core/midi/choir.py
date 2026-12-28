@@ -93,7 +93,7 @@ def _duet_strength(wave, high, low):
 
 
 def lower_harmonies(track: CanonicalTrack, candidates, wave_16k) -> list[CanonicalNote]:
-    """主旋律稳定时，只保留与它同起同收、连续同行的下方和声。"""
+    """主旋律稳定时保留同起同收的下方和声，允许乐句中间缺一个字。"""
     from .postprocess import in_instrument_range
 
     lead = track.notes
@@ -101,8 +101,11 @@ def lower_harmonies(track: CanonicalTrack, candidates, wave_16k) -> list[Canonic
         return []
     groups = vocal_onset_groups(candidates)
     lower = {}
+    crowded = []
     for group in groups:
-        if len(group) == 2:
+        if len(group) > 2:
+            crowded.append(group[0].start)
+        elif len(group) == 2:
             low, high = sorted(group, key=lambda n: n.pitch)
             if _lower_interval(high, low) and abs(high.end - low.end) < .14:
                 lower[id(high)] = low
@@ -123,20 +126,42 @@ def lower_harmonies(track: CanonicalTrack, candidates, wave_16k) -> list[Canonic
             continue
         if previous is None or i != previous + 1 or high.start - lead[previous].end > .65:
             phrases.append([])
-        phrases[-1].append((high, replace(low, start=start, end=end)))
+        phrases[-1].append((i, replace(low, start=start, end=end)))
         previous = i
 
-    additions = []
-    for phrase in phrases:
-        if len({high.pitch for high, _ in phrase}) < 3:
-            continue
+    additions = {}
+
+    def accept(phrase, *, across_gap=False):
+        if across_gap and all(i in additions for i, _ in phrase):
+            return
+        if len({lead[i].pitch for i, _ in phrase}) < 3:
+            return
         if not all(in_instrument_range(track.program, low.pitch) for _, low in phrase):
+            return
+        strengths = [_duet_strength(wave_16k, lead[i], low) for i, low in phrase]
+        if median(strengths) < .2:
+            return
+        scale = .52 if across_gap else .62
+        for (i, low), strength in zip(phrase, strengths):
+            # 跨缺口时不能仅靠另一侧的强和声带入只有微弱旁瓣的音。
+            if i in additions or (across_gap and strength < .05):
+                continue
+            additions[i] = replace(low, velocity=round(scale * lead[i].velocity))
+
+    for phrase in phrases:
+        accept(phrase)
+    # 只核对相邻两段，不跨越密集合唱，也不在缺口处凭空补音。
+    # 靠两侧共同确认的和声再轻一些，不改动已独立成立的乐句。
+    for left, right in pairwise(phrases):
+        i, j = left[-1][0], right[0][0]
+        if j != i + 2 or lead[j].start - lead[i].end > .65:
             continue
-        if median(_duet_strength(wave_16k, high, low) for high, low in phrase) < .2:
+        gap = lead[i + 1].start
+        index = bisect_left(crowded, gap - .08)
+        if index < len(crowded) and crowded[index] <= gap + .08:
             continue
-        # 只在主音内部补较轻的下声部，保留主唱原来的力度、时值和整轨音色。
-        additions.extend(replace(low, velocity=round(.62 * high.velocity)) for high, low in phrase)
-    return additions
+        accept(left + right, across_gap=True)
+    return [additions[i] for i in sorted(additions)]
 
 
 def resolve_vocal_phrases(

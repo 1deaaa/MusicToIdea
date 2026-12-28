@@ -46,6 +46,13 @@ class EnsembleTests(unittest.TestCase):
         self.assertEqual(lower_harmonies(track, lead + lower[:2], wave), [])
         self.assertEqual(lower_harmonies(track, candidates + [note(58, .3)], wave), [])
         self.assertEqual(lower_harmonies(track, candidates, np.zeros(0)), [])
+        # 中间漏掉一个和声时，保留两边有证据的音，缺口本身仍是独唱。
+        sides = [lower[0], *lower[2:]]
+        joined = lower_harmonies(track, lead + sides, solo + .5 * signal(sides))
+        self.assertEqual([n.pitch for n in joined], [n.pitch for n in sides])
+        self.assertTrue(all(n.velocity < result[0].velocity for n in joined))
+        silent = lower_harmonies(track, lead + sides, solo + .5 * signal(lower[2:]))
+        self.assertNotIn(lower[0].pitch, [n.pitch for n in silent])
 
     def test_quiet_lower_voice_cannot_suppress_a_sustained_string(self):
         high = note(71, 1)

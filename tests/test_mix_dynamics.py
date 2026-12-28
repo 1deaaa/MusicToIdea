@@ -14,6 +14,18 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class MixDynamicsTests(unittest.TestCase):
+    def test_quiet_phrase_protects_a_note_that_extends_past_the_excess(self):
+        audio = np.ones(1000)
+        audio[400:700] = 0.01
+        score = np.ones_like(audio)
+        score[400:700] = 0.1
+        phrase = mix._quiet_phrase_gain(audio, score, np.ones_like(audio))
+        self.assertLess(phrase[500:525].max(), 0.9)
+        self.assertEqual(phrase[500:900].max(), 1)
+        np.testing.assert_allclose(
+            phrase, mix._quiet_phrase_gain(audio * 0.25, score, np.ones_like(audio))
+        )
+
     def test_ending_follows_final_decay_but_not_a_quiet_break(self):
         tone = CanonicalTrack("电吉他", program=29, notes=[CanonicalNote(60, 9, 14, 90)])
         piano = replace(tone, program=0)

@@ -86,6 +86,25 @@ def _relative_gain(audio, score):
     return 10 ** (correction / 40)
 
 
+def _quiet_phrase_gain(audio, score, gain):
+    """用较长时间的平均功率核对弱奏，避免只因个别强拍降低整句力度。"""
+    from scipy.ndimage import gaussian_filter1d, minimum_filter1d
+
+    # 短时修正后仍高于原曲，才有必要处理。独立对齐整曲的主要响度区间。
+    power = np.stack((audio, score * gain**4))
+    levels = 10 * np.log10(gaussian_filter1d(power, 35, axis=1) + 1e-10)
+    reference, estimate = levels - levels.max(axis=1, keepdims=True)
+    body = (reference > -15) & (estimate > -22)
+    if body.sum() < 6 * _FPS:
+        return np.ones_like(gain)
+    excess = estimate - reference
+    excess -= np.median(excess[body])
+    loss = np.clip(np.minimum(excess - 1, -reference - 5), 0, 6)
+    loss[(reference < -30) | (estimate < -32)] = 0
+    sustained = minimum_filter1d(loss, _FPS + 1)
+    return 10 ** (-gaussian_filter1d(sustained, 10) / 40)
+
+
 def balance_mix_dynamics(
     tracks: list[CanonicalTrack], path: Path
 ) -> list[CanonicalTrack]:
@@ -102,6 +121,7 @@ def balance_mix_dynamics(
     gain = _relative_gain(audio, score)
     if gain is None:
         return tracks
+    phrase = _quiet_phrase_gain(audio, score, gain)
 
     def adjust(track):
         if (
@@ -120,7 +140,10 @@ def balance_mix_dynamics(
             if 0 <= frame < len(gain) and (
                 not track.is_drum or note.pitch in _MAIN_DRUMS
             ):
-                velocity = min(127, max(1, round(velocity * gain[frame])))
+                # 长音的力度同时决定尾部。若后半段已偏弱，不能按起音整段压低。
+                stop = max(frame + 1, int(note.end * _FPS))
+                scale = gain[frame] * phrase[frame:stop].max()
+                velocity = min(127, max(1, round(velocity * scale)))
             notes.append(
                 note if velocity == note.velocity else replace(note, velocity=velocity)
             )

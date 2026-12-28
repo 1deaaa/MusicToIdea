@@ -9,6 +9,10 @@ import numpy as np
 from .schema import CanonicalTrack
 
 _FPS = 50
+_MAIN_DRUMS = (35, 36, 38, 40)
+# 三套音源回放中，等力度的低音和主鼓击通常比其他声部响。
+# 这里只估计它们在合奏中占用的功率，不直接放大这些音符。
+_FAMILY_POWER = {0: 1.5, 4: 4.0}
 
 
 def _recording_power(path: Path) -> np.ndarray | None:
@@ -40,10 +44,12 @@ def _score_power(tracks, frames):
     """用发音密度与自然衰减估计合奏功率，不依赖用户当前选用的音源。"""
     power = np.zeros(frames)
     for track in tracks:
+        family = track.program // 8
+        weight = 1.0 if track.is_drum else _FAMILY_POWER.get(family, 1.0)
         if track.is_drum:
             decay = 0.07
         else:
-            decay = 0.5 if track.program // 8 in (0, 1, 3, 4) else 4.0
+            decay = 0.5 if family in (0, 1, 3, 4) else 4.0
         for note in track.notes:
             start = int(note.start * _FPS)
             if not 0 <= start < frames:
@@ -52,7 +58,8 @@ def _score_power(tracks, frames):
             span = power[start : stop + 15]
             age = np.arange(len(span))
             release = np.maximum(0, age - (stop - start)) / 4
-            span += (note.velocity / 100) ** 4 * np.exp(-age / (_FPS * decay) - release)
+            scale = 6.0 if track.is_drum and note.pitch in _MAIN_DRUMS else weight
+            span += scale * (note.velocity / 100) ** 4 * np.exp(-age / (_FPS * decay) - release)
     return power
 
 
@@ -71,8 +78,8 @@ def _relative_gain(audio, score):
         return None
     diff = reference - estimate
     residual = np.where(active, diff - np.median(diff[active]), 0)
-    # 保留全曲电平及大部分力度差异。单次修正不超过 2.4 dB。
-    correction = 0.3 * np.clip(gaussian_filter1d(residual.clip(-10, 10), 1.5), -8, 8)
+    # 只补偿部分偏差，单次估计修正不超过 3.6 dB。
+    correction = 0.45 * np.clip(gaussian_filter1d(residual.clip(-10, 10), 1.5), -8, 8)
     correction[~active] = 0
     return 10 ** (correction / 40)
 
@@ -108,7 +115,7 @@ def balance_mix_dynamics(
             frame = int(note.start * _FPS)
             velocity = note.velocity
             if 0 <= frame < len(gain) and (
-                not track.is_drum or note.pitch in (35, 36, 38, 40)
+                not track.is_drum or note.pitch in _MAIN_DRUMS
             ):
                 velocity = min(127, max(1, round(velocity * gain[frame])))
             notes.append(

@@ -52,13 +52,27 @@ class MixDynamicsTests(unittest.TestCase):
             sf.write(path, np.column_stack([x, -x]), 48000)
             np.testing.assert_allclose(mix._recording_power(path), np.full(550, 0.0625))
 
+    def test_power_estimate_distinguishes_bass_and_drum_hits(self):
+        note = CanonicalNote(49, 0, 0.2, 100)
+        track = CanonicalTrack("弦乐", program=48, notes=[note])
+        kit = replace(track, is_drum=True, program=0)
+        kick = replace(kit, notes=[replace(note, pitch=36)])
+        bass = replace(track, program=33)
+        piano = replace(track, program=0)
+        tracks = [track, kit, kick, bass, piano]
+        self.assertEqual(mix._score_power(tracks, 10)[0], 1 + 1 + 6 + 4 + 1.5)
+        self.assertEqual(mix._score_power([kit], 10)[0], 1)
+
     def test_only_relative_differences_in_aligned_recordings(self):
         score = np.repeat([0.2, 1.0, 0.2, 1.0], 100)
         audio = score * np.repeat([0.25, 4.0, 1.0, 1.0], 100)
         gain = mix._relative_gain(audio, score)
         self.assertLess(gain[50], 1)
         self.assertGreater(gain[150], 1)
-        self.assertLessEqual(np.max(abs(40 * np.log10(gain))), 2.401)
+        self.assertLessEqual(np.max(abs(40 * np.log10(gain))), 3.601)
+        burst = audio.copy()
+        burst[140:170] *= 30
+        self.assertAlmostEqual(40 * np.log10(mix._relative_gain(burst, score)[155]), 3.6)
         np.testing.assert_allclose(gain, mix._relative_gain(audio * 0.1, score))
         self.assertIsNone(mix._relative_gain(audio[::-1], score))
         self.assertIsNone(mix._relative_gain(np.ones_like(audio), score))

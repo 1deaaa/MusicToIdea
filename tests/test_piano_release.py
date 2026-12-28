@@ -1,4 +1,4 @@
-"""钢琴提前松键、连续断奏和同键重击保护。"""
+"""钢琴松键与拖尾校正，保护连续断奏和同键重击。"""
 
 import unittest
 from dataclasses import replace
@@ -30,6 +30,32 @@ class PianoReleaseTests(unittest.TestCase):
         self.assertAlmostEqual(self.source.notes[6].end, 3.05)
         self.wave[int(3.05 * 16000):int(3.4 * 16000)] = 0
         self.assertIs(self.repair(self.source, self.wave), self.source)
+
+    def test_shorten_only_when_body_and_tail_have_decayed(self):
+        notes = list(self.guide.notes)
+        for i in (2, 6, 9):
+            notes[i] = replace(notes[i], end=notes[i].start + .46)
+        source = replace(self.source, notes=notes)
+        for i in (2, 9):
+            start = i * 8000
+            self.wave[start + 4160:start + 7680] = 0
+        self.assertIs(self.repair(source, self.wave), source)
+        for start, stop in ((3.26, 3.38), (3.38, 3.48)):
+            wave = self.wave.copy()
+            wave[round(start * 16000):round(stop * 16000)] = 0
+            self.assertIs(self.repair(source, wave), source)
+        self.wave[round(3.26 * 16000):round(3.48 * 16000)] = 0
+        self.assertEqual(self.repair(source, self.wave).notes, self.guide.notes)
+        self.assertEqual(source.notes[6].end, 3.46)
+
+    def test_protect_long_chord_and_pedal_after_suggested_release(self):
+        notes = list(self.guide.notes)
+        notes[6] = replace(notes[6], end=3.46)
+        pedal = replace(self.source, notes=notes, control_changes=[CanonicalCC(67, 127, 3.32)])
+        self.assertIs(self.repair(pedal), pedal)
+        notes[6] = replace(notes[6], end=3.95)
+        long_note = replace(self.source, notes=notes)
+        self.assertIs(self.repair(long_note), long_note)
 
     def test_protect_expression_and_repeated_attacks(self):
         notes = self.source.notes

@@ -2008,7 +2008,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if piano_path and Path(piano_path).is_file():
                 revised = repair_piano_releases(tracks, mix, sketch, palette, lambda: load(piano_path))
                 if log_cb and revised is not tracks:
-                    log_cb("    [钢琴] 根据分轨持续发声修复提前结束的短音")
+                    log_cb("    [钢琴] 根据分轨谐波修复提前松键或短奏拖尾")
                 tracks = revised
             revised = restore_synth_parts(tracks, mix, sketch, palette)
             if log_cb and revised is not tracks:

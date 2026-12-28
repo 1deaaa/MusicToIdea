@@ -1,4 +1,4 @@
-"""联合转谱中复核钢琴专轨里异常提前的松键。"""
+"""联合转谱中复核钢琴专轨的提前松键与短奏拖尾。"""
 
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
@@ -11,12 +11,7 @@ from .postprocess import _extract_pedal_intervals
 from .recovery import PitchTimeline
 
 
-def _abrupt_releases(notes, mix, guide):
-    raw = pair_onsets(notes, mix, .06)
-    sketch = pair_onsets(notes, guide, .06)
-    confirmed = sorted(raw.keys() & sketch.keys(), key=lambda i: notes[i].start)
-    if len(confirmed) < 12:
-        return
+def _abrupt_releases(notes, raw, sketch, confirmed):
     # 混音和速写共享检测器。只拿它们定位候选，另用上下文和钢琴分轨判断断奏。
     times = [notes[i].start for i in confirmed]
     short = [notes[i].end - notes[i].start < .1 for i in confirmed]
@@ -42,11 +37,33 @@ def _abrupt_releases(notes, mix, guide):
             yield i, end
 
 
-def _resonates(wave, note, end):
-    # 16 kHz 单声道。仅计算起音后及候选松键前的短窗，内存与全曲长度无关。
-    start = round(note.start * 16000)
-    stop = round(end * 16000)
-    centers = np.r_[start + np.arange(13) * 160, stop + np.arange(-6, 0) * 160]
+def _release_candidates(notes, mix, guide):
+    raw = pair_onsets(notes, mix, .06)
+    sketch = pair_onsets(notes, guide, .06)
+    confirmed = sorted(raw.keys() & sketch.keys(), key=lambda i: notes[i].start)
+    if len(confirmed) < 12:
+        return
+    yield from _abrupt_releases(notes, raw, sketch, confirmed)
+    for i in confirmed:
+        n = notes[i]
+        end = sketch[i].end
+        # 长和弦的自然衰减也能很大，只复核两路都指向短奏的中短音。
+        if (.075 <= end - n.start < .35 and n.end - n.start < .8
+                and n.end - end >= .10 and abs(raw[i].end - end) < .08):
+            yield i, end
+
+
+def _supported_release(wave, note, end):
+    # 16 kHz 单声道。只取起音与音尾的短窗，内存与全曲长度无关。
+    shorten = end < note.end
+    if shorten:
+        attack_times = np.linspace(note.start + .03, min(end, note.start + .2), 6)
+        tail_times = np.linspace(end + .04, note.end - .035, 8)
+        centers = np.rint(np.r_[attack_times, tail_times] * 16000).astype(int)
+    else:
+        start = round(note.start * 16000)
+        stop = round(end * 16000)
+        centers = np.r_[start + np.arange(13) * 160, stop + np.arange(-6, 0) * 160]
     if centers[0] < 640 or centers[-1] + 640 > len(wave):
         return False
     frames = wave[centers[:, None] + np.arange(-640, 640)]
@@ -56,6 +73,11 @@ def _resonates(wave, note, end):
     bins = bins[bins < 1024]
     peaks = spectrum[:, bins[:, None] + np.arange(-1, 2)].max(axis=2)
     power = (peaks ** 2).sum(axis=1)
+    if shorten:
+        attack = power[:6].max()
+        # 候选松键后前段已衰减 12 dB，原音尾前仍弱，避免截断自然渐弱的长音。
+        quiet = attack * 10 ** (-12 / 10)
+        return attack > 1e-4 and np.median(power[7:10]) < quiet and power[-3:].max() < quiet
     attack = power[:7].max()
     # 80–120 毫秒内衰减不超过 4 dB，接近候选音尾时不超过 7 dB。
     return (attack > 1e-4 and np.median(power[8:13]) > attack * 10 ** (-4 / 10)
@@ -63,7 +85,7 @@ def _resonates(wave, note, end):
 
 
 def repair_piano_releases(tracks, mix, sketch, palette, load_piano):
-    """只延长有持续谐波的极短音，保持连击间隙、踏板和已有表情。"""
+    """根据钢琴分轨复核松键，保护连击间隙、踏板和已有表情。"""
     if palette.mode != "auto" or not mix:
         return tracks
     sources = [t for t in tracks if not t.is_drum and t.role == "piano" and t.notes]
@@ -79,14 +101,18 @@ def repair_piano_releases(tracks, mix, sketch, palette, load_piano):
     notes = source.notes
     pedals = _extract_pedal_intervals(source.control_changes, cc_number=67, threshold=1,
                                       fallback_end=max(n.end for n in notes) + .5)
-    candidates = [(i, end) for i, end in _abrupt_releases(notes, mix, guide)
-                  if not any(notes[i].start < b and end > a for a, b in pedals)]
+    candidates = [(i, end) for i, end in _release_candidates(notes, mix, guide)
+                  if not any(notes[i].start < b and max(end, notes[i].end) > a for a, b in pedals)]
     if not candidates:
         return tracks
     wave = load_piano()
     if wave is None:
         return tracks
-    changed = {i: end for i, end in candidates if _resonates(wave, notes[i], end)}
+    changed = {i: end for i, end in candidates if _supported_release(wave, notes[i], end)}
+    # 单次渐弱也会满足衰减条件。收短前确认本轨至少三次出现同类短奏，和弦只算一次。
+    attacks = sorted(notes[i].start for i, end in changed.items() if end < notes[i].end)
+    if sum(t - s > .06 for s, t in zip(attacks, attacks[1:])) < 2:
+        changed = {i: end for i, end in changed.items() if end > notes[i].end}
     if not changed:
         return tracks
     revised = list(notes)

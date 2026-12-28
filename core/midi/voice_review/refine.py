@@ -5,6 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from ..accompaniment import pair_onsets
 from ..piano_release import reviewable_piano
 from ..schema import CanonicalNote
 from .continuity import reconnect
@@ -54,6 +55,36 @@ def _programs(b, g, p, t):
         if sum(votes.values()) >= max(6, len(ids) * 0.30):
             result[int(track)] = votes.most_common(1)[0][0]
     return result
+
+
+def _resolve_programs(decisions, tracks, sketch):
+    """窗口有分歧就保留原音色。管乐允许用整曲一致的起音证据补足弃权窗。"""
+    changed = {}
+    for i, votes in decisions.items():
+        targets = votes - {None}
+        if len(targets) != 1:
+            continue
+        target, = targets
+        if None not in votes:
+            changed[i] = target
+            continue
+        source = tracks[i]
+        family = source.program // 8
+        if {family, target // 8} != {7, 8}:
+            continue
+        # 目标乐器必须已在主谱出现。齐奏或速写支持原乐器族时不换色。
+        existing = [n for t in tracks if not t.default_muted and not t.is_drum
+                    and t.program == target for n in t.notes]
+        if not existing or pair_onsets(source.notes, existing, .07):
+            continue
+        guide = [t for t in sketch if not t.default_muted and not t.is_drum]
+        original = [n for t in guide if t.program // 8 == family for n in t.notes]
+        if pair_onsets(source.notes, original, .07):
+            continue
+        support = [n for t in guide if t.program == target for n in t.notes]
+        if len(pair_onsets(source.notes, support, .07)) > len(source.notes) / 2:
+            changed[i] = target
+    return changed
 
 
 def _shifts(b, timing, families):
@@ -306,8 +337,6 @@ def _join_fragments(tracks, guide, cancel):
 
 def _guitar_support(b, tracks, cues):
     """整曲一次配对，防止相邻窗口复用同一次拨弦。"""
-    from ..accompaniment import pair_onsets
-
     indices = [i for i, row in enumerate(b)
                if 24 <= row[3] < 32 and tracks[int(row[4])].role == "guitar"]
     notes = [_note(b[i], 0) for i in indices]
@@ -418,12 +447,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             tr = row[3]
             if not _expressive(tracks[tr]):
                 extra[tr].append(_note(row, offset))
-    # 只有所有含音符的窗口都同意同一个新音色，才整轨改色。
-    changed = {
-        i: next(iter(votes))
-        for i, votes in decisions.items()
-        if len(votes) == 1 and None not in votes
-    }
+    changed = _resolve_programs(decisions, tracks, sketch)
     result = list(tracks)
     for i in sorted(decisions):
         t = tracks[i]

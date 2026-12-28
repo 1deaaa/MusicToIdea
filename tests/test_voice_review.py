@@ -9,7 +9,23 @@ import torch
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
-from core.midi.voice_review.refine import _additions, refine
+from core.midi.voice_review.refine import _additions, _resolve_programs, refine
+
+
+class WindProgramTests(unittest.TestCase):
+    def test_abstention_conflict_and_unison(self):
+        phrase = [CanonicalNote(60, i, i + .2) for i in range(16)]
+        sax = CanonicalTrack("萨克斯", 64, notes=phrase)
+        trumpet = CanonicalTrack("小号", 56, notes=[CanonicalNote(67, 0., .1)])
+        guide = CanonicalTrack("小号", 56, notes=phrase[:10])
+        tracks = [sax, trumpet]
+        votes = {0: {56, None}}
+        self.assertEqual(_resolve_programs(votes, tracks, [guide]), {0: 56})
+        self.assertFalse(_resolve_programs({0: {56, 57}}, tracks, [guide]))
+        self.assertFalse(_resolve_programs(votes, tracks, [guide, sax]))
+        self.assertFalse(_resolve_programs(votes, [sax], [guide]))
+        trumpet.notes.append(phrase[0])
+        self.assertFalse(_resolve_programs(votes, tracks, [guide]))
 
 
 class BassUnisonTests(unittest.TestCase):

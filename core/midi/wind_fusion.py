@@ -251,6 +251,63 @@ def _wind_neighbors(tracks, wind, backing, mix, additions, occupied):
     return [n for n in moved if timeline.single_voice(n.pitch, n.start)]
 
 
+def restore_brass_chords(tracks, original, sketch, held):
+    """仅当孤立的键盘短句逐音对应速写铜管时，归回原有分轨。"""
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    keys = [t for t in active if t.program < 8]
+    if len(keys) != 1 or any(t.role == "piano" for t in active):
+        return tracks
+    source = keys[0]
+    notes = source.notes
+    if (source.role != "other" or source.pitch_bends or source.control_changes
+            or len(notes) < 8 or max(n.end for n in notes) - min(n.start for n in notes) > 10
+            or any(h["source"] == source.name and h["program"] == source.program for h in held)):
+        return tracks
+
+    brass = defaultdict(list)
+    for t in sketch:
+        if t.is_drum or t.default_muted or not t.notes:
+            continue
+        if t.program < 8:
+            return tracks
+        if 56 <= t.program <= 63:
+            brass[t.program].extend(t.notes)
+
+    # 同一个音被两种铜管同时认领时，无法区分齐奏与误判，整句保持原样。
+    assigned = {}
+    releases = 0
+    for program, guide in brass.items():
+        for i, match in pair_onsets(notes, guide, .08).items():
+            if i in assigned:
+                return tracks
+            assigned[i] = program
+            releases += abs(notes[i].end - match.end) <= .12
+    if len(assigned) != len(notes) or releases < .7 * len(notes):
+        return tracks
+
+    existing = PitchTimeline(n for t in active if 56 <= t.program <= 63 for n in t.notes)
+    if any(existing.overlaps(n.pitch, n.start, n.end) for n in notes):
+        return tracks
+
+    # 只并入分轨原有的主轨，避免补音轨和待复核轨改变归属或力度。
+    originals = {(t.name, t.program) for t in original if t.role == "other" and not t.is_drum}
+    updated = {}
+    for program in set(assigned.values()):
+        targets = [t for t in active if t.program == program and t.role == "other"
+                   and (t.name, program) in originals]
+        if len(targets) != 1 or targets[0].control_changes or targets[0].pitch_bends:
+            return tracks
+        target = targets[0]
+        anchors = pair_onsets(target.notes, brass[program], .08)
+        if len(anchors) < 8:
+            return tracks
+        group = [n for i, n in enumerate(notes) if assigned[i] == program]
+        scale = median(target.notes[i].velocity for i in anchors) / max(1, median(n.velocity for n in group))
+        moved = [replace(n, velocity=max(1, min(127, round(n.velocity * scale)))) for n in group]
+        updated[id(target)] = replace(target, notes=sorted(target.notes + moved, key=lambda n: n.start))
+    return [updated.get(id(t), t) for t in tracks if t is not source]
+
+
 def complete_brass(tracks, mix, sketch, palette):
     """在单一铜管声部已确认的乐句内接回短奏，允许和其他乐器同度齐奏。"""
     if not mix or palette.mode != "auto":

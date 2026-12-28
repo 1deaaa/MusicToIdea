@@ -2007,6 +2007,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if palette.mode == "auto":
                 from core.midi.score_fusion import restore_string_unisons
                 from core.midi.voice_review import review as review_voices
+                from core.midi.wind_fusion import restore_brass_chords
 
                 tracks = review_voices(
                     tracks, mix, sketch, audio_path, paths, models_dir, log, check_cancelled
@@ -2015,6 +2016,10 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb and revised is not tracks:
                     count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
                     log_cb(f"    [弦乐] 接回合谱时与钢琴同音的 {count} 个弦乐音")
+                tracks = revised
+                revised = restore_brass_chords(tracks, original, sketch, records.get("held", ()))
+                if log_cb and revised is not tracks:
+                    log_cb("    [铜管] 将错分到键盘的短句并回原有铜管轨")
                 tracks = revised
         if any(records.values()):
             return ReviewedScore(tracks, records)

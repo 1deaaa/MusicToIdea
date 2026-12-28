@@ -6,9 +6,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 from core.midi.instrumentation import Palette
-from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
+from core.midi.schema import CanonicalCC
+from core.midi.schema import CanonicalNote as Note
+from core.midi.schema import CanonicalTrack as Track
 from core.midi.score_fusion import fuse_score, restore_string_unisons
-from core.midi.wind_fusion import complete_brass, extend_alto_solo, recover_missing_woodwinds, restore_woodwind_phrases
+from core.midi.wind_fusion import (
+    complete_brass,
+    extend_alto_solo,
+    recover_missing_woodwinds,
+    restore_brass_chords,
+    restore_woodwind_phrases,
+)
 
 
 class StringUnisonTests(unittest.TestCase):
@@ -50,6 +58,46 @@ class StringUnisonTests(unittest.TestCase):
         current[1] = replace(self.strings, notes=[Note(62, 1, 1.72)])
         result = restore_string_unisons(current, [self.raw], current, guide)
         self.assertEqual(len(result[1].notes), 2)
+
+
+class BrassChordTests(unittest.TestCase):
+    def setUp(self):
+        self.brass = [
+            Track(name, program, notes=[Note(pitch, i, i + .2, vel) for i in range(8, 16)])
+            for name, program, pitch, vel in (("小号", 56, 72, 90), ("长号", 57, 55, 70))
+        ]
+        self.notes = [Note(pitch, i, i + .2, 100) for i in range(4) for pitch in (72, 55)]
+        self.keys = Track("键盘", 0, notes=self.notes)
+        self.guide = [replace(t, notes=self.notes[i::2] + t.notes) for i, t in enumerate(self.brass)]
+
+    def test_return_both_parts_without_new_tracks_or_duplicate_notes(self):
+        muted = replace(self.keys, default_muted=True)
+        before = [self.keys, *self.brass, muted]
+        after = restore_brass_chords(before, before, self.guide, ())
+        self.assertEqual(len(after), 3)
+        self.assertIs(after[-1], muted)
+        for i, t in enumerate(self.brass):
+            moved = [replace(n, velocity=t.notes[0].velocity) for n in self.notes[i::2]]
+            self.assertEqual(after[i], replace(t, notes=moved + t.notes))
+        self.assertIs(restore_brass_chords(after, before, self.guide, ()), after)
+
+    def test_leave_entire_phrase_when_either_part_is_uncertain(self):
+        high, low = self.brass
+        lead, bass = self.guide
+        for target, keys, guide, held in (
+            (low, self.keys, [lead, bass, self.keys], ()),
+            (low, self.keys, [lead, replace(bass, notes=bass.notes[1:])], ()),
+            (low, self.keys, [lead, replace(bass, notes=bass.notes[:-1])], ()),
+            (low, self.keys, [lead, replace(bass, notes=bass.notes + self.notes[:1])], ()),
+            (low, self.keys, self.guide, [{"source": self.keys.name, "program": 0}]),
+            (low, replace(self.keys, role="piano"), self.guide, ()),
+            (low, replace(self.keys, pitch_bends=[(0, 50)]), self.guide, ()),
+            (replace(low, default_muted=True), self.keys, self.guide, ()),
+            (replace(low, control_changes=[CanonicalCC(11, 80, 0)]), self.keys, self.guide, ()),
+            (replace(low, notes=[Note(55, .1, .3)] + low.notes), self.keys, self.guide, ()),
+        ):
+            tracks = [high, target, keys]
+            self.assertIs(restore_brass_chords(tracks, self.brass, guide, held), tracks)
 
 
 class BrassTests(unittest.TestCase):

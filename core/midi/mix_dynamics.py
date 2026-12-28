@@ -15,12 +15,14 @@ _MAIN_DRUMS = (35, 36, 38, 40)
 _FAMILY_POWER = {0: 1.5, 4: 4.0}
 
 
-def _recording_power(path: Path) -> np.ndarray | None:
+def _recording_power(path: Path, *, stereo=False) -> np.ndarray | None:
     """按声道分别平方，防止反相抵消。分块读取，不再保留一份整曲波形。"""
     import soundfile as sf
 
     try:
         with sf.SoundFile(path) as source:
+            if stereo and source.channels != 2:
+                return None
             if source.samplerate % _FPS or len(source) < source.samplerate * 10:
                 return None
             hop = source.samplerate // _FPS
@@ -31,11 +33,11 @@ def _recording_power(path: Path) -> np.ndarray | None:
                 size = len(block) // hop * hop
                 if size:
                     frames = block[:size].reshape(-1, hop, source.channels)
-                    blocks.append((frames * frames).mean(axis=(1, 2)))
+                    blocks.append((frames * frames).mean(axis=1 if stereo else (1, 2)))
             return np.concatenate(blocks) if blocks else None
     except (OSError, sf.LibsndfileError) as exc:
         logging.getLogger(__name__).warning(
-            "无法读取力度参考 %s，保留原动态：%s", path, exc
+            "无法读取合奏参考 %s，跳过对应校准：%s", path, exc
         )
         return None
 

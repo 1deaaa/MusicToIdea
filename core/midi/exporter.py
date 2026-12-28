@@ -410,11 +410,14 @@ def merge_midi_files(
         # 管弦复核记录按修订后的力度定位音符，不能再对这类总谱做二次校准。
         if prepared_stems and mix_audio_path and not (review and review.get("changes")):
             from core.midi.mix_dynamics import balance_mix_dynamics, shape_vocal_releases
+            from core.midi.mix_pan import position_ensemble
 
             merged_tracks = balance_mix_dynamics(merged_tracks, mix_audio_path)
             vocals = (stem_audio_paths or {}).get("vocals")
             if vocals:
                 merged_tracks = shape_vocal_releases(merged_tracks, vocals)
+            if stem_audio_paths:
+                merged_tracks = position_ensemble(merged_tracks, mix_audio_path, stem_audio_paths)
 
     return export_canonical_tracks_to_midi(
         merged_tracks,

@@ -14,6 +14,33 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class MixDynamicsTests(unittest.TestCase):
+    def test_pan_needs_agreement_and_preserves_existing_controls(self):
+        from core.midi.mix_pan import position_ensemble
+
+        notes = [CanonicalNote(60, i, i + 0.9, 90) for i in range(15)]
+        piano = CanonicalTrack("钢琴", notes=notes)
+        bass = CanonicalTrack("低音", program=32, notes=notes[::4])
+        voice = CanonicalTrack("主唱", program=52, role="vocals", notes=notes)
+        muted = replace(piano, default_muted=True)
+        tracks = [piano, bass, voice, muted]
+        with tempfile.TemporaryDirectory() as folder:
+            mix_path = Path(folder) / "原曲.wav"
+            stem = Path(folder) / "钢琴.wav"
+            paths = {"piano": stem}
+            wave = np.tile([0.1, 0.2], (8000 * 15, 1))
+            sf.write(stem, wave, 8000)
+            sf.write(mix_path, wave, 8000)
+            moved = position_ensemble(tracks, mix_path, paths)
+            self.assertGreater(moved[0].control_changes[0].value, 64)
+            self.assertEqual(moved[0].control_changes[0].number, 10)
+            self.assertIs(moved[0].notes, piano.notes)
+            self.assertEqual(moved[1:], tracks[1:])
+            self.assertIs(position_ensemble(moved, mix_path, paths), moved)
+            self.assertFalse(piano.control_changes)
+            for other in (wave[:, ::-1], wave[:, 0]):
+                sf.write(mix_path, other, 8000)
+                self.assertIs(position_ensemble(tracks, mix_path, paths), tracks)
+
     def test_merge_only_balances_fresh_scores_without_review_changes(self):
         from core.midi.exporter import export_canonical_tracks_to_midi, merge_midi_files
         from core.midi.review import ReviewedScore

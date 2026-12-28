@@ -14,6 +14,26 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class MixDynamicsTests(unittest.TestCase):
+    def test_ending_follows_final_decay_but_not_a_quiet_break(self):
+        tone = CanonicalTrack("电吉他", program=29, notes=[CanonicalNote(60, 9, 14, 90)])
+        piano = replace(tone, program=0)
+        manual = replace(tone, control_changes=[CanonicalCC(11, 88, 0)])
+        tracks = [tone, piano, manual]
+        audio = np.ones(750)
+        score = np.ones_like(audio)
+        audio[550:] = 1e-8
+        faded = mix._fade_ending(tracks, audio, score)
+        curve = faded[0].control_changes
+        self.assertIs(faded[0].notes, tone.notes)
+        self.assertFalse(tone.control_changes)
+        self.assertEqual(faded[1:], tracks[1:])
+        self.assertEqual(curve[0], CanonicalCC(11, 127, 0))
+        self.assertLess(curve[-1].value, 20)
+        self.assertLessEqual(curve[-1].time, 14)
+        self.assertTrue(all(a.value > b.value for a, b in zip(curve, curve[1:])))
+        audio[680:] = 1
+        self.assertIs(mix._fade_ending(tracks, audio, score), tracks)
+
     def test_pan_needs_agreement_and_preserves_existing_controls(self):
         from core.midi.mix_pan import position_ensemble
 

@@ -98,7 +98,8 @@ def balance_mix_dynamics(
     audio = _recording_power(path)
     if audio is None or not np.isfinite(audio).all() or audio.max() < 1e-10:
         return tracks
-    gain = _relative_gain(audio, _score_power(active, len(audio)))
+    score = _score_power(active, len(audio))
+    gain = _relative_gain(audio, score)
     if gain is None:
         return tracks
 
@@ -125,7 +126,66 @@ def balance_mix_dynamics(
             )
         return replace(track, notes=notes)
 
-    return [adjust(t) for t in tracks]
+    return _fade_ending([adjust(t) for t in tracks], audio, score)
+
+
+def _fade_ending(tracks, audio, score):
+    """仅收束拖到曲尾的持续声部。保留原时值、自然衰减的键盘和用户表情。"""
+    from scipy.ndimage import gaussian_filter1d, uniform_filter1d
+
+    ends = [
+        max((n.end for n in t.notes), default=0) if not t.default_muted else 0
+        for t in tracks
+    ]
+    last = max(ends, default=0)
+    stop = int(last * _FPS)
+    if stop > len(audio) or stop < 10 * _FPS:
+        return tracks
+    start = stop - 10 * _FPS
+    reference, estimate = 10 * np.log10(
+        uniform_filter1d(np.stack((audio, score)), _FPS // 5, axis=1) + 1e-10
+    )
+    reference -= reference.max()
+    aligned = (reference > -15) & (estimate > -30)
+    if aligned.sum() < 5 * _FPS:
+        return tracks
+    estimate -= np.median((estimate - reference)[aligned])
+    # 按后续最响的位置判断是否真正收尾，避免把最后一拍之前的休止当成淡出。
+    tail = np.maximum.accumulate(reference[start:][::-1])[::-1][:stop - start]
+    excess = gaussian_filter1d(np.clip(estimate[start:stop] - tail - 3, 0, 20), 4)
+    excess = np.minimum(excess, np.clip(-tail - 16, 0, 20))
+    if np.count_nonzero(excess >= 6) < 18:
+        return tracks
+    # 录音接近静音时，持续音色可能仍保持原音量。衰减只增不减，避免余响反弹。
+    loss = np.maximum(0.65 * excess, np.clip(-tail - 39, 0, 46))
+    loss = gaussian_filter1d(np.maximum.accumulate(loss), 4)
+    controls = [(0, 127)]
+    for i in range(0, len(loss), 2):
+        value = round(127 * 10 ** (-loss[i] / 40))
+        if value < controls[-1][1]:
+            controls.append(((start + i) / _FPS, value))
+
+    def fade(track, end):
+        if (
+            end < last - 0.5
+            or track.is_drum
+            or track.program < 24
+            or track.role == "vocals"
+            or track.pitch_bends
+            or any(
+                c.number == 11 or (c.number == 7 and c.time > 0)
+                for c in track.control_changes
+            )
+        ):
+            return track
+        curve = [CanonicalCC(11, v, t) for t, v in controls if t <= end]
+        if len(curve) < 2:
+            return track
+        return replace(track, control_changes=sorted(
+            [*track.control_changes, *curve], key=lambda c: c.time
+        ))
+
+    return [fade(t, end) for t, end in zip(tracks, ends)]
 
 
 def shape_vocal_releases(

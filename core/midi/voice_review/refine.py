@@ -109,6 +109,12 @@ def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
         active = b[b[:, 3] // 8 == family]
         if not len(active):
             continue
+        # 小号和长号常同拍齐奏，单按时间最近会把同一句拆到不同音色。
+        # 沿用本窗已经在演奏的同种铜管，缺席时仍由同族就近承接。
+        if protect_lines and not conservative and family == 7:
+            same = active[active[:, 3] == program]
+            if len(same):
+                active = same
         nearest = active[np.argmin(abs(active[:, 0] - start))]
         if conservative and (
             family not in (0, 3, 8, 9) or abs(nearest[0] - start) >= 2

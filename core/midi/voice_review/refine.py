@@ -265,7 +265,29 @@ def _join_fragments(tracks, guide, cancel):
     return len(changes.keys() - conflicts)
 
 
-def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
+def _guitar_support(b, tracks, cues):
+    """整曲一次配对，防止相邻窗口复用同一次拨弦。"""
+    from ..accompaniment import pair_onsets
+
+    indices = [i for i, row in enumerate(b)
+               if 24 <= row[3] < 32 and tracks[int(row[4])].role == "guitar"]
+    notes = [_note(b[i], 0) for i in indices]
+    supported = np.zeros(len(b), dtype=bool)
+    for j, cue in pair_onsets(notes, cues, .05).items():
+        supported[indices[j]] = cue.confidence >= .5
+    return supported
+
+
+def _protect_guitar_phrase(b, hidden, supported):
+    """同轨须有多个不同音高作证，避免放回反复出现的单音串音。"""
+    confirmed = hidden & supported
+    for track in np.unique(b[confirmed, 4]):
+        group = confirmed & (b[:, 4] == track)
+        if len(np.unique(b[group, 1])) >= 3:
+            hidden[group] = False
+
+
+def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, guitar_cues=()):
     baseline = _events(tracks)
     guide = _events(sketch)
     raw = np.asarray(
@@ -306,6 +328,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
     extra = defaultdict(list)
     moved = defaultdict(list)
     piano_tracks = [i for i, track in enumerate(tracks) if track.role == "piano"]
+    guitar = (_guitar_support(baseline, tracks, guitar_cues)
+              if guitar_cues and model.phrase is not None and not conservative else None)
     decisions = defaultdict(set)
     for offset in range(0, int(baseline[-1, 0]) + 1, 30):
         if cancel:
@@ -323,6 +347,9 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None):
         try:
             acoustic(v, paths, offset)
             out, mask, programs, added = _block(v, model, conservative, piano_tracks)
+            if guitar is not None and mask.any():
+                start = np.searchsorted(baseline[:, 0], offset)
+                _protect_guitar_phrase(b, mask, guitar[start:start + len(b)])
         except (ValueError, RuntimeError, OSError, IndexError) as exc:
             log(f"    [声部复核] 第 {offset} 秒处理失败，保留原谱。{exc}")
             return tracks

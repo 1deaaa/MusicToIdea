@@ -224,11 +224,12 @@ def _decode_audio(audio_path, target_sr, mono, base_dir):
 
 
 class MixReference:
-    """一首歌共享一次原声解码。先合成中置通道再重采样，与单声道转谱保持一致。"""
+    """同曲共享原声解码和已计算的分轨证据。先合成中置通道再重采样。"""
 
     def __init__(self, path, base_dir=None):
         self.path = Path(path)
         self.base_dir = base_dir
+        self.guitar_cues = {}
 
     @cached_property
     def channels(self):
@@ -1768,6 +1769,8 @@ def transcribe_muscriptor(
                     log_cb(f"    [Dettato] {prof_low} 分轨校准 {count} 个音尾")
                 if prof_low == "guitar":
                     cleaned_tracks, added = restore_guitar_repeats(cleaned_tracks, candidates)
+                    if isinstance(reference_mix_path, MixReference):
+                        reference_mix_path.guitar_cues[Path(audio_path)] = tuple(candidates)
                     if added and log_cb:
                         log_cb(f"    [吉他] 补回 {added} 个重拨或扫弦漏音")
             except (OSError, ImportError, RuntimeError, ValueError) as exc:
@@ -2019,8 +2022,12 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 from core.midi.voice_review import review as review_voices
                 from core.midi.wind_fusion import restore_brass_chords
 
+                guitar = paths.get("guitar")
+                cues = (reference.guitar_cues.get(Path(guitar), ())
+                        if guitar and isinstance(reference, MixReference) else ())
                 tracks = review_voices(
-                    tracks, mix, sketch, audio_path, paths, models_dir, log, check_cancelled
+                    tracks, mix, sketch, audio_path, paths, models_dir, log, check_cancelled,
+                    guitar_cues=cues,
                 )
                 revised = restore_string_unisons(tracks, original, merged, sketch)
                 if log_cb and revised is not tracks:

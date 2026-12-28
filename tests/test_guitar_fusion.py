@@ -3,6 +3,8 @@
 import unittest
 from dataclasses import replace
 
+import numpy as np
+
 from core.midi.guitar_fusion import (
     complete_guitar_chords,
     reconnect_guitar,
@@ -14,6 +16,32 @@ from core.midi.guitar_fusion import (
 from core.midi.instrumentation import Palette
 from core.midi.mix_evidence import Candidate
 from core.midi.schema import CanonicalCC, CanonicalNote as Note, CanonicalTrack as Track
+from core.midi.voice_review.refine import _events, _guitar_support, _protect_guitar_phrase
+
+
+class GuitarEvidenceTests(unittest.TestCase):
+    def test_same_track_requires_distinct_pitches(self):
+        rows = np.array([[i, p, i + .2, 29, tr, 80] for i, (p, tr) in enumerate(
+            [(60, 0), (60, 0), (62, 0), (64, 1), (64, 0)]
+        )])
+        hidden = np.ones(5, dtype=bool)
+        supported = np.array([True, True, True, True, False])
+        _protect_guitar_phrase(rows, hidden, supported)
+        self.assertTrue(hidden.all())
+        supported[-1] = True
+        _protect_guitar_phrase(rows, hidden, supported)
+        self.assertEqual(hidden.tolist(), [False, False, False, True, False])
+
+    def test_one_attack_across_windows_and_no_other_stem(self):
+        guitar = Track("吉他", 29, role="guitar", notes=[
+            Note(60, 29.97, 30.), Note(60, 30.01, 30.1), Note(64, 31., 31.2),
+        ])
+        other = Track("伴奏", 29, role="other", notes=[Note(67, 32., 32.2)])
+        tracks = [guitar, other]
+        cues = [Candidate(60, 30., 30.1, .9), Candidate(64, 31., 31.2, .3),
+                Candidate(67, 32., 32.2, .9)]
+        support = _guitar_support(_events(tracks), tracks, cues)
+        self.assertEqual(support.tolist(), [False, True, False, False])
 
 
 class GuitarFusionTests(unittest.TestCase):

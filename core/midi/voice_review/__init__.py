@@ -3,7 +3,7 @@
 from pathlib import Path
 
 
-def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None):
+def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None, *, guitar_cues=()):
     weights = Path(models_dir) / "midi" / "voice-review-v1.npz"
     roles = ("piano", "guitar", "bass", "other")
     if not weights.is_file() or not sketch or not all(stems.get(r) for r in roles):
@@ -29,4 +29,5 @@ def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None):
         log,
         cancel,
         orchestra=weights.with_name("voice-orchestra-v1.npz"),
+        guitar_cues=guitar_cues,
     )

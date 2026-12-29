@@ -209,6 +209,28 @@ def _fill_gaps(pending, kept, extra, tracks):
         last[n.pitch] = max(n.start + .08, n.end + .01)
 
 
+def _balance_guitar_additions(anchor, notes, sketch):
+    """用两路同时识别的吉他音校准力度差，保持补音内部的相对强弱。"""
+    if (anchor.role != "guitar" or anchor.program // 8 != 3
+            or len(anchor.notes) < 12 or len(notes) < 6):
+        return notes
+    source = np.median([n.velocity for n in anchor.notes])
+    guide = np.median([n.velocity for n in notes])
+    if guide <= source:
+        return notes
+    guitar = [n for t in sketch if t.program // 8 == 3 and not t.is_drum
+              and not t.default_muted for n in t.notes]
+    pairs = pair_onsets(anchor.notes, guitar, .07)
+    if len(pairs) < 12:
+        return notes
+    ratios = [anchor.notes[i].velocity / max(1, n.velocity) for i, n in pairs.items()]
+    # 取两种估计中较轻的修正，避免把本来就强奏的段落压成背景。
+    scale = max(source / guide, np.median(ratios))
+    if scale >= 1:
+        return notes
+    return [replace(n, velocity=max(1, round(n.velocity * scale))) for n in notes]
+
+
 def _bass_unisons(v, piano, bass_tracks, offset):
     """找出两路均支持贝斯、钢琴只有弱短音的同音起奏。"""
     if piano is None or not bass_tracks:
@@ -625,9 +647,10 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         if extra[i]:
             # 保守模式下补音另有速写音色证据，不能随主轨一起改色。
             anchor = t if conservative else result[i]
+            additions = _balance_guitar_additions(anchor, extra[i], sketch)
             result.append(
                 replace(
-                    anchor, name=anchor.name + " · 补音", notes=_ordered(extra[i])
+                    anchor, name=anchor.name + " · 补音", notes=_ordered(additions)
                 )
             )
     for (i, program), notes in moved.items():

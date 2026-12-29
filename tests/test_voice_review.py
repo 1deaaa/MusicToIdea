@@ -12,8 +12,8 @@ from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
-    _Addition, _additions, _extend_piano, _fill_gaps, _missing_winds, _resolve_programs,
-    _unsupported_layers, refine,
+    _Addition, _additions, _balance_guitar_additions, _extend_piano, _fill_gaps,
+    _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
 
 
@@ -38,6 +38,24 @@ class PianoTailTests(unittest.TestCase):
 
 
 class GuideGapTests(unittest.TestCase):
+    def test_guitar_additions_keep_relative_accents_and_never_boost(self):
+        anchor = CanonicalTrack("吉他", 26, role="guitar", notes=[
+            CanonicalNote(60, i, i + .2, 40) for i in range(12)
+        ])
+        guide = CanonicalTrack("吉他", 24, notes=[
+            CanonicalNote(60, i, i + .2, 80) for i in range(12)
+        ])
+        notes = [CanonicalNote(64, i, i + .2, v)
+                 for i, v in enumerate([60, 80, 100] * 2)]
+        self.assertIs(_balance_guitar_additions(anchor, notes, []), notes)
+        adjusted = _balance_guitar_additions(anchor, notes, [guide])
+        self.assertEqual([n.velocity for n in adjusted], [30, 40, 50] * 2)
+        self.assertEqual(notes[0].velocity, 60)
+        self.assertIs(_balance_guitar_additions(anchor, adjusted, [guide]), adjusted)
+        self.assertIs(_balance_guitar_additions(anchor, notes, [anchor]), notes)
+        anchor.program = 0
+        self.assertIs(_balance_guitar_additions(anchor, notes, [guide]), notes)
+
     def test_remote_entry_requires_same_program_and_confirmation(self):
         base = np.array([[.1, 65, .4, 26, 2, 80]])
         candidates = np.array([[4., 61, 4.3, 26, 0, 76], [5., 63, 5.3, 27, 0, 78]])

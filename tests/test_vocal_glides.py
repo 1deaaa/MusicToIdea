@@ -63,6 +63,18 @@ class VocalGlideTests(unittest.TestCase):
         self.assertFalse(performance_bends(
             notes, t, 69 + .4 * np.sin(36 * t), abs(t - .29) > .1, np.full_like(t, -12.)))
 
+    def test_connected_release_moves_toward_next_note_and_resets(self):
+        t = np.arange(40) * .016
+        pitch = 69 - np.clip((t - .08) / .12, 0, 1)
+        first = CanonicalNote(69, 0., .20)
+        data = t, pitch, np.ones_like(t), np.full_like(t, -10.)
+        bends = performance_bends([first, CanonicalNote(68, .20, .4)], *data)
+        self.assertLess(bends[-2][1], -2500)
+        self.assertEqual(bends[-1], (.20, 0))
+        for second in (CanonicalNote(70, .20, .4), CanonicalNote(68, .27, .4),
+                       CanonicalNote(68, .18, .4)):
+            self.assertFalse(performance_bends([first, second], *data))
+
     def test_bundled_model_on_flat_and_rising_pitch(self):
         t = np.arange(16000) / 16000
         for depth in (0, 1.5):

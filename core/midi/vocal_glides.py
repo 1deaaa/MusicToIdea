@@ -105,6 +105,48 @@ def _contours(delta, valid):
         yield start + left, values
 
 
+def _wheel_points(times, values):
+    # MIDI 保持上一个轮值，帧间中点切换可避免曲线滞后半帧。
+    for j, value in enumerate(values):
+        when = times[j] - (_HOP / (2 * _RATE) if j else 0.)
+        yield float(when), int(np.clip(round(value * 4096), -8192, 8191))
+
+
+def _slide_to_next(note, following, start, time, pitch, confidence, level):
+    """仅在前一个音的末端沿干声滑向后一个音，不改变换音时刻或重写后一个音头。"""
+    from scipy.ndimage import gaussian_filter1d
+
+    step = following.pitch - note.pitch
+    if not (0 <= following.start - note.end <= .035 and 1 <= abs(step) <= 4):
+        return
+    lo, hi = np.searchsorted(time, [max(start, note.end - .24), note.end - .006])
+    if hi - lo < 5 or note.end - time[hi - 1] > .025:
+        return
+    # 从换音处往前找到最后一次稳定在原音高的时刻。
+    delta = pitch[lo:hi] - note.pitch
+    db = level[lo:hi]
+    valid = ((abs(delta) < 1.95) & (confidence[lo:hi] > .90)
+             & (db > max(-65, db.max() - 24)))
+    gaps = np.flatnonzero(~valid)
+    offset = gaps[-1] + 1 if len(gaps) else 0
+    if len(delta) - offset < 5:
+        return
+    values = gaussian_filter1d(delta[offset:], .65, mode="nearest")
+    anchors = np.flatnonzero(abs(values) < .20)
+    if not len(anchors):
+        return
+    values = values[anchors[-1]:]
+    dest = values[-1]
+    if len(values) < 5 or abs(dest) < .6 or step * dest <= 0 or abs(dest - step) > 1.5:
+        return
+    jumps = abs(np.diff(values))
+    if jumps.max() > .55 or jumps.sum() > abs(dest) + .42:
+        return
+    values[0] = 0.
+    yield from _wheel_points(time[hi - len(values):hi], values)
+    yield following.start, 0
+
+
 def performance_bends(notes, time, pitch, confidence, level):
     """滑入优先。长音只使用本通道独奏的部分，起止处先回零。"""
     bends = onset_bends(notes, time, pitch, confidence, level)
@@ -117,21 +159,19 @@ def performance_bends(notes, time, pitch, confidence, level):
         end = note.end
         if i + 1 < len(notes):
             end = min(end, notes[i + 1].start)
-        if end - start < .25:
-            continue
         lo, hi = np.searchsorted(time, [start, end - .03])
-        if hi - lo < 14:
-            continue
-        delta = pitch[lo:hi] - note.pitch
-        db = level[lo:hi]
-        valid = ((abs(delta) < 1.95) & (confidence[lo:hi] > .85)
-                 & (db > max(-65, db.max() - 24)))
-        for offset, values in _contours(delta, valid):
-            for j, value in enumerate(values):
-                # MIDI 保持上一个轮值，帧间中点切换可避免曲线滞后半帧。
-                when = time[lo + offset + j] - (_HOP / (2 * _RATE) if j else 0.)
-                wheel = int(np.clip(round(value * 4096), -8192, 8191))
-                bends.append((float(when), wheel))
+        if end - start >= .25 and hi - lo >= 14:
+            delta = pitch[lo:hi] - note.pitch
+            db = level[lo:hi]
+            valid = ((abs(delta) < 1.95) & (confidence[lo:hi] > .85)
+                     & (db > max(-65, db.max() - 24)))
+            for offset, values in _contours(delta, valid):
+                bends.extend(_wheel_points(time[lo + offset:hi], values))
+                start = bends[-1][0] + .012
+        if i + 1 < len(notes) and notes[i + 1].start not in heads:
+            bends.extend(_slide_to_next(
+                note, notes[i + 1], start, time, pitch, confidence, level
+            ))
     return sorted(bends)
 
 

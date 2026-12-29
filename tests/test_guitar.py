@@ -179,6 +179,22 @@ class GuitarTests(unittest.TestCase):
         self.assertEqual(balance_guitar_velocities([track], np.zeros_like(wave)), [track])
         self.assertEqual(balance_guitar_velocities([track], wave[:120]), [track])
 
+    def test_quiet_pick_before_loud_chord(self):
+        from core.midi.guitar_dynamics import balance_guitar_velocities
+
+        # 两个短音的录音相同，第二个音刚收住就有强和弦，不能跟着变响。
+        track = CanonicalTrack("拨弦", 29, notes=[
+            CanonicalNote(57, 0, .15, 80), CanonicalNote(57, 1, 1.15, 80),
+            *(CanonicalNote(p, 1.15, 2.5, 80) for p in (52, 59, 64)),
+        ])
+        wave = np.zeros(16000 * 3)
+        wave[:2400] = wave[16000:18400] = .03
+        wave[18400:40000] = .5
+        result = balance_guitar_velocities([track], wave)[0]
+        self.assertEqual([n.velocity for n in result.notes[:2]], [50, 50])
+        self.assertGreater(result.notes[2].velocity, result.notes[1].velocity)
+        self.assertTrue(all(n.velocity == 80 for n in track.notes))
+
     def test_clean_chord_swell_and_expression_reset(self):
         from core.midi.guitar_dynamics import balance_guitar_velocities
 

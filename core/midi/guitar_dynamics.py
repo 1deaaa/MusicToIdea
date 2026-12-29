@@ -11,16 +11,21 @@ _FRAME = .020
 _SAMPLES = 320  # MuScriptor 输入为单声道 16 kHz。
 
 
-def _power(tracks, count, *, sustain_overdrive=False):
+def _decay(program, frames):
+    # 过载的压缩使拨弦后段仍有明显能量。
+    seconds = .64 if program == 29 else .32
+    return np.exp(-np.arange(frames) * _FRAME / seconds)
+
+
+def _power(tracks, count):
     # 平方力度近似振幅，因此用四次方叠加功率。拨弦随时间衰减，留出短释放段。
     predicted = np.zeros(count)
     for track in tracks:
-        decay = .64 if sustain_overdrive and track.program == 29 else .32
         for note in track.notes:
             start = round(note.start / _FRAME)
             length = max(3, round((note.end - note.start) / _FRAME) + 3)
             segment = predicted[start:start + length]
-            segment += (note.velocity / 100) ** 4 * np.exp(-np.arange(segment.size) * _FRAME / decay)
+            segment += (note.velocity / 100) ** 4 * _decay(track.program, segment.size)
     return predicted
 
 
@@ -54,7 +59,7 @@ def _clean_expression(tracks, observed):
     if not passages:
         return tracks
     source = _envelope(observed, .08)
-    model = _envelope(_power(tracks, len(source), sustain_overdrive=True), .08)
+    model = _envelope(_power(tracks, len(source)), .08)
     active = (source > np.percentile(source, 98) - 18) & (model > -14)
     if np.count_nonzero(active) < 25:
         return tracks
@@ -91,6 +96,25 @@ def _clean_expression(tracks, observed):
     return [revised if t is clean else t for t in tracks]
 
 
+def _fit_chord(original, current, error, total_power, rate):
+    """按各弦实际发声期间在和弦中的功率占比分摊误差。"""
+    def adjust(base: CanonicalNote, note: CanonicalNote) -> CanonicalNote:
+        start = min(len(error) - 1, max(0, round(note.start / _FRAME)))
+        stop = max(start + 1, round(note.end / _FRAME))
+        local = error[start:stop]
+        # 同一音的起始功率在加权平均时约掉。邻弦重拨时，旧音只承担较小的修正。
+        weight = _decay(current.program, local.size) / total_power[start:stop]
+        correction = rate * np.average(local, weights=weight)
+        # 两轮共用原始力度的限幅，避免把漏抄声部的响度全补给单音。
+        initial = max(1, base.velocity)
+        change = 40 * np.log10(max(1, note.velocity) / initial) + correction
+        velocity = round(initial * 10 ** (np.clip(change, -8, 2) / 40))
+        return replace(note, velocity=max(1, min(120, velocity)))
+
+    notes = [adjust(a, b) for a, b in zip(original.notes, current.notes)]
+    return replace(current, notes=notes)
+
+
 def balance_guitar_velocities(
     tracks: list[CanonicalTrack], wave_16k: np.ndarray
 ) -> list[CanonicalTrack]:
@@ -100,22 +124,19 @@ def balance_guitar_velocities(
         return tracks
     frames = wave_16k[:count * _SAMPLES].reshape(count, _SAMPLES)
     observed = np.mean(frames ** 2, axis=1)
-    predicted = _power(tracks, count)
-
-    source_db, midi_db = _envelope(observed, .18), _envelope(predicted, .18)
+    source_db = _envelope(observed, .06)
     peak = np.percentile(source_db, 98)
-    active = (midi_db > -14) & (source_db > peak - 25)
-    if peak < -80 or np.count_nonzero(active) < 25:
+    if peak < -80:
         return tracks
-    difference = source_db - midi_db
-    relative = difference - np.median(difference[active])
-    # 对未知音源只作部分校正。抬升限制比衰减更严格，避免把漏抄的复调补偿到单音上。
-    scale = 10 ** (np.clip(.7 * relative, -8, 2) / 40)
-
-    def adjust(note: CanonicalNote) -> CanonicalNote:
-        frame = min(count - 1, round((note.start + .08) / _FRAME))
-        velocity = max(1, min(120, round(note.velocity * float(scale[frame]))))
-        return replace(note, velocity=velocity)
-
-    balanced = [replace(t, notes=[adjust(n) for n in t.notes]) for t in tracks]
+    balanced = tracks
+    # 一轮校正后，叠奏各弦的相对强弱会改变。重算一次，用较小步幅补剩余误差。
+    for rate in (.85, .60):
+        midi_db = _envelope(_power(balanced, count), .06)
+        active = (midi_db > -14) & (source_db > peak - 25)
+        if np.count_nonzero(active) < 25:
+            return tracks
+        error = source_db - midi_db
+        error -= np.median(error[active])
+        power = np.maximum(10 ** (midi_db / 10), .04)
+        balanced = [_fit_chord(a, b, error, power, rate) for a, b in zip(tracks, balanced)]
     return _clean_expression(balanced, observed)

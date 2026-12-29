@@ -141,6 +141,24 @@ class GuideGapTests(unittest.TestCase):
 
 
 class RepeatedPitchTests(unittest.TestCase):
+    def test_repeated_upper_line_joins_existing_track_without_taking_unisons(self):
+        guide = [CanonicalNote(p, t, t + .1, 85)
+                 for offset in (0., 5.) for j in range(6)
+                 for t in [offset + j * .2] for p in (60, 64, 76)]
+        high = [n for n in guide if n.start >= 5 and n.pitch == 76]
+        low = [CanonicalNote(55, 9 + j * .3, 9.1 + j * .3, 68) for j in range(18)]
+        brass = CanonicalTrack("小号", 56, notes=[n for n in guide if n not in high])
+        reed = CanonicalTrack("萨克斯", 65, notes=high + low)
+        doubled = CanonicalTrack("同音", 0, notes=[high[0]])
+        sketch = [CanonicalTrack("小号", 56, notes=guide), CanonicalTrack("簧管", 66, notes=[high[1]])]
+        mix = [Candidate(n.pitch, n.start, n.end, .95) for n in high]
+        out = repeated_brass([brass, reed, doubled], mix, sketch, None)
+        self.assertEqual(len(out), 3)
+        self.assertEqual(out[1].notes, high[:2] + low)
+        self.assertEqual(len(out[0].notes), len(brass.notes) + 4)
+        self.assertIs(out[0].notes[-1], high[-1])
+        self.assertEqual(reed.notes, high + low)
+
     def test_repeated_chords_require_another_pass_and_clear_neighboring_notes(self):
         notes = [CanonicalNote(p, t, t + .12, 80)
                  for offset in (0, 5) for j in range(6)

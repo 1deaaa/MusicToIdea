@@ -122,8 +122,36 @@ def _confirmed_repeat(guide, starts, anchors, confirmed, note):
     return False
 
 
+def _reed_fragments(tracks, sketch, guide, starts, anchors, confirmed, occupied):
+    """仅当一条簧管轨反复接走铜管和弦的高声部时，才提议改归属。"""
+    reeds = index_onsets(
+        (n.pitch, n.start) for t in sketch if not t.is_drum and t.program // 8 == 8 for n in t.notes
+    )
+    for i, track in enumerate(tracks):
+        if (track.is_drum or track.default_muted or track.role != "other" or track.program // 8 != 8
+                or track.pitch_bends or track.control_changes or len(track.notes) < 12):
+            continue
+        high = np.percentile([n.pitch for n in track.notes], 75)
+        hits = []
+        for j, n in pair_onsets(track.notes, guide, .1).items():
+            note = track.notes[j]
+            if note.pitch < high or id(n) in confirmed or has_onset(reeds, note, .1):
+                continue
+            if not occupied.single_voice(note.pitch, note.start):
+                continue
+            times = occupied.starts[note.pitch]
+            after = bisect_right(times, note.start + .08)
+            if after < len(times) and times[after] < note.end:
+                continue
+            if _confirmed_repeat(guide, starts, anchors, confirmed, n):
+                hits.append((i, j))
+        # 同音齐奏时也可能被速写合为一音。孤立的高音保留原演奏。
+        if 3 <= len(hits) < len(track.notes):
+            yield from hits
+
+
 def repeated_brass(tracks, mix, sketch, cancel):
-    """仅在现有铜管轨中补入由本段混音和异段反复共同佐证的短奏。"""
+    """用同曲反复复核铜管和弦的缺音与错归，补回的音不参与投票。"""
     groups = defaultdict(list)
     for track in sketch:
         if not track.is_drum and not track.default_muted and 56 <= track.program < 64:
@@ -133,6 +161,7 @@ def repeated_brass(tracks, mix, sketch, cancel):
     active = [n for t in tracks if not t.is_drum and not t.default_muted for n in t.notes]
     occupied = PitchTimeline(n for t in tracks if not t.is_drum for n in t.notes)
     result = tracks
+    votes = defaultdict(set)
     for program, notes in groups.items():
         if cancel:
             cancel()
@@ -151,6 +180,8 @@ def repeated_brass(tracks, mix, sketch, cancel):
             continue
         confirmed = {id(guide[j]) for j in pairs}
         anchors = index_onsets((guide[j].pitch, starts[j]) for j in pairs)
+        for key in _reed_fragments(tracks, sketch, guide, starts, anchors, confirmed, occupied):
+            votes[key].add(i)
         scale = min(1., median(n.velocity / max(1, guide[j].velocity) for j, n in pairs.items()))
         # 速写的同一行有些音被分给了其他乐器，避免在相邻级进之间插入一次换色。
         conflict = index_onsets(
@@ -176,4 +207,20 @@ def repeated_brass(tracks, mix, sketch, cancel):
             result = list(result)
             result[i] = replace(target, notes=sorted(target.notes + extra, key=lambda n: n.start))
             occupied = PitchTimeline(n for t in result if not t.is_drum for n in t.notes)
+    if votes:
+        # 直接接回原有铜管轨。多个乐器同时认领的音留在原处。
+        moved = defaultdict(set)
+        incoming = defaultdict(list)
+        for (source, j), targets in votes.items():
+            if len(targets) == 1:
+                moved[source].add(j)
+                incoming[next(iter(targets))].append(tracks[source].notes[j])
+        if incoming:
+            result = list(result)
+            for i, indices in moved.items():
+                kept = [n for j, n in enumerate(result[i].notes) if j not in indices]
+                result[i] = replace(result[i], notes=kept)
+            for i, part in incoming.items():
+                notes = sorted(result[i].notes + part, key=lambda n: n.start)
+                result[i] = replace(result[i], notes=notes)
     return result

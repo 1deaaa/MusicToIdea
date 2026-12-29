@@ -584,7 +584,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
                 log(f"    [声部复核] 沿已有弦乐声部接回 {added} 音")
             revised = repeated_brass(result, mix, sketch, cancel)
             if revised is not result:
-                log("    [声部复核] 根据同曲反复乐句补齐铜管和弦")
+                log("    [声部复核] 根据同曲反复乐句复核铜管和弦与高声部")
                 return revised
         return result
 

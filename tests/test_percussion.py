@@ -8,10 +8,37 @@ import numpy as np
 from core.midi.cymbals import balance_kit_dynamics, refine_cymbals
 from core.midi.percussion import _tame_bleed, decode_hits
 from core.midi.schema import CanonicalNote
+from core.midi.tom_fills import refine_tom_fills
 from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_tom_fills_require_a_clear_direction_and_both_detectors(self):
+        keys = (41, 43, 45, 47, 48, 50)
+        notes = [CanonicalNote(47, t, t + .1, v) for t, v in zip((.2, .4, .6), (60, 115, 90))]
+        notes.insert(1, CanonicalNote(49, .2, .3, 90))
+        scores = np.zeros((50, len(keys)))
+        scores[[10, 20, 30], 3] = .8
+
+        def play(frequencies, second=scores):
+            wave = np.zeros(44100)
+            time = np.arange(6615) / 44100
+            for i, hz in enumerate(frequencies, 1):
+                start = i * 8820
+                wave[start:start + len(time)] = np.sin(2 * np.pi * hz * time)
+            return refine_tom_fills(notes, wave, scores, second, keys, 50)
+
+        result = play([150, 120, 85])
+        self.assertEqual([n.pitch for n in result], [47, 49, 47, 43])
+        self.assertEqual([n.pitch for n in play([85, 105, 150])], [43, 49, 45, 47])
+        self.assertEqual(play([120, 150, 180]), notes)
+        self.assertEqual([(n.start, n.end, n.velocity) for n in result],
+                         [(n.start, n.end, n.velocity) for n in notes])
+        self.assertEqual(play([85, 90, 85]), notes)
+        self.assertEqual(play([85, 150, 85]), notes)
+        self.assertEqual(play([150, 120, 85], np.zeros_like(scores)), notes)
+        self.assertEqual([n.pitch for n in notes], [47, 49, 47, 47])
+
     def test_crash_keeps_hits_and_uses_the_tail_to_check_loud_accents(self):
         time = np.arange(8820) / 44100
         strike = np.sin(2 * np.pi * 10000 * time)

@@ -11,6 +11,7 @@ import torch
 
 from .cymbals import balance_cymbals, balance_kit_dynamics, refine_cymbals
 from .schema import CanonicalNote, CanonicalTrack
+from .tom_fills import refine_tom_fills
 
 
 def decode_hits(model, probabilities: dict, offset: float = 0.0):
@@ -200,6 +201,7 @@ def detect_percussion(
                 refined = balance_cymbals(refined, segment_kit)
                 refined = refine_hats(refined, segment_kit)
             balanced = _tame_bleed(refined, segment, primary)
+            balanced = refine_tom_fills(balanced, segment, probs["kit"], probs["drum"], KEYS, FPS)
             segment_kit = balanced if covered else combine_kit(balanced, segment_kit)
             if len(refined) > len(primary):
                 from .hat_review import review

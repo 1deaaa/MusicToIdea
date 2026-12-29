@@ -2041,7 +2041,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 revised = restore_string_unisons(tracks, original, merged, sketch)
                 if log_cb and revised is not tracks:
                     count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
-                    log_cb(f"    [弦乐] 接回合谱时与钢琴同音的 {count} 个弦乐音")
+                    log_cb(f"    [弦乐] 接回合谱时与钢琴或吉他同音的 {count} 个弦乐音")
                 tracks = revised
                 revised = restore_brass_chords(tracks, original, sketch, records.get("held", ()))
                 if log_cb and revised is not tracks:

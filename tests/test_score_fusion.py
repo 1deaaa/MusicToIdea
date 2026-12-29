@@ -37,6 +37,17 @@ class StringUnisonTests(unittest.TestCase):
         self.assertEqual(len(self.strings.notes), 1)
         self.assertIs(restore_string_unisons(after, [self.raw], before, [self.guide]), after)
 
+    def test_only_dedicated_guitar_can_confirm_a_lost_string_unison(self):
+        guitar = replace(self.piano, name="木吉他", role="guitar", program=24)
+        before = [guitar, self.strings]
+        after = restore_string_unisons(before, [self.raw], before, [self.guide])
+        self.assertIs(after[0], guitar)
+        self.assertEqual(len(after[1].notes), 2)
+        for other in (replace(guitar, role="other"), replace(guitar, program=32),
+                      replace(guitar, default_muted=True)):
+            tracks = [other, self.strings]
+            self.assertIs(restore_string_unisons(tracks, [self.raw], tracks, [self.guide]), tracks)
+
     def test_keep_expression_muting_and_later_edits(self):
         for track, raw, piano, guide in (
             (self.strings, self.raw, self.piano, replace(self.guide, program=52)),

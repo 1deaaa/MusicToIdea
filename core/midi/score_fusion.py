@@ -105,16 +105,19 @@ def _recover_strings(tracks, mix, load_guide):
 
 
 def restore_string_unisons(tracks, original, merged, sketch):
-    """分轨和速写都听到了弦乐时，找回合谱去重丢掉的钢琴同音齐奏。"""
+    """分轨和速写都听到了弦乐时，找回与钢琴或吉他同音、合谱时丢掉的弦乐。"""
 
     def section(t):
         return (t.role == "other" and t.program in (48, 49) and t.notes
                 and not t.is_drum and not t.default_muted and not t.pitch_bends and not t.control_changes)
 
     active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
-    piano = index_onsets((n.pitch, n.start) for t in active if t.role == "piano" and t.program < 8
-                          for n in t.notes)
-    if not piano or not any(section(t) for t in active):
+    unisons = index_onsets(
+        (n.pitch, n.start) for t in active
+        if (t.role == "piano" and t.program < 8) or (t.role == "guitar" and 24 <= t.program < 32)
+        for n in t.notes
+    )
+    if not unisons or not any(section(t) for t in active):
         return tracks
     guide = [n for t in sketch if not t.is_drum and not t.default_muted
              and t.program in _SUSTAINED_STRINGS for n in t.notes]
@@ -128,7 +131,7 @@ def restore_string_unisons(tracks, original, merged, sketch):
     for i, t in enumerate(tracks):
         if not section(t):
             continue
-        # 只接回原来就有的音，不能靠速写单独给钢琴加一层弦乐。
+        # 只接回原来就有的音，不能靠速写单独加一层弦乐。
         source = [n for s in original if section(s) and (s.program, s.name) == (t.program, t.name)
                   for n in s.notes]
         pairs = pair_onsets(source, guide, .08)
@@ -137,7 +140,7 @@ def restore_string_unisons(tracks, original, merged, sketch):
 
         for j, m in pairs.items():
             n = source[j]
-            if (min(n.end - n.start, m.end - m.start) < .2 or not has_onset(piano, n, .08)
+            if (min(n.end - n.start, m.end - m.start) < .2 or not has_onset(unisons, n, .08)
                     or sounding.overlaps(n.pitch, n.start - .08, n.end + .025)):
                 continue
             # 两路音尾分歧大时，还要有原轨其他弦乐同起同收。

@@ -1460,6 +1460,30 @@ class MidiAndHardwareTests(unittest.TestCase):
         # 3. 无踏板和弦内 50ms 异常短音 A3 被音频衰减修补至 > 0.45s
         self.assertGreater(a3_chop.end - a3_chop.start, 0.45)
 
+    def test_piano_accent_respects_inner_voices_and_chord_power(self) -> None:
+        import numpy as np
+        from core.midi.postprocess import _restore_piano_accent
+
+        # 最高音比另两键早几毫秒，不能把排序最后的键当成最高音。
+        pitches = [76, 52, 60]
+        native = np.array([95., 72., 80.])
+        current = np.array([76, 70, 80])
+        restored = _restore_piano_accent(pitches, native, current, 30)
+        self.assertGreater(restored[0], restored[2])
+        self.assertGreater(restored[2], restored[1])
+        self.assertAlmostEqual(restored[1] / restored[2], 70 / 80, delta=.02)
+        power = np.sum(restored.astype(float) ** 4) / np.sum(current.astype(float) ** 4)
+        self.assertLess(abs(10 * np.log10(power)), .15)
+        np.testing.assert_array_equal(current, [76, 70, 80])
+        for source, output in [
+            ([78, 72, 80], current),  # 内声部本来就更强。
+            ([84, 72, 80], current),  # 原始差距不足。
+            (native, np.array([81, 70, 80])),  # 校准后仍然突出。
+        ]:
+            np.testing.assert_array_equal(
+                _restore_piano_accent(pitches, np.array(source), output, 30), output
+            )
+
     def test_v4_pareto_pedal_anti_mud_dead_tail_and_dual_scale_velocity(self) -> None:
         import numpy as np
         from core.midi import (

@@ -639,6 +639,25 @@ def repair_premature_offsets_from_audio(
     return sanitize_track_notes(out, same_pitch_gap_sec=re_onset_gap_sec)
 
 
+def _restore_piano_accent(pitches, native, calibrated, floor):
+    """只在原本突出的最高音被校准压到内声部之下或打平时，部分恢复其重音。"""
+    top = int(np.argmax(pitches))
+    others = np.arange(len(pitches)) != top
+    margin = native[top] - native[others].max()
+    if margin < 6:
+        return calibrated
+    current = calibrated[top] - calibrated[others].max()
+    if current > 0 or native[top] - native.mean() <= calibrated[top] - calibrated.mean():
+        return calibrated
+
+    # 只补回差距的四分之三。按力度平方估计振幅，维持和弦总功率和内声部比例。
+    values = calibrated.astype(float)
+    power = np.sum(values ** 4)
+    values[top] += min(12, .75 * (margin - current))
+    values *= (power / np.sum(values ** 4)) ** .25
+    return np.clip(np.rint(values), floor, 122).astype(int)
+
+
 def calibrate_piano_velocities_from_audio(
     track: CanonicalTrack,
     waveform: Optional[np.ndarray],
@@ -753,8 +772,8 @@ def calibrate_piano_velocities_from_audio(
 
     alpha = float(np.clip(blend_alpha, 0.0, 1.0))
     keep = float(np.clip(chord_rel_keep, 0.0, 1.0))
+    clusters: List[List[int]] = []
     if keep > 0.0:
-        clusters: List[List[int]] = []
         for idx, n in enumerate(notes):
             if not clusters or (n.start - notes[clusters[-1][0]].start) > 0.025:
                 clusters.append([idx])
@@ -775,6 +794,12 @@ def calibrate_piano_velocities_from_audio(
 
     hard_floor = max(22, adapt_min_vel - 6)
     v_final = np.clip(np.round(v_out), hard_floor, 122).astype(int)
+    if track.has_native_velocity and 0 < keep < 1:
+        for cl in clusters:
+            if len(cl) > 1:
+                v_final[cl] = _restore_piano_accent(
+                    [notes[i].pitch for i in cl], v_nn[cl], v_final[cl], hard_floor
+                )
     new_notes = [
         CanonicalNote(pitch=n.pitch, start=n.start, end=n.end, velocity=int(v))
         for n, v in zip(notes, v_final)

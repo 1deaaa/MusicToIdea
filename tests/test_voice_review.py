@@ -1,5 +1,6 @@
 """联合声部复核的乐器归属与齐奏保护。"""
 
+import tempfile
 import unittest
 from unittest.mock import Mock
 
@@ -10,6 +11,7 @@ from core.midi.recovery import PitchTimeline
 from core.midi.mix_evidence import Candidate
 from core.midi.voice_review.repeats import repeated_brass
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
+from core.midi.voice_review import review
 from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
@@ -18,6 +20,30 @@ from core.midi.voice_review.refine import (
     _events, _expressive, _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
 from core.midi.voice_review.strings import complete_strings, reconnect_strings
+
+
+class UnweightedReviewTests(unittest.TestCase):
+    def review(self, tracks, guide):
+        with tempfile.TemporaryDirectory() as models:
+            return review(tracks, [], guide, None, {}, models, Mock())
+
+    def test_only_existing_unambiguous_wind_part_can_claim_another_track(self):
+        notes = [CanonicalNote(62 + i % 3, i, i + .3) for i in range(16)]
+        sax = CanonicalTrack("萨克斯", 64, notes=notes)
+        trumpet = CanonicalTrack("小号", 56, notes=[CanonicalNote(67, 0., .1)])
+        guide = CanonicalTrack("小号", 56, notes=notes[:9])
+        tracks = [sax, trumpet]
+        result = self.review(tracks, [guide])
+        self.assertEqual(result[0].program, 56)
+        self.assertEqual(result[0].notes, notes)
+        self.assertEqual(sax.program, 64)
+        self.assertEqual(self.review([sax], [guide]), [sax])
+        self.assertEqual(self.review(tracks, [guide, sax]), tracks)
+        partner = CanonicalTrack("长号", 57, notes=[CanonicalNote(50, 0., .1)])
+        trombone = CanonicalTrack("长号", 57, notes=notes[:10])
+        self.assertEqual(self.review([*tracks, partner], [guide, trombone]), [*tracks, partner])
+        sax.control_changes = [CanonicalCC(11, 90, .1)]
+        self.assertEqual(self.review(tracks, [guide]), tracks)
 
 
 class StringCompletionTests(unittest.TestCase):

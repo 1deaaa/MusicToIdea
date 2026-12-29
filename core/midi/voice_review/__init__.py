@@ -1,4 +1,4 @@
-"""可选的联合转谱声部复核。缺少本地权重时不加载推理依赖。"""
+"""联合转谱声部复核。没有本地权重时只核对已有的乐句证据。"""
 
 from pathlib import Path
 
@@ -6,7 +6,13 @@ from pathlib import Path
 def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None, *, guitar_cues=()):
     weights = Path(models_dir) / "midi" / "voice-review-v1.npz"
     roles = ("piano", "guitar", "bass", "other")
-    if not weights.is_file() or not sketch or not all(stems.get(r) for r in roles):
+    if not sketch:
+        return tracks
+    from .refine import refine
+
+    if not weights.is_file():
+        return refine(tracks, mix, sketch, paths=None, model=None, log=log, cancel=cancel)
+    if not all(stems.get(r) for r in roles):
         return tracks
     paths = [original, *[stems[r] for r in roles]]
     if not all(Path(p).is_file() for p in paths):
@@ -14,7 +20,6 @@ def review(tracks, mix, sketch, original, stems, models_dir, log, cancel=None, *
     log("    [联合转谱] 正在复核乐句音色、起音与音尾…")
     try:
         from .model import Reviewer
-        from .refine import refine
 
         model = Reviewer(weights)
     except (ImportError, OSError, RuntimeError, KeyError, ValueError) as exc:

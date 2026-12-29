@@ -59,6 +59,28 @@ def _programs(b, g, p, t, *, winds_only=False):
     return result
 
 
+def _supported_winds(source, targets, tracks, sketch):
+    """主谱已有目标音色、速写认领过半，且没有原音色或同度齐奏的反证。"""
+    family = source.program // 8
+    targets = {p for p in targets if {family, p // 8} == {7, 8}}
+    if not targets:
+        return set()
+    guide = [t for t in sketch if not t.default_muted and not t.is_drum]
+    original = [n for t in guide if t.program // 8 == family for n in t.notes]
+    if pair_onsets(source.notes, original, .07):
+        return set()
+    supported = set()
+    for target in targets:
+        existing = [n for t in tracks if not t.default_muted and not t.is_drum
+                    and t.program == target for n in t.notes]
+        if not existing or pair_onsets(source.notes, existing, .07):
+            continue
+        support = [n for t in guide if t.program == target for n in t.notes]
+        if len(pair_onsets(source.notes, support, .07)) > len(source.notes) / 2:
+            supported.add(target)
+    return supported
+
+
 def _resolve_programs(decisions, tracks, sketch, *, conservative=False):
     """窗口有分歧就保留原音色。管乐允许用整曲一致的起音证据补足弃权窗。"""
     changed = {}
@@ -74,20 +96,7 @@ def _resolve_programs(decisions, tracks, sketch, *, conservative=False):
         # 其他轨有表情时，即使所有窗口一致，也只复核无表情的伴奏管乐。
         if conservative and (source.role != "other" or _expressive(source)):
             continue
-        family = source.program // 8
-        if {family, target // 8} != {7, 8}:
-            continue
-        # 目标乐器必须已在主谱出现。齐奏或速写支持原乐器族时不换色。
-        existing = [n for t in tracks if not t.default_muted and not t.is_drum
-                    and t.program == target for n in t.notes]
-        if not existing or pair_onsets(source.notes, existing, .07):
-            continue
-        guide = [t for t in sketch if not t.default_muted and not t.is_drum]
-        original = [n for t in guide if t.program // 8 == family for n in t.notes]
-        if pair_onsets(source.notes, original, .07):
-            continue
-        support = [n for t in guide if t.program == target for n in t.notes]
-        if len(pair_onsets(source.notes, support, .07)) > len(source.notes) / 2:
+        if _supported_winds(source, targets, tracks, sketch):
             changed[i] = target
     return changed
 
@@ -575,7 +584,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
 
     def finish(result):
         # 弦键二重奏、管弦复核和常规复核均在最终定轨后补缺。
-        if model.phrase is not None:
+        if model is None or model.phrase is not None:
             moved = reconnect_strings(result, guide, _expressive, cancel)
             if moved:
                 log(f"    [声部复核] 沿弦键合奏乐句归位 {moved} 音")
@@ -587,6 +596,26 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
                 log("    [声部复核] 根据同曲反复乐句复核铜管和弦与高声部")
                 return revised
         return result
+
+    if model is None:
+        # 无权重时只用整轨交叉验证，不推断单音归属、静音或起止时间。
+        result = list(tracks)
+        programs = {t.program for t in sketch if not t.is_drum and not t.default_muted
+                    and t.notes and 56 <= t.program < 72}
+        changed = []
+        for i, source in enumerate(tracks):
+            if (source.is_drum or source.default_muted or source.role != "other"
+                    or len(source.notes) < 12 or _expressive(source)):
+                continue
+            targets = _supported_winds(source, programs, tracks, sketch)
+            if len(targets) == 1:
+                target, = targets
+                result[i] = replace(source, program=target, name=f"声部复核 GM {target + 1}")
+                changed.append(i)
+        if changed:
+            protect_wind_lines(result, tracks, changed)
+            log(f"    [声部复核] 根据整曲速写与已有管乐声部复核 {len(changed)} 轨")
+        return finish(result)
 
     conservative = any(
         _expressive(t)

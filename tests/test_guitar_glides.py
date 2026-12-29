@@ -1,4 +1,4 @@
-"""吉他滑音只写入可独立控制的单音区间。"""
+"""吉他与贝斯滑音只写入可独立控制的单音区间。"""
 
 from dataclasses import replace
 from pathlib import Path
@@ -12,11 +12,11 @@ from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
-def _tone(depth, frequency=440):
+def _tone(depth, frequency=440, partials=(1, 2, 3, 4)):
     time = np.arange(16000) / 16000
     deviation = depth * np.sin(2 * np.pi * 5 * time)
     phase = np.cumsum(2 * np.pi * frequency * 2 ** (deviation / 12) / 16000)
-    return sum(.15 * np.sin(h * phase) for h in (1, 2, 3, 4))
+    return sum(.15 * np.sin(h * phase) for h in partials)
 
 
 class GuitarGlideTests(unittest.TestCase):
@@ -26,6 +26,15 @@ class GuitarGlideTests(unittest.TestCase):
     def test_single_pitch_and_silence_stay_flat(self):
         for wave in (_tone(0), np.zeros(16000)):
             self.assertEqual(_bends(wave, [self.note]), [])
+
+    def test_only_bass_recovers_a_bend_with_two_partials(self):
+        notes = [replace(self.note, pitch=33)]
+        wave = _tone(.65, 55, (1, 2))
+        self.assertFalse(_bends(wave, notes))
+        self.assertFalse(_bends(_tone(0, 55, (1, 2)), notes, bass=True))
+        events = _bends(wave, notes, bass=True)
+        self.assertGreater(max(abs(v) for _, v in events), 1200)
+        self.assertEqual(events[-1][1], 0)
 
     def test_bass_requires_sustained_bend_and_one_unprotected_track(self):
         note = replace(self.note, pitch=45)

@@ -38,13 +38,13 @@ def _isolated(notes):
                 yield n.pitch, times[a:b]
 
 
-def _harmonics(wave, pitch, times):
+def _harmonics(wave, pitch, times, *, half_window=400):
     """在每个谐波附近找局部峰，以对数幅度抛物线插值估计相对十二平均律的偏移。"""
     from scipy.fft import rfft
 
-    indices = np.rint(times * _RATE).astype(int)[:, None] + np.arange(-400, 400)
+    indices = np.rint(times * _RATE).astype(int)[:, None] + np.arange(-half_window, half_window)
     frames = wave[indices.clip(0, len(wave) - 1)]
-    spectrum = abs(rfft(frames * np.hanning(800).astype('f'), n=_FFT, axis=1))
+    spectrum = abs(rfft(frames * np.hanning(2 * half_window).astype('f'), n=_FFT, axis=1))
     level = np.linalg.norm(spectrum, axis=1)
     peaks = np.zeros_like(spectrum)
     mid = spectrum[:, 1:-1]
@@ -68,16 +68,16 @@ def _harmonics(wave, pitch, times):
     return deviation, weight, level
 
 
-def _contours(deviation, weight, level):
+def _contours(deviation, weight, level, *, min_partials=3):
     from scipy.ndimage import gaussian_filter1d, median_filter
 
-    # 至少三条谐波的偏移一致，并占有效谐波权重的一半以上。
+    # 支持同一偏移的谐波要足够多，且占有效谐波权重的一半以上。
     close = abs(deviation[:, :, None] - deviation[:, None, :]) <= .18
     votes = (close * weight[:, None, :]).sum(2) * (weight > 0)
     selected = close[np.arange(len(level)), votes.argmax(1)] * weight
     mass = selected.sum(1)
     delta = (selected * deviation).sum(1) / np.maximum(mass, 1e-8)
-    valid = ((selected > 0).sum(1) >= 3) & (mass > .5 * weight.sum(1))
+    valid = ((selected > 0).sum(1) >= min_partials) & (mass > .5 * weight.sum(1))
     valid &= (abs(delta) < 1.9) & (level > max(1., .1 * level.max()))
     valid[1:-1] |= valid[:-2] & valid[2:] & (abs(delta[2:] - delta[:-2]) < .18)
     for a, b in _runs(valid):
@@ -106,18 +106,29 @@ def _periodic(wave, pitch, times, curve):
     return np.median(similarity) >= .7
 
 
+def _phrases(wave, pitch, times, bass):
+    # 50 ms 窗保留快速推弦。低音在短窗里有时只够两个周期，没检出才改用
+    # 80 ms 窗，允许两条清晰谐波共同作证。两次都要通过波形周期检查。
+    for half_window, partials in ((400, 3), (640, 2)):
+        detected = False
+        features = _harmonics(wave, pitch, times, half_window=half_window)
+        for start, curve in _contours(*features, min_partials=partials):
+            if bass and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
+                continue
+            section = times[start:start + len(curve)]
+            if _periodic(wave, pitch, section, curve):
+                detected = True
+                yield section, curve
+        if detected or not bass:
+            break
+
+
 def _bends(wave, notes, *, bass=False):
     events = []
     for pitch, times in _isolated(notes):
         if times[-1] + .025 > len(wave) / _RATE:
             continue
-        for start, curve in _contours(*_harmonics(wave, pitch, times)):
-            # 低音采样的自然波动也可能被识别成滑音。至少连续三帧偏离 30 音分。
-            if bass and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
-                continue
-            section = times[start:start + len(curve)]
-            if not _periodic(wave, pitch, section, curve):
-                continue
+        for section, curve in _phrases(wave, pitch, times, bass):
             for t, value in zip(section, curve):
                 wheel = max(-8192, min(8191, round(float(value) * 4096)))
                 events.append((float(t - .5 * _STEP), wheel))

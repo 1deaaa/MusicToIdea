@@ -14,6 +14,17 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class MixDynamicsTests(unittest.TestCase):
+    def test_score_power_includes_static_channel_volume_only_once(self):
+        voice = CanonicalTrack("主唱", 65, notes=[CanonicalNote(64, 0., 1., 80)])
+        kit = CanonicalTrack("鼓组", 0, is_drum=True, notes=[CanonicalNote(36, 0., .1, 80)])
+        a = mix._score_power([voice], 50)
+        b = mix._score_power([kit], 50)
+        up = replace(voice, control_changes=[CanonicalCC(7, 115, 0.)])
+        down = replace(kit, control_changes=[CanonicalCC(7, 87, 0.)])
+        np.testing.assert_allclose(mix._score_power([up, down], 50), 1.15**4 * a + .87**4 * b)
+        curve = replace(up, control_changes=[*up.control_changes, CanonicalCC(7, 90, .6)])
+        np.testing.assert_array_equal(mix._score_power([curve], 50), a)
+
     def test_quiet_phrase_protects_a_note_that_extends_past_the_excess(self):
         audio = np.ones(1000)
         audio[400:700] = 0.01

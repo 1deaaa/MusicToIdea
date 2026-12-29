@@ -48,6 +48,10 @@ def _score_power(tracks, frames):
     for track in tracks:
         family = track.program // 8
         weight = 1.0 if track.is_drum else _FAMILY_POWER.get(family, 1.0)
+        # 合谱已用 CC7 平衡主唱和鼓组。通道音量对幅度近似平方，对功率是四次方。
+        # 动态音量不能用一个常数代表，沿用原估计并保留演奏曲线。
+        volume = [c for c in track.control_changes if c.number == 7]
+        gain = (volume[0].value / 100) ** 4 if len(volume) == 1 and volume[0].time == 0 else 1.
         if track.is_drum:
             decay = 0.07
         else:
@@ -61,7 +65,7 @@ def _score_power(tracks, frames):
             age = np.arange(len(span))
             release = np.maximum(0, age - (stop - start)) / 4
             scale = 6.0 if track.is_drum and note.pitch in _MAIN_DRUMS else weight
-            span += scale * (note.velocity / 100) ** 4 * np.exp(-age / (_FPS * decay) - release)
+            span += gain * scale * (note.velocity / 100) ** 4 * np.exp(-age / (_FPS * decay) - release)
     return power
 
 

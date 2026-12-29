@@ -251,6 +251,16 @@ def _keyboard_support(phrase, evidence, acoustic):
     return hits if len(attacks) >= 32 and sum(attacks) >= .25 * len(attacks) else 0
 
 
+def _octave_run(phrase, keys, own):
+    """高声部跑句可能与钢琴伴奏错拍。速写须反复给出八度加倍，且不支持原音色。"""
+    if any(has_onset(own, n, .08) or n.end - n.start > .25 for n in phrase):
+        return False
+    direct = {i for i, n in enumerate(phrase) if has_onset(keys, n, .08)}
+    upper = {i for i, n in enumerate(phrase) if has_onset(keys, replace(n, pitch=n.pitch + 12), .08)}
+    return (len(direct) >= .4 * len(phrase) and len(direct | upper) >= .8 * len(phrase)
+            and len(direct & upper) >= max(2, .2 * len(phrase)))
+
+
 def _keyboard_phrases(tracks, load_guide):
     piano = [t for t in tracks if t.program == 0 and not t.is_drum and not t.default_muted and t.notes]
     if len(piano) != 1:
@@ -265,9 +275,11 @@ def _keyboard_phrases(tracks, load_guide):
     evidence = None
     source_onsets = {}
     result = []
+    runs = []
     for track in tracks:
         # 吉他专轨的扫弦常和钢琴合拍，只复核从其他分轨恢复的吉他补音。
-        acoustic = track.program in (46, 60) or (track.program == 24 and track.role == "recovered")
+        octave = track.role == "recovered" and track.program in (52, 73)
+        acoustic = octave or track.program in (46, 60) or (track.program == 24 and track.role == "recovered")
         if ((not acoustic and track.program not in (80, 89)) or track.is_drum or track.default_muted
                 or track.role in ("vocals", "lead_vocals", "backing_vocals")
                 or track.control_changes or track.pitch_bends):
@@ -276,7 +288,7 @@ def _keyboard_phrases(tracks, load_guide):
         kept, moved = [], []
         for phrase in separate_phrases(track.notes, gap=.5):
             # 节奏对齐只决定是否值得复核，整句换轨还须速写键盘声部提供同音起奏。
-            if len(phrase) < 8 or sum(map(matches_attack, phrase)) < .9 * len(phrase):
+            if len(phrase) < 8 or (not octave and sum(map(matches_attack, phrase)) < .9 * len(phrase)):
                 kept.extend(phrase)
                 continue
             if acoustic:
@@ -290,10 +302,7 @@ def _keyboard_phrases(tracks, load_guide):
                 evidence = index_onsets((n.pitch, n.start) for t in load_guide()
                                         if t.program in (0, 4) and not t.is_drum and not t.default_muted
                                         for n in t.notes)
-            hits = _keyboard_support(phrase, evidence, acoustic)
-            if not hits:
-                kept.extend(phrase)
-                continue
+            own = {}
             if acoustic:
                 if track.program not in source_onsets:
                     source_onsets[track.program] = index_onsets(
@@ -302,9 +311,14 @@ def _keyboard_phrases(tracks, load_guide):
                         for n in t.notes
                     )
                 own = source_onsets[track.program]
-                if hits < 3 * sum(has_onset(own, n, .08) for n in phrase):
-                    kept.extend(phrase)
-                    continue
+            if octave:
+                supported = _octave_run(phrase, evidence, own)
+            else:
+                hits = _keyboard_support(phrase, evidence, acoustic)
+                supported = hits > 0 and hits >= 3 * sum(has_onset(own, n, .08) for n in phrase)
+            if not supported:
+                kept.extend(phrase)
+                continue
             for n in phrase:
                 if keys.overlaps(n.pitch, n.start, n.end):
                     n = replace(n, velocity=max(1, round(.6 * n.velocity)))
@@ -314,7 +328,17 @@ def _keyboard_phrases(tracks, load_guide):
             continue
         if kept:
             result.append(replace(track, notes=kept))
-        result.append(replace(track, name=f"钢琴副声部 · {track.name}", program=0, notes=moved))
+        if octave:
+            runs.append(replace(track, name="钢琴副声部 · 八度跑句", program=0, notes=moved))
+        else:
+            result.append(replace(track, name=f"钢琴副声部 · {track.name}", program=0, notes=moved))
+    if runs:
+        # 换窗切开的补音接到同一轨，存在并行演奏时保留独立通道。
+        runs.sort(key=lambda t: t.notes[0].start)
+        if all(max(n.end for n in a.notes) <= b.notes[0].start for a, b in zip(runs, runs[1:])):
+            result.append(replace(runs[0], notes=[n for t in runs for n in t.notes]))
+        else:
+            result.extend(runs)
     return result
 
 

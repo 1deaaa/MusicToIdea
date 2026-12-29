@@ -9,7 +9,7 @@ from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC
 from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
-from core.midi.score_fusion import fuse_score, restore_string_line, restore_string_unisons
+from core.midi.score_fusion import _keyboard_phrases, fuse_score, restore_string_line, restore_string_unisons
 from core.midi.wind_fusion import (
     _split_sax_line,
     complete_brass,
@@ -19,6 +19,35 @@ from core.midi.wind_fusion import (
     restore_sax_descent,
     restore_woodwind_phrases,
 )
+
+
+class OctaveRunTests(unittest.TestCase):
+    def setUp(self):
+        self.piano = Track("钢琴", 0, role="piano", notes=[Note(48, 0, 1)])
+        self.notes = [Note(65 + i % 4, 2 + i / 8, 2.1 + i / 8) for i in range(16)]
+        self.wind = Track("补音", 73, role="recovered", notes=self.notes[:8])
+        self.voice = Track("补音", 52, role="recovered", notes=self.notes[8:])
+        upper = [replace(n, pitch=n.pitch + 12) for n in self.notes]
+        self.keys = Track("键盘", 0, notes=self.notes + upper)
+
+    def test_merge_consecutive_octave_phrases_only(self):
+        tracks = [self.piano, self.voice, self.wind]
+        piano, part = _keyboard_phrases(tracks, lambda: [self.keys])
+        self.assertIs(piano, self.piano)
+        self.assertEqual((part.program, part.notes), (0, self.notes))
+        simultaneous = replace(self.voice, notes=self.wind.notes)
+        self.assertEqual(len(_keyboard_phrases([piano, self.wind, simultaneous], lambda: [self.keys])), 3)
+
+    def test_require_doubling_and_preserve_original_parts(self):
+        for source, guide in (
+            (self.voice, [replace(self.keys, notes=self.notes)]),
+            (self.voice, [self.keys, self.voice]),
+            (replace(self.wind, role="wind"), [self.keys]),
+            (replace(self.voice, role="vocals"), [self.keys]),
+            (replace(self.wind, pitch_bends=[(2., 500)]), [self.keys]),
+        ):
+            tracks = [self.piano, source]
+            self.assertEqual(_keyboard_phrases(tracks, lambda: guide), tracks)
 
 
 class StringLineTests(unittest.TestCase):

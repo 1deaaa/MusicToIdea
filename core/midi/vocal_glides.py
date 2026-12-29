@@ -79,13 +79,22 @@ def onset_bends(notes: list[CanonicalNote], time, pitch, confidence, level):
     return bends
 
 
-def _contours(delta, valid):
-    """只跟踪两端都能回到谱面音高的连续片段，不跨气声、换音或跟踪丢失处插值。"""
+def _contours(delta, confidence, level, *, include_edges=False):
+    """长音取两端稳定的部分。补查音头、音尾时只接受一段连续的可靠音高。"""
     from scipy.ndimage import gaussian_filter1d
 
+    minimum = 8 if include_edges else 14
+    if len(delta) < minimum:
+        return
+    # 越靠近辅音和呼吸处，对置信度和声压的要求越高。
+    threshold, drop = (.90, 22) if include_edges else (.85, 24)
+    valid = ((abs(delta) < 1.95) & (confidence > threshold)
+             & (level > max(-65, level.max() - drop)))
     edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+    if include_edges and len(edges) != 2:
+        return
     for start, stop in edges.reshape(-1, 2):
-        if stop - start < 14:
+        if stop - start < minimum:
             continue
         raw = delta[start:stop]
         smooth = gaussian_filter1d(raw, .75, mode="nearest")
@@ -93,7 +102,12 @@ def _contours(delta, valid):
         if len(anchors) < 3:
             continue
         left, right = anchors[0], anchors[-1] + 1
-        if right - left < 14 or abs(np.diff(raw[left:right])).max() > .48:
+        if include_edges:
+            # 允许从外侧滑向稳定音。没有回稳的滑出只交给连音判定，避免强行折返。
+            if right <= len(raw) - 3:
+                continue
+            left, right = 0, len(raw)
+        if right - left < minimum or abs(np.diff(raw[left:right])).max() > .48:
             continue
         values = smooth[left:right]
         if np.ptp(values) < .36 or abs(np.median(values)) > .30:
@@ -102,6 +116,9 @@ def _contours(delta, valid):
         values -= np.median(values) * .5
         values[:2] *= [0., .5]
         values[-2:] *= [.5, 0.]
+        # 起止回零之后只剩微小波动时，不再牵动同一通道上前一个音的余响。
+        if include_edges and abs(values).max() < .20:
+            continue
         yield start + left, values
 
 
@@ -154,24 +171,34 @@ def performance_bends(notes, time, pitch, confidence, level):
     notes = sorted(notes, key=lambda n: n.start)
     previous_end = 0.
     for i, note in enumerate(notes):
+        before = len(bends)
+        solo = previous_end <= note.start
         start = max(previous_end, note.start + (.24 if note.start in heads else .04))
         previous_end = max(previous_end, note.end)
         end = note.end
         if i + 1 < len(notes):
             end = min(end, notes[i + 1].start)
         lo, hi = np.searchsorted(time, [start, end - .03])
-        if end - start >= .25 and hi - lo >= 14:
-            delta = pitch[lo:hi] - note.pitch
-            db = level[lo:hi]
-            valid = ((abs(delta) < 1.95) & (confidence[lo:hi] > .85)
-                     & (db > max(-65, db.max() - 24)))
-            for offset, values in _contours(delta, valid):
+        if end - start >= .25:
+            for offset, values in _contours(
+                pitch[lo:hi] - note.pitch, confidence[lo:hi], level[lo:hi]
+            ):
                 bends.extend(_wheel_points(time[lo + offset:hi], values))
                 start = bends[-1][0] + .012
         if i + 1 < len(notes) and notes[i + 1].start not in heads:
             bends.extend(_slide_to_next(
                 note, notes[i + 1], start, time, pitch, confidence, level
             ))
+        # 已确认的滑入、长音和连音都优先。短暂起伏必须由完整单音独占通道。
+        if (not solo or end != note.end or end - note.start < .15
+                or note.start in heads or len(bends) != before):
+            continue
+        margin = _HOP / _RATE
+        lo, hi = np.searchsorted(time, [note.start + margin, end - margin])
+        for offset, values in _contours(
+            pitch[lo:hi] - note.pitch, confidence[lo:hi], level[lo:hi], include_edges=True
+        ):
+            bends.extend(_wheel_points(time[lo + offset:hi], values))
     return sorted(bends)
 
 

@@ -14,6 +14,32 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
 class MixDynamicsTests(unittest.TestCase):
+    def test_bass_volume_requires_both_references_over_time(self):
+        bass = CanonicalTrack("贝斯", 33, role="bass",
+                              notes=[CanonicalNote(40, i / 2, i / 2 + .3, 80) for i in range(80)])
+        kit = replace(bass, is_drum=True, role="drums", program=0)
+        tracks = [bass, kit, replace(bass, role="piano", program=0)]
+        frames = 40 * mix._FPS
+        low, drums, total = (mix._score_power(group, frames) for group in ([bass], [kit], tracks))
+        stems = {"bass": Path("bass.wav"), "drums": Path("drums.wav")}
+
+        def balance(b, d, m):
+            with patch.object(mix, "_recording_power", side_effect=[b, d]):
+                return mix._balance_bass_level(tracks, m, stems)
+
+        for b, d, m in [
+            (low, drums, total), (low * 2, drums, total * 2), (low * 2, drums * 2, total),
+            (low * np.repeat([1, 3], frames // 2), drums, total),
+            (low, drums * 0, total), (low[:100], drums, total),
+        ]:
+            self.assertIs(balance(b, d, m), tracks)
+        after = balance(low * 3, drums, total)
+        self.assertEqual(after[0].control_changes, [CanonicalCC(7, 115, 0.)])
+        self.assertIs(after[0].notes, bass.notes)
+        self.assertEqual(after[1:], tracks[1:])
+        self.assertFalse(bass.control_changes)
+        self.assertIs(mix._balance_bass_level(after, total, stems), after)
+
     def test_score_power_includes_static_channel_volume_only_once(self):
         voice = CanonicalTrack("主唱", 65, notes=[CanonicalNote(64, 0., 1., 80)])
         kit = CanonicalTrack("鼓组", 0, is_drum=True, notes=[CanonicalNote(36, 0., .1, 80)])

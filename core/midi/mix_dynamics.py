@@ -3,6 +3,7 @@
 import logging
 from dataclasses import replace
 from pathlib import Path
+from typing import Mapping
 
 import numpy as np
 
@@ -115,8 +116,55 @@ def _quiet_phrase_gain(audio, score, gain):
     return 10 ** (-gaussian_filter1d(sustained, 10) / 40)
 
 
+def _balance_bass_level(tracks, audio, stems):
+    """仅在贝斯相对鼓组和整曲都持续偏弱时，补偿专轨的起始通道音量。"""
+    if not stems or not {"bass", "drums"} <= stems.keys():
+        return tracks
+    active = [t for t in tracks if t.notes and not t.default_muted]
+    parts = [t for t in active if t.role == "bass"]
+    if len(parts) != 1:
+        return tracks
+    bass = parts[0]
+    if (bass.is_drum or bass.program != 33 or bass.pitch_bends or bass.control_changes
+            or sum(n.pitch < 45 for n in bass.notes) < 64):
+        return tracks
+
+    window = 2 * _FPS
+    frames = len(audio) // window * window
+    if frames < 16 * window:
+        return tracks
+    bass_audio = _recording_power(stems["bass"])
+    drums_audio = _recording_power(stems["drums"])
+    for power in (bass_audio, drums_audio):
+        if (power is None or abs(len(power) - len(audio)) > _FPS
+                or len(power) < frames or not np.isfinite(power).all() or power.max() < 1e-7):
+            return tracks
+
+    def levels(power):
+        return 10 * np.log10(power[:frames].reshape(-1, window).mean(axis=1) + 1e-12)
+
+    source = np.stack([levels(x) for x in (bass_audio, drums_audio, audio)])
+    # 补音和其他轨上的低音也算入已发出的贝斯，避免给同度齐奏重复增益。
+    low = _score_power([t for t in active if not t.is_drum and t.program // 8 == 4], frames)
+    kit = _score_power([t for t in active if t.is_drum], frames)
+    rest = _score_power([t for t in active if not t.is_drum and t.program // 8 != 4], frames)
+    estimate = np.stack([levels(low), levels(kit), levels(low + kit + rest)])
+    # 排除休止与漏轨。先逐窗比较两个相对电平，再要求至少四分之三的窗口同时成立。
+    audible = np.all((source > source.max(axis=1, keepdims=True) - 20)
+                     & (estimate > estimate.max(axis=1, keepdims=True) - 20), axis=0)
+    if audible.sum() < 16:
+        return tracks
+    delta = source[:, audible] - estimate[:, audible]
+    deficit = np.percentile(delta[0] - np.maximum(delta[1], delta[2]), 25)
+    if deficit < 2:
+        return tracks
+    volume = round(100 * 10 ** (min(2.5, deficit) / 40))
+    fixed = replace(bass, control_changes=[CanonicalCC(7, volume, 0.)])
+    return [fixed if t is bass else t for t in tracks]
+
+
 def balance_mix_dynamics(
-    tracks: list[CanonicalTrack], path: Path
+    tracks: list[CanonicalTrack], path: Path, *, stems: Mapping[str, Path] | None = None
 ) -> list[CanonicalTrack]:
     """仅在新生成、有持续鼓组的多轨总谱上校正。保留分轨及原有表情事件。"""
     active = [t for t in tracks if t.notes and not t.default_muted]
@@ -177,7 +225,8 @@ def balance_mix_dynamics(
             )
         return replace(track, notes=notes)
 
-    return _fade_ending([adjust(t) for t in tracks], audio, score)
+    balanced = _balance_bass_level([adjust(t) for t in tracks], audio, stems)
+    return _fade_ending(balanced, audio, score)
 
 
 def _fade_ending(tracks, audio, score):

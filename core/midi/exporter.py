@@ -414,7 +414,10 @@ def merge_midi_files(
             from core.midi.mix_dynamics import balance_mix_dynamics, shape_vocal_releases
             from core.midi.mix_pan import position_ensemble
 
-            merged_tracks = balance_mix_dynamics(merged_tracks, mix_audio_path)
+            merged_tracks = balance_mix_dynamics(
+                merged_tracks, mix_audio_path,
+                stems=stem_audio_paths if palette.mode == "auto" else None,
+            )
             vocals = (stem_audio_paths or {}).get("vocals")
             if vocals:
                 merged_tracks = shape_vocal_releases(merged_tracks, vocals)

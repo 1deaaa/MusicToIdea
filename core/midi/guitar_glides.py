@@ -1,0 +1,153 @@
+"""按吉他分轨的谐波走势恢复单音区间的弯音，和弦及已有表情保持原样。"""
+
+from dataclasses import replace
+import logging
+
+import numpy as np
+
+from .schema import CanonicalTrack
+
+_RATE = 16000
+_STEP = .010
+_FFT = 4096
+
+
+def _runs(mask):
+    return np.flatnonzero(np.diff(np.r_[False, mask, False])).reshape(-1, 2)
+
+
+def _isolated(notes):
+    """弯音轮影响整个通道。长音部分重叠时，只允许在独奏区间写入并回零。"""
+    ordered = sorted(notes, key=lambda n: n.start)
+    starts = np.array([n.start for n in ordered])
+    ends = np.array([n.end for n in ordered])
+    held_until = np.maximum.accumulate(ends)
+    for i, n in enumerate(ordered):
+        if not .18 <= n.end - n.start <= 10:
+            continue
+        times = np.arange(n.start + .025, n.end - .015, _STEP)
+        free = np.ones(len(times), dtype=bool)
+        # 进入和弦前留出 10 ms，离开后让前音先衰减 40 ms。
+        first = np.searchsorted(held_until, times[0] - .04, side="right")
+        stop = np.searchsorted(starts, times[-1] + .01)
+        for j in range(first, stop):
+            if j != i:
+                free &= (times < starts[j] - .01) | (times > ends[j] + .04)
+        for a, b in _runs(free):
+            if b - a >= 14:
+                yield n.pitch, times[a:b]
+
+
+def _harmonics(wave, pitch, times):
+    """在每个谐波附近找局部峰，以对数幅度抛物线插值估计相对十二平均律的偏移。"""
+    from scipy.fft import rfft
+
+    indices = np.rint(times * _RATE).astype(int)[:, None] + np.arange(-400, 400)
+    frames = wave[indices.clip(0, len(wave) - 1)]
+    spectrum = abs(rfft(frames * np.hanning(800).astype('f'), n=_FFT, axis=1))
+    level = np.linalg.norm(spectrum, axis=1)
+    peaks = np.zeros_like(spectrum)
+    mid = spectrum[:, 1:-1]
+    peaks[:, 1:-1] = mid * ((mid > spectrum[:, :-2]) & (mid >= spectrum[:, 2:]))
+    centers = 440 * 2 ** ((pitch - 69) / 12) * np.arange(1, 11) * _FFT / _RATE
+    deviation = np.zeros((len(times), len(centers)))
+    weight = np.zeros_like(deviation)
+    for j, center in enumerate(centers):
+        lo = max(1, int(center * 2 ** (-2.1 / 12)))
+        hi = min(spectrum.shape[1] - 1, int(center * 2 ** (2.1 / 12)) + 1)
+        if hi <= lo:
+            continue
+        segment = peaks[:, lo:hi]
+        idx = lo + segment.argmax(1)
+        bins = spectrum[np.arange(len(times))[:, None], idx[:, None] + [-1, 0, 1]]
+        a, b, c = np.log(bins + 1e-8).T
+        shift = (.5 * (c - a) / np.maximum(2 * b - a - c, 1e-6)).clip(-.5, .5)
+        deviation[:, j] = 12 * np.log2((idx + shift) / center)
+        strength = segment.max(1) / (level + 1e-6)
+        weight[:, j] = np.where((strength > .022) & (abs(deviation[:, j]) < 2), np.sqrt(strength), 0)
+    return deviation, weight, level
+
+
+def _contours(deviation, weight, level):
+    from scipy.ndimage import gaussian_filter1d, median_filter
+
+    # 至少三条谐波的偏移一致，并占有效谐波权重的一半以上。
+    close = abs(deviation[:, :, None] - deviation[:, None, :]) <= .18
+    votes = (close * weight[:, None, :]).sum(2) * (weight > 0)
+    selected = close[np.arange(len(level)), votes.argmax(1)] * weight
+    mass = selected.sum(1)
+    delta = (selected * deviation).sum(1) / np.maximum(mass, 1e-8)
+    valid = ((selected > 0).sum(1) >= 3) & (mass > .5 * weight.sum(1))
+    valid &= (abs(delta) < 1.9) & (level > max(1., .1 * level.max()))
+    valid[1:-1] |= valid[:-2] & valid[2:] & (abs(delta[2:] - delta[:-2]) < .18)
+    for a, b in _runs(valid):
+        if b - a < 8:
+            continue
+        raw = median_filter(delta[a:b], size=3, mode="nearest")
+        if abs(np.diff(raw)).max() > .45:
+            continue
+        curve = gaussian_filter1d(raw, .85, mode="nearest")
+        if np.ptp(curve) < .30 or np.count_nonzero(abs(curve) < .25) < 3:
+            continue
+        # 减少整条弦偏调的影响，两端回零，避免改变前后音的音高。
+        curve -= .5 * np.median(curve)
+        curve[[0, -1]] = 0
+        curve[[1, -2]] *= .5
+        yield a, curve
+
+
+def _periodic(wave, pitch, times, curve):
+    """混合录音里，其他弦的泛音可能碰巧一致。还要能在波形中找回这一周期。"""
+    lag = np.rint(_RATE / 440 * 2 ** ((69 - pitch - curve) / 12)).astype(int)
+    indices = np.rint(times * _RATE).astype(int)[:, None] + np.arange(-320, 320)
+    a = wave[indices.clip(0, len(wave) - 1)]
+    b = wave[(indices + lag[:, None]).clip(0, len(wave) - 1)]
+    similarity = 2 * (a * b).sum(1) / ((a * a + b * b).sum(1) + 1e-8)
+    return np.median(similarity) >= .7
+
+
+def _bends(wave, notes):
+    events = []
+    for pitch, times in _isolated(notes):
+        if times[-1] + .025 > len(wave) / _RATE:
+            continue
+        for start, curve in _contours(*_harmonics(wave, pitch, times)):
+            section = times[start:start + len(curve)]
+            if not _periodic(wave, pitch, section, curve):
+                continue
+            for t, value in zip(section, curve):
+                wheel = max(-8192, min(8191, round(float(value) * 4096)))
+                events.append((float(t - .5 * _STEP), wheel))
+    return sorted(events)
+
+
+def restore_guitar_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
+    path = stems.get("guitar")
+    eligible = [i for i, t in enumerate(tracks)
+                if t.role == "guitar" and 24 <= t.program < 32 and t.notes
+                and not t.default_muted and not t.is_drum and not t.pitch_bends
+                and not any(cc.number in (64, 66, 100, 101) for cc in t.control_changes)]
+    if not path or not eligible:
+        return tracks
+    try:
+        import soundfile as sf
+        import soxr
+
+        data, rate = sf.read(path, dtype="float32", always_2d=True)
+        if len(data) < rate * .18:
+            return tracks
+        wave = data.mean(1)
+        del data
+        if rate != _RATE:
+            wave = soxr.resample(wave, rate, _RATE)
+        if not np.isfinite(wave).all():
+            return tracks
+        result = list(tracks)
+        for i in eligible:
+            points = _bends(wave, tracks[i].notes)
+            if points:
+                result[i] = replace(tracks[i], pitch_bends=points)
+        return result
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        logging.getLogger(__name__).warning("吉他弯音复核失败，保留原谱 %s：%s", path, exc)
+        return tracks

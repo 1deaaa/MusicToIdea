@@ -27,7 +27,7 @@ class GuitarGlideTests(unittest.TestCase):
         for wave in (_tone(0), np.zeros(16000)):
             self.assertEqual(_bends(wave, [self.note]), [])
 
-    def test_only_bass_recovers_a_bend_with_two_partials(self):
+    def test_low_bass_bend_does_not_transfer_to_guitar(self):
         notes = [replace(self.note, pitch=33)]
         wave = _tone(.65, 55, (1, 2))
         self.assertFalse(_bends(wave, notes))
@@ -35,6 +35,16 @@ class GuitarGlideTests(unittest.TestCase):
         events = _bends(wave, notes, bass=True)
         self.assertGreater(max(abs(v) for _, v in events), 1200)
         self.assertEqual(events[-1][1], 0)
+
+    def test_two_partial_guitar_needs_a_clear_bend(self):
+        for depth in (0, .22):
+            self.assertFalse(_bends(_tone(depth, partials=(1, 2)), [self.note]))
+        wave = _tone(.72, partials=(1, 2))
+        events = _bends(wave, [self.note])
+        self.assertGreater(max(abs(v) for _, v in events), 1400)
+        self.assertEqual(events[0][1], 0)
+        self.assertEqual(events[-1][1], 0)
+        self.assertFalse(_bends(wave, [self.note, replace(self.note, pitch=64)]))
 
     def test_bass_requires_sustained_bend_and_one_unprotected_track(self):
         note = replace(self.note, pitch=45)

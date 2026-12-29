@@ -106,20 +106,32 @@ def _periodic(wave, pitch, times, curve):
     return np.median(similarity) >= .7
 
 
+def _analyses(wave, pitch, times, bass):
+    """先检查三条谐波，未确认弯音时再试两条。"""
+    short = _harmonics(wave, pitch, times)
+    yield short, 3
+    if not bass:
+        # 低于标准调弦的 E2，不凭两条谐波区分吉他与串入的贝斯。
+        if pitch < 40:
+            return
+        yield short, 2
+    yield _harmonics(wave, pitch, times, half_window=640), 2
+
+
 def _phrases(wave, pitch, times, bass):
-    # 50 ms 窗保留快速推弦。低音在短窗里有时只够两个周期，没检出才改用
-    # 80 ms 窗，允许两条清晰谐波共同作证。两次都要通过波形周期检查。
-    for half_window, partials in ((400, 3), (640, 2)):
+    for features, partials in _analyses(wave, pitch, times, bass):
         detected = False
-        features = _harmonics(wave, pitch, times, half_window=half_window)
         for start, curve in _contours(*features, min_partials=partials):
-            if bass and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
+            # 两条谐波也可能来自采样自带的轻微起伏。吉他只补跨度至少半个半音的滑动。
+            if not bass and partials == 2 and np.ptp(curve) < .50:
+                continue
+            if (bass or partials == 2) and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
                 continue
             section = times[start:start + len(curve)]
             if _periodic(wave, pitch, section, curve):
                 detected = True
                 yield section, curve
-        if detected or not bass:
+        if detected:
             break
 
 

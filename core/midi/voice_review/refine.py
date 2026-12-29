@@ -1,7 +1,7 @@
 """声部决策只使用推理结果。原始轨道不可变，所有片段成功后才返回新谱。"""
 
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -134,7 +134,16 @@ def _protect_sustains(original, revised, hidden):
         revised[sounding, 2] = np.maximum(revised[sounding, 2], original[sounding, 2])
 
 
-def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
+@dataclass(frozen=True)
+class _Addition:
+    track: int
+    note: CanonicalNote
+    confirmed: bool
+    distant: bool
+
+
+def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False,
+               confirmed=(), offset=0):
     """只给已有乐器补音。优先沿用附近的音色，避免在速写切换音色时开新轨。"""
     accepted = defaultdict(list)
     for j in np.argsort(-confidence):
@@ -160,7 +169,9 @@ def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
         elif conservative and family not in (0, 3, 8, 9):
             continue
         nearest = active[np.argmin(abs(active[:, 0] - start))]
-        if conservative and abs(nearest[0] - start) >= 2:
+        distant = conservative and abs(nearest[0] - start) >= 2
+        # 乐句中断后只能接回同一种吉他或铜管，不能借用同族其他乐器的音色。
+        if distant and (j not in confirmed or family not in (3, 7) or nearest[3] != program):
             continue
         near = b[b[:, 1] == pitch]
         if np.any(abs(near[:, 0] - start) <= 0.08):
@@ -178,7 +189,24 @@ def _additions(b, c, confidence, shifts, conservative, *, protect_lines=False):
         if any(abs(t - start) < 0.065 for t in accepted[pitch]):
             continue
         accepted[pitch].append(start)
-        yield start, pitch, max(start + 0.025, end), int(nearest[4]), vel
+        note = CanonicalNote(int(pitch), start + offset, max(start + .025, end) + offset, int(vel))
+        yield _Addition(int(nearest[4]), note, j in confirmed, distant)
+
+
+def _fill_gaps(pending, kept, extra, tracks):
+    """按整曲复查候选，避免越过切窗边界后与已有长音、连击或常规补音重叠。"""
+    if not pending:
+        return
+    occupied = PitchTimeline(n for group in (kept, extra) for notes in group.values() for n in notes)
+    last = {}
+    for item in sorted(pending, key=lambda item: item.note.start):
+        n = item.note
+        if n.start < last.get(n.pitch, 0) or occupied.gap_end(n) < n.end:
+            continue
+        # 速写力度与分轨不在同一尺度。沿用有原声起音支持的补音增益。
+        velocity = recovered_velocity(n, tracks[item.track].program, direct=True)
+        extra[item.track].append(replace(n, velocity=velocity))
+        last[n.pitch] = max(n.start + .08, n.end + .01)
 
 
 def _bass_unisons(v, piano, bass_tracks, offset):
@@ -318,6 +346,12 @@ def _block(v, model, conservative, piano_tracks, other_tracks=(), piano=None, of
         if phrase is not None:
             hidden[list(_unsupported_layers(v, weak, other_tracks))] = True
             _protect_sustains(b, out, hidden)
+    confirmed = set()
+    if conservative and phrase is not None:
+        # 事件模型、音色模型都要支持该声部，原声中还须有同音高起音。
+        ids = np.arange(n, n + len(c))
+        supported = np.minimum(p[ids, f[n:]], t[ids, f[n:]]) >= .5
+        confirmed = set(np.flatnonzero(supported & (confidence[n:] >= .7) & (v["x"][ids, 21] > 0)))
     additions = list(
         _additions(
             b,
@@ -326,6 +360,8 @@ def _block(v, model, conservative, piano_tracks, other_tracks=(), piano=None, of
             shifts[n:],
             conservative,
             protect_lines=phrase is not None,
+            confirmed=confirmed,
+            offset=offset,
         )
     )
     return out, hidden, changed, additions, confidence[n:]
@@ -489,6 +525,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     kept = defaultdict(list)
     hidden = defaultdict(list)
     extra = defaultdict(list)
+    pending = []
     moved = defaultdict(list)
     piano_tracks = [i for i, track in enumerate(tracks) if track.role == "piano"]
     other_tracks = [i for i, track in enumerate(tracks) if track.role == "other"]
@@ -550,10 +587,19 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             else:
                 kept[tr].append(_note(row, offset))
             decisions[tr].add(programs.get(tr))
-        for row in added:
-            tr = row[3]
-            if not _expressive(tracks[tr]):
-                extra[tr].append(_note(row, offset))
+        for item in added:
+            if _expressive(tracks[item.track]):
+                # 专轨仅有弱音踏板时，踏板外的普通触键仍可复核。
+                if not item.confirmed or piano is None or item.track != piano[0]:
+                    continue
+                if any(item.note.start < z and item.note.end > a for a, z in piano[1]):
+                    continue
+                pending.append(item)
+            elif item.distant:
+                pending.append(item)
+            else:
+                extra[item.track].append(item.note)
+    _fill_gaps(pending, kept, extra, tracks)
     changed = _resolve_programs(decisions, tracks, sketch, conservative=conservative)
     result = list(tracks)
     for i in sorted(decisions):

@@ -12,7 +12,8 @@ from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
-    _additions, _extend_piano, _missing_winds, _resolve_programs, _unsupported_layers, refine,
+    _Addition, _additions, _extend_piano, _fill_gaps, _missing_winds, _resolve_programs,
+    _unsupported_layers, refine,
 )
 
 
@@ -34,6 +35,27 @@ class PianoTailTests(unittest.TestCase):
         _extend_piano(result, ends, wave, piano, 30)
         notes[0, 2] = .4
         np.testing.assert_array_equal(result, notes)
+
+
+class GuideGapTests(unittest.TestCase):
+    def test_remote_entry_requires_same_program_and_confirmation(self):
+        base = np.array([[.1, 65, .4, 26, 2, 80]])
+        candidates = np.array([[4., 61, 4.3, 26, 0, 76], [5., 63, 5.3, 27, 0, 78]])
+        args = base, candidates, np.array([.9, .95]), np.zeros(2), True
+        self.assertFalse(list(_additions(*args)))
+        note, = _additions(*args, confirmed={0, 1}, offset=30)
+        self.assertTrue(note.distant)
+        self.assertEqual(note.track, 2)
+        self.assertEqual(note.note, CanonicalNote(61, 34., 34.3, 76))
+
+    def test_gap_between_windows_keeps_held_notes_and_next_attack(self):
+        kept = {0: [CanonicalNote(60, 29., 30.2)]}
+        extra = {1: [CanonicalNote(61, 30.4, 30.6)]}
+        pending = [_Addition(1, CanonicalNote(p, 30.1, 30.5), True, True)
+                   for p in (60, 61, 62, 62)]
+        _fill_gaps(pending, kept, extra, [CanonicalTrack("钢琴"), CanonicalTrack("吉他", 26)])
+        self.assertEqual([n.pitch for n in extra[1]], [61, 62])
+        self.assertLess(extra[1][1].velocity, pending[2].note.velocity)
 
 
 class RepeatedPitchTests(unittest.TestCase):
@@ -202,7 +224,7 @@ class BrassAdditionTests(unittest.TestCase):
         extra = np.array([[1., 70, 1.2, program, 3, 80]])
         note, = _additions(parts, extra, np.array([.8]), np.zeros(1), False,
                            protect_lines=protect)
-        return note[3]
+        return note.track
 
     def test_nearest_same_instrument_or_family_fallback(self):
         self.assertEqual(self.target(56), 1)
@@ -214,7 +236,7 @@ class BrassAdditionTests(unittest.TestCase):
             parts = np.array([[onset, 65, onset + .1, source, 0, 80],
                               [2., reed, 2.2, 65, 1, 80]])
             extra = np.array([[2., 70, 2.2, program, 2, 80]])
-            return [row[3] for row in _additions(
+            return [row.track for row in _additions(
                 parts, extra, np.array([confidence]), np.zeros(1), True,
                 protect_lines=protect)]
 

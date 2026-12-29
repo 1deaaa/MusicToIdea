@@ -292,10 +292,39 @@ def _fade_ending(tracks, audio, score):
     return [fade(t, end) for t, end in zip(tracks, ends)]
 
 
+def _vocal_dip(power, left):
+    """长音中间收轻又唱响。两侧都要有强声，松键前恢复表情。"""
+    from scipy.ndimage import gaussian_filter1d
+
+    # 在单音内部平滑，避免把紧接着的下一音误当成当前长音的回升。
+    body = 10 * np.log10(gaussian_filter1d(power, .04 * _FPS) + 1e-10)
+    depth = np.minimum(
+        np.maximum.accumulate(body), np.maximum.accumulate(body[::-1])[::-1]
+    ) - body
+    # 跳过起音和尾部，至少连续 80 ms 低于两侧 5 dB，避免跟随短促颤动。
+    quiet = depth[5:-4] >= 5
+    if not np.any(quiet[:-3] & quiet[1:-2] & quiet[2:-1] & quiet[3:]):
+        return []
+    reduction = np.clip(.7 * (depth - 1), 0, 8)
+    controls = []
+    last = 127
+    # 采样器会平滑通道表情，给它至少 80 ms 复位，保护无缝连唱的下一音。
+    reset = len(body) - 5
+    for i in range(3, reset + 1):
+        target = round(127 * 10 ** (-reduction[i] / 40))
+        # 每帧限制变化量，并留出足够的帧数回到 127，避免下一个音继承衰减。
+        floor = 127 - 8 * (reset - i)
+        value = max(floor, last - 8, min(last + 8, target))
+        if abs(value - last) >= 2 or (value != last and value in (floor, 127)):
+            controls.append(CanonicalCC(11, value, (left + i) / _FPS))
+            last = value
+    return controls
+
+
 def shape_vocal_releases(
     tracks: list[CanonicalTrack], path: Path
 ) -> list[CanonicalTrack]:
-    """在整体力度校准之后，按人声分轨的持续衰减写入 CC11。"""
+    """按人声分轨为长音写入 CC11，先保留句尾渐弱，再复核音内强弱。"""
     from scipy.ndimage import gaussian_filter1d
 
     voices = [
@@ -320,18 +349,21 @@ def shape_vocal_releases(
     end = 0.0
     for i, note in enumerate(notes):
         previous_end, end = end, max(end, note.end)
-        # CC11 作用于整个通道。和声、连唱、释放后没有复位空间时都跳过。
+        # CC11 作用于整个通道，重叠和声不能单独塑形。
         if note.start < previous_end or note.end - note.start < 0.45:
             continue
         gap = notes[i + 1].start - note.end if i + 1 < len(notes) else float("inf")
-        if gap < 0.12:
+        if gap < 0:
             continue
         left, right = round(note.start * _FPS), round(note.end * _FPS)
         if right >= len(level):
             continue
         body = level[left:right]
         onset = np.percentile(body[2:9], 70)
-        if onset < floor or onset - np.median(body[-6:]) < 5:
+        if onset < floor:
+            continue
+        if gap < .12 or onset - np.median(body[-6:]) < 5:
+            controls.extend(_vocal_dip(power[left:right], left))
             continue
         # 后面还会回升的低谷不跟随，避免把颤音变成音量抖动。
         envelope = np.maximum.accumulate(body[::-1])[::-1]

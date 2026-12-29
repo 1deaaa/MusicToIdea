@@ -187,6 +187,25 @@ class MixDynamicsTests(unittest.TestCase):
         self.assertTrue(all(0 < b - a <= 12 for a, b in zip(reset, reset[1:])))
         self.assertIs(mix.shape_vocal_releases(result, Path("voice.wav")), result)
 
+    def test_vocal_dip_resets_before_legato_without_following_vibrato(self):
+        power = np.ones(500)
+        voice = CanonicalTrack("主唱", role="vocals", notes=[
+            CanonicalNote(60, 0, 1, 90), CanonicalNote(62, 1, 2, 80),
+        ])
+        power[17:31] = .02
+        power[67:70] = .02
+        with patch.object(mix, "_recording_power", return_value=power):
+            result = mix.shape_vocal_releases([voice], Path("voice.wav"))
+        curve = result[0].control_changes
+        self.assertTrue(curve)
+        self.assertIs(result[0].notes, voice.notes)
+        self.assertFalse(voice.control_changes)
+        self.assertTrue(all(c.number == 11 and .05 < c.time <= .92 for c in curve))
+        self.assertEqual(curve[-1].value, 127)
+        values = [127] + [c.value for c in curve]
+        self.assertLess(min(values), 105)
+        self.assertLessEqual(max(abs(np.diff(values))), 8)
+
     def test_vocal_fade_protects_shared_channels_and_performance(self):
         note = CanonicalNote(60, 0, 1, 90)
         voice = CanonicalTrack("主唱", role="vocals", notes=[note])

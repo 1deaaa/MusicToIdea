@@ -16,6 +16,7 @@ from core.midi.wind_fusion import (
     extend_alto_solo,
     recover_missing_woodwinds,
     restore_brass_chords,
+    restore_sax_descent,
     restore_woodwind_phrases,
 )
 
@@ -196,6 +197,28 @@ class FragmentedSaxTests(unittest.TestCase):
 
 
 class SaxAndTrumpetTests(unittest.TestCase):
+    def test_descent_requires_one_continuous_solo_with_no_synth_support(self):
+        earlier = [Note(64 + i % 5, i / 5, i / 5 + .16) for i in range(32)]
+        head = [Note(82, 8.8, 9.1), Note(85, 9.1, 10.)]
+        tail = [Note(84 - i * 3, 10 + i / 5, 10.18 + i / 5) for i in range(9)]
+        alto = Track("中音", 65, notes=earlier)
+        brass = Track("铜管", 56, notes=head)
+        lead = Track("主奏", 80, notes=tail)
+        guide = Track("速写", 66, notes=earlier + head + tail)
+        mix = head + tail
+        joined = restore_sax_descent([alto, brass, lead], mix, [guide])
+        self.assertEqual(joined, [replace(alto, notes=guide.notes)])
+        for source, sketch, raw in (
+            (lead, [guide, lead], mix),
+            (lead, [replace(guide, notes=earlier + tail)], mix),
+            (lead, [guide], []),
+            (replace(lead, pitch_bends=[(10., 500)]), [guide], mix),
+            (replace(lead, notes=tail + [Note(65, 10., 10.1)]), [guide], mix),
+            (replace(lead, notes=tail + [Note(65, 18., 19.)]), [guide], mix),
+        ):
+            parts = [alto, brass, source]
+            self.assertIs(restore_sax_descent(parts, raw, sketch), parts)
+
     def split(self, pitches, guide, solo=()):
         notes = [Note(p, 1, 1.2, 80) for p in pitches]
         sax = Track("萨克斯", 66, notes=[Note(p, 1, 1.2, 84) for p in solo])

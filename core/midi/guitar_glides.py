@@ -6,6 +6,7 @@ import logging
 import numpy as np
 
 from .schema import CanonicalTrack
+from .solo_dynamics import balance_sax_repeats
 
 _RATE = 16000
 _STEP = .010
@@ -199,7 +200,10 @@ def _restore_glides(tracks, path, role, programs):
                 instrument = "brass" if tracks[i].program < 64 else "sax"
             points = _bends(wave, tracks[i].notes, instrument=instrument)
             if points:
-                result[i] = replace(tracks[i], pitch_bends=points)
+                notes = tracks[i].notes
+                if instrument == "sax" and not any(cc.number in (7, 11) for cc in tracks[i].control_changes):
+                    notes = balance_sax_repeats(notes, points, wave, _RATE)
+                result[i] = replace(tracks[i], notes=notes, pitch_bends=points)
         return result
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
         logging.getLogger(__name__).warning("弯音复核失败，保留原谱 %s：%s", path, exc)

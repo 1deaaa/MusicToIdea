@@ -7,11 +7,26 @@ import numpy as np
 
 from core.midi.postprocess import estimate_harmonic_velocities, estimate_harmonic_velocities_grouped
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
-from core.midi.solo_dynamics import match_bass_dynamics
+from core.midi.solo_dynamics import balance_sax_repeats, match_bass_dynamics
 from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
 
 
 class SoloDynamicsTests(unittest.TestCase):
+    def test_repeated_attacks_follow_recording_without_touching_sustain(self):
+        shorts = [CanonicalNote(72, i / 10, i / 10 + .09, 90) for i in range(8)]
+        sustain = CanonicalNote(75, .8, 1.6, 60)
+        notes = [sustain, *shorts]
+        bends = [(1., 1200)]
+        wave = np.ones(1600)
+        revised = balance_sax_repeats(notes, bends, wave, 1000)
+        # 原差值约为 7 dB，只允许降低 6 dB。
+        self.assertEqual(revised, [sustain, *(replace(n, velocity=64) for n in shorts)])
+        self.assertEqual(balance_sax_repeats(notes, [], wave, 1000), notes)
+        chord = notes + [CanonicalNote(65, 0., 1.6)]
+        self.assertEqual(balance_sax_repeats(chord, bends, wave, 1000), chord)
+        wave[:800] *= 2.25
+        self.assertEqual(balance_sax_repeats(notes, bends, wave, 1000), notes)
+
     def setUp(self):
         self.notes = [CanonicalNote(69, i / 4, i / 4 + .2) for i in range(36)]
         self.values = np.full(36, 80)

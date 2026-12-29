@@ -2031,7 +2031,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             if palette.mode == "auto":
                 from core.midi.score_fusion import restore_string_unisons
                 from core.midi.voice_review import review as review_voices
-                from core.midi.wind_fusion import restore_brass_chords
+                from core.midi.wind_fusion import restore_brass_chords, restore_sax_descent
 
                 guitar = paths.get("guitar")
                 cues = (reference.guitar_cues.get(Path(guitar), ())
@@ -2048,6 +2048,11 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 revised = restore_brass_chords(tracks, original, sketch, records.get("held", ()))
                 if log_cb and revised is not tracks:
                     log_cb("    [铜管] 将错分到键盘的短句并回原有铜管轨")
+                tracks = revised
+                # 先完成声部补音，再归并下行独奏，避免速写的邻近半音也被补进单声部。
+                revised = restore_sax_descent(tracks, mix, sketch)
+                if log_cb and revised is not tracks:
+                    log_cb("    [管乐] 将跨窗变成合成器的下行乐句接回中音萨克斯")
                 tracks = revised
                 revised = restore_upper_guitar(tracks, sketch, cues)
                 if log_cb and revised is not tracks:

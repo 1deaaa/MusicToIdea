@@ -1,6 +1,8 @@
 """从单声部的发声能量校准相对力度，保留整轨原有响度基准。"""
 
+from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 
 import numpy as np
 
@@ -32,6 +34,50 @@ def match_relative_power(
         np.rint(current * 10 ** (correction / 40)), minimum, maximum
     )
     return result
+
+
+def balance_sax_repeats(notes, bends, wave, sr):
+    """终混后只调整接入长弯音的连续吐音，避免牵动整首的力度均衡。"""
+    ordered = sorted(range(len(notes)), key=lambda i: notes[i].start)
+    result = list(notes)
+    run = []
+    for i in ordered:
+        n = notes[i]
+        if run and not -.03 <= n.start - notes[run[-1]].end <= .14:
+            run.clear()
+        if n.end - n.start < .18:
+            run.append(i)
+            continue
+        shorts, run = run, []
+        if (len(shorts) < 6 or n.end - n.start < .5
+                or not any(n.start <= t < n.end and value for t, value in bends)):
+            continue
+        group = [notes[j] for j in shorts]
+        if Counter(q.pitch for q in group).most_common(1)[0][1] < len(group) / 2:
+            continue
+        if sum(q.start < n.end and q.end > group[0].start for q in notes) != len(group) + 1:
+            continue
+        for j, q in zip(shorts, _balance_attacks(group, n, wave, sr)):
+            result[j] = q
+    return result
+
+
+def _balance_attacks(shorts, sustain, wave, sr):
+    """以独奏句末的长音为基准，只衰减与录音强弱明显不符的密集吐音。"""
+    left, mid, right = (round(t * sr) for t in (shorts[0].start, sustain.start, sustain.end))
+    if not 0 <= left < mid < right <= len(wave):
+        return shorts
+    short = float(np.mean(wave[left:mid] ** 2))
+    long = float(np.mean(wave[mid:right] ** 2))
+    if not (short > 1e-12 and long > 1e-12 and sustain.velocity > 0):
+        return shorts
+    # 同一乐器跨音区采样也有音量差，保留录音中真实的重奏，不把强弱颠倒。
+    current = np.median([n.velocity for n in shorts]) / sustain.velocity
+    expected = max(1., (short / long) ** .25)
+    if current < expected * 10 ** (3 / 40):
+        return shorts
+    scale = max(10 ** (-6 / 40), expected / current)
+    return [replace(n, velocity=max(1, round(n.velocity * scale))) for n in shorts]
 
 
 def match_bass_dynamics(

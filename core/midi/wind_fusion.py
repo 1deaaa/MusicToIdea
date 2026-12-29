@@ -719,6 +719,50 @@ def _alto_gaps(tracks, line, guide):
     return extra
 
 
+def restore_sax_descent(tracks, mix, sketch):
+    """复核小号长音在分窗处突然换成合成器、随后连续下行的独奏。"""
+    active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
+    guide = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted]
+    leads = [t for t in active if 80 <= t.program < 88]
+    sax = [t for t in guide if 64 <= t.program <= 67]
+    if len(leads) != 1 or len(sax) != 1 or any(80 <= t.program < 88 for t in guide):
+        return tracks
+    parts = [t for t in active if t.role == "other" and not t.pitch_bends and not t.control_changes]
+    lead = leads[0]
+    if lead not in parts:
+        return tracks
+    tail = sorted(lead.notes, key=lambda n: n.start)
+    cut = round(tail[0].start / 5) * 5
+    # 只处理全曲唯一一窗的临时音色。跨两八度的下行和窗两侧都要有独立证据。
+    if (abs(tail[0].start - cut) > .1 or max(n.end for n in tail) > cut + 5.05
+            or tail[0].pitch - min(n.pitch for n in tail) < 24
+            or len(pair_onsets(tail, sax[0].notes, .1)) < 2):
+        return tracks
+    heads = [ph for t in parts if t.program == 56 for ph in separate_phrases(t.notes, gap=.14)
+             if abs(ph[-1].end - cut) <= .05 and ph[-1].end - ph[-1].start >= .5]
+    if len(heads) != 1:
+        return tracks
+    head = heads[0]
+    phrase = head + tail
+    if (abs(head[-1].pitch - tail[0].pitch) > 2 or not _single_line(phrase)
+            or any(b.start - a.start < .045 for a, b in zip(phrase, phrase[1:]))
+            or any(b.start - a.end > .14 for a, b in zip(phrase, phrase[1:]))
+            or not pair_onsets(head, sax[0].notes, .1)
+            or len(pair_onsets(phrase, mix, .08)) < .5 * len(phrase)):
+        return tracks
+    # 只接到前文已被速写充分确认的独奏。合奏或另有同时演奏的中音声部时保留原轨。
+    altos = [t for t in active if t.program == 65]
+    if any(n.end > head[0].start and n.start < tail[-1].end for t in altos for n in t.notes):
+        return tracks
+    targets = [t for t in altos if t in parts and len(t.notes) >= 32
+               and max(n.end for n in t.notes) <= head[0].start
+               and len(pair_onsets(t.notes, sax[0].notes, .1)) >= .5 * len(t.notes)]
+    if not targets:
+        return tracks
+    target = max(targets, key=lambda t: len(t.notes))
+    return _merge_woodwind(tracks, target.notes + phrase, 65, target=target)
+
+
 def extend_alto_solo(tracks, mix, sketch, palette):
     """中音萨克斯在合奏中断掉时，沿速写单线检查到下一处长休止。"""
     if not mix or palette.mode != "auto":

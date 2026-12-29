@@ -3,6 +3,7 @@ import { Mixer } from "./mixer.js";
 import { timeline } from "./meter.js";
 import { bindReview } from "./review.js";
 import { expression } from "./automation.js";
+import { bindGlide } from "./glide.js";
 import { showPhrase } from "./phrase_preview.js";
 import { hydrateIcons, iconHtml, setIconButton } from "./icons.js";
 /**
@@ -165,6 +166,7 @@ class ScoreEditorApp {
       laneWrap: this.el.laneWrap,
     });
 
+    this.glide = bindGlide(this);
     this._wireCallbacks();
     this._bindControls();
     this.mixer = new Mixer(this, TRACK_COLORS);
@@ -493,6 +495,7 @@ class ScoreEditorApp {
         this._scheduleUiContextSync(false);
       },
       onSelectionChange: (selSet) => {
+        if (this.roll.laneMode === "glide") this.glide.choose();
         this.el.statusSel.textContent = `已选 ${selSet.size} 音符`;
         this._scheduleUiContextSync(false);
       },
@@ -790,15 +793,24 @@ class ScoreEditorApp {
         document.querySelectorAll("[data-lane]").forEach((b) => b.classList.remove("active"));
         btn.classList.add("active");
         this.roll.laneMode = btn.dataset.lane;
+        const glide = this.roll.laneMode === "glide";
+        document.getElementById("glide-tools").classList.toggle("hidden", !glide);
+        if (glide) {
+          this.glide.choose();
+          if (this.roll.laneCollapsed) this.el.btnCollapseLane.click();
+        } else this.glide.pause();
         this.el.laneHint.textContent =
-          this.roll.laneMode === "velocity"
+          glide ? "选一个音滑入或滑出，框选两个相邻音连接 · 先试听再写入"
+          : this.roll.laneMode === "velocity"
             ? "在柱状区点击或划动即可精细调节音符力度（有选中时仅调节选中音符）"
             : "展示当前轨 CC64 延音踏板包络（踩下 >= 64）";
+        this.roll.resize();
         this.roll.requestRender();
       });
     });
 
     this.el.btnCollapseLane.addEventListener("click", () => {
+      this.glide.pause();
       this.roll.laneCollapsed = !this.roll.laneCollapsed;
       this.el.lanePanel.classList.toggle("collapsed", this.roll.laneCollapsed);
       this.el.btnCollapseLane.textContent = this.roll.laneCollapsed ? "展开泳道" : "收起泳道";
@@ -810,6 +822,7 @@ class ScoreEditorApp {
     const tr = this._activeTrack();
     if (!tr) return;
     this.roll.selectedIds = new Set(tr.notes.map(n => n.id));
+    if (this.roll.laneMode === "glide") this.glide.choose();
     this.el.statusSel.textContent = `已选 ${this.roll.selectedIds.size} 音符`;
     this.roll.requestRender();
     this._scheduleUiContextSync(false, true);
@@ -991,6 +1004,7 @@ class ScoreEditorApp {
   }
 
   async _applyBootstrapData(data, { preserveSoundFont = true } = {}) {
+    this.glide.pause();
     this.stopPlayback();
     this.closePhrase?.();
     clearTimeout(this._uiSyncTimer);
@@ -1308,6 +1322,7 @@ class ScoreEditorApp {
         }
         this.activeTrackIndex = idx;
         this.roll.selectedIds.clear();
+        if (this.roll.laneMode === "glide") this.glide.choose();
         this._scheduleUiContextSync(false);
         this.el.statusSel.textContent = "已选 0 音符";
         this._minimapVersion = (this._minimapVersion || 0) + 1;
@@ -1793,6 +1808,7 @@ class ScoreEditorApp {
 
   async togglePlay() {
     if (this.audioEngine.sfLoading) return;
+    this.glide.pause();
     this.phraseDesk?.pause();
     if (this.audioEngine.isPlaying) {
       this.audioEngine.pause();

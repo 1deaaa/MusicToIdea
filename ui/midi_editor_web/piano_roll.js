@@ -91,7 +91,7 @@ export class PianoRollRenderer {
     this.snapBeats = 0.25; // 默认 1/16 音符（0.25 拍），0 表示自由吸附
     this.showGhost = true;
     this.showWaveform = true;
-    this.laneMode = "velocity"; // "velocity" | "cc64"
+    this.laneMode = "velocity"; // "velocity" | "glide" | "cc64"
     this.laneCollapsed = false;
 
     this.selectedIds = new Set();
@@ -1486,9 +1486,9 @@ export class PianoRollRenderer {
 
     ctx.fillStyle = "#5E5649";
     ctx.font = `600 10px "Cascadia Mono", "Consolas", monospace`;
-    ctx.fillText(this.laneMode === "velocity" ? "127" : "踩下", 8, 12);
-    ctx.fillText(this.laneMode === "velocity" ? "64" : "半踏", 8, H * 0.52);
-    ctx.fillText("0", 8, H - 6);
+    const labels = this.laneMode === "glide" ? ["+2 半音","原音","−2 半音"]
+      : this.laneMode === "velocity" ? ["127","64","0"] : ["踩下","半踏","0"];
+    labels.forEach((label,i) => ctx.fillText(label,8,[12,H*.52,H-6][i]));
 
     // 中线参考
     ctx.strokeStyle = "rgba(215, 205, 186, 0.7)";
@@ -1531,6 +1531,33 @@ export class PianoRollRenderer {
           ctx.stroke();
         }
       }
+    } else if (track && this.laneMode === "glide") {
+      for (const n of track.notes) {
+        if (n.start > maxVisTime || n.end < minVisTime) continue;
+        const x = this.timeToX(n.start);
+        ctx.fillStyle = this.selectedIds.has(n.id) ? "rgba(176,118,39,.18)" : "rgba(123,99,58,.05)";
+        ctx.fillRect(x,0,Math.max(1,this.timeToX(n.end)-x-1),H);
+      }
+      const y = v => H/2 - v/8192*(H/2-6);
+      let value = 0;
+      ctx.beginPath();
+      ctx.moveTo(KW,y(0));
+      for (const [at,v] of track.pitch_bends || []) {
+        if (at > maxVisTime) break;
+        if (at < minVisTime) {
+          value = v;
+          ctx.moveTo(KW,y(v));
+          continue;
+        }
+        const x = this.timeToX(at);
+        ctx.lineTo(x,y(value));
+        ctx.lineTo(x,y(v));
+        value = v;
+      }
+      ctx.lineTo(W,y(value));
+      ctx.strokeStyle = "#895E24";
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
     } else if (track && this.laneMode === "cc64") {
       const ccs = (track.control_changes || []).filter((c) => c.number === 64).sort((a, b) => a.time - b.time);
       if (ccs.length > 0) {

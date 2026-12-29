@@ -1,0 +1,108 @@
+"""从主唱干声恢复单音滑入。只写弯音轮，保留音符和已校准的力度。"""
+
+from dataclasses import replace
+import logging
+from pathlib import Path
+
+import numpy as np
+
+from .schema import CanonicalNote, CanonicalTrack
+
+_MODEL = Path(__file__).parents[1] / "vendor" / "swift_f0" / "model.onnx"
+_HOP = 256
+_RATE = 16000
+
+
+def _pitch(wave):
+    import onnxruntime as ort
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    session = ort.InferenceSession(str(_MODEL), options, providers=["CPUExecutionProvider"])
+    # SwiftF0 的感受野向过去和未来各覆盖约 11 帧。分块时只保留中心帧。
+    count = len(wave) // _HOP
+    pitch = np.empty(count)
+    confidence = np.empty(count)
+    for start in range(0, count, 1875):
+        stop = min(start + 1875, count)
+        left = max(0, start - 11)
+        audio = wave[left * _HOP:(stop + 10) * _HOP]
+        freq, prob = session.run(["pitch", "confidence"], {
+            "audio": audio[None, :], "fmin": np.asarray(46.875, dtype=np.float32),
+            "fmax": np.asarray(2093.75, dtype=np.float32),
+        })
+        center = slice(start - left, stop - left)
+        pitch[start:stop] = freq[0, center]
+        confidence[start:stop] = prob[0, center]
+    frames = wave[:count * _HOP].reshape(count, _HOP)
+    confidence[np.max(np.abs(frames), axis=1) < .001] = 0
+    power = (frames ** 2).mean(axis=1)
+    level = 10 * np.log10(power + np.r_[0, power[:-1]] + 1e-12)
+    return (np.arange(count) * (_HOP / _RATE),
+            69 + 12 * np.log2(np.maximum(pitch, 1) / 440), confidence, level)
+
+
+def onset_bends(notes: list[CanonicalNote], time, pitch, confidence, level):
+    """起音连续、音高偏离明显且很快回到谱面音高时才写入，避免把颤音或换音当成滑入。"""
+    from scipy.ndimage import median_filter
+
+    notes = sorted(notes, key=lambda n: n.start)
+    bends = []
+    previous_end = 0.
+    for i, note in enumerate(notes):
+        start = note.start
+        overlap = previous_end > start
+        previous_end = max(previous_end, note.end)
+        if overlap or note.end - start < .24:
+            continue
+        # 弯音轮影响整个通道，和声进入前必须回零。
+        if i + 1 < len(notes) and notes[i + 1].start < start + .23:
+            continue
+        lo, hi = np.searchsorted(time, [start + .008, start + .224])
+        if hi - lo < 12 or confidence[lo:hi].min() < .85:
+            continue
+        db = level[lo:hi]
+        if db.min() < max(-65, db.max() - 24):
+            continue
+        delta = median_filter(pitch[lo:hi] - note.pitch, 3, mode="nearest")
+        if not .55 <= abs(delta[0]) <= 1.95 or abs(delta[1]) < .4:
+            continue
+        steps = abs(np.diff(delta))
+        if (not np.isfinite(delta).all() or abs(delta[-4:]).max() > .28
+                or steps.max() > .52 or steps.sum() > abs(delta[0]) + 1.):
+            continue
+        # 默认弯音范围上下各两个半音。音头与 note_on 对齐，稳定部分平滑收回原音。
+        delta[-4:] *= [1., 2/3, 1/3, 0.]
+        for j, value in enumerate(delta):
+            when = float(time[lo+j]) if j else start
+            bends.append((when, int(np.clip(round(value * 4096), -8192, 8191))))
+    return bends
+
+
+def restore_vocal_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
+    voices = [t for t in tracks if t.role in ("vocals", "lead_vocals") and t.notes and not t.default_muted]
+    if len(voices) != 1:
+        return tracks
+    voice = voices[0]
+    path = stems.get(voice.role)
+    if (not path or voice.is_drum or "GAME" not in voice.name or voice.pitch_bends or
+            any(c.number in (64, 100, 101) for c in voice.control_changes)):
+        return tracks
+    try:
+        import soundfile as sf
+        import soxr
+
+        data, rate = sf.read(path, dtype="float32", always_2d=True)
+        wave = data.mean(axis=1)
+        if rate != _RATE:
+            wave = soxr.resample(wave, rate, _RATE)
+        if len(wave) < _RATE // 4 or not np.isfinite(wave).all():
+            return tracks
+        bends = onset_bends(voice.notes, *_pitch(wave))
+    except Exception as exc:
+        # 模型加载与推理是附加步骤，失败时仍交付已经完成的转谱。
+        logging.getLogger(__name__).warning("主唱滑音复核失败，保留原谱 %s：%s", path, exc)
+        return tracks
+    if not bends:
+        return tracks
+    return [replace(t, pitch_bends=bends) if t is voice else t for t in tracks]

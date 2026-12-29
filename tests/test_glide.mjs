@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { planGlide } from "../ui/midi_editor_web/glide.js";
+
+const a = {start:1, end:1.4, pitch:64}, b = {start:1.4, end:2, pitch:66};
+const track = {notes:[a,b], pitch_bends:[[.2,-800],[.4,0],[3,1600],[4,0]]};
+const make = (kind, notes=[a], extra={}) => planGlide({...track,...extra}, notes, kind, 1, .12);
+const {points,rest} = make("join",[a,b]);
+assert.equal(points[0][1],0);
+assert.equal(points.at(-2)[1],8191);
+assert.deepEqual(points.at(-1),[a.end,0]);
+assert.deepEqual(rest,track.pitch_bends);
+const pitch_bends = [...rest,...points].sort((x,y)=>x[0]-y[0]);
+assert.deepEqual(make("clear",[a],{pitch_bends}).rest,track.pitch_bends);
+assert.throws(()=>make("down",[a],{pitch_bends}),/已有弯音/);
+assert.deepEqual(make("up").points[0],[1,-4096]);
+assert.equal(make("down").points.at(-1)[1],0);
+assert.equal(make("fall").points.at(-2)[1],-4096);
+assert.throws(()=>make("up",[a],{notes:[a,{...b,start:1.3}]}),/和弦/);
+assert.throws(()=>make("up",[a],{is_drum:true}),/鼓轨/);
+assert.throws(()=>make("up",[a],{control_changes:[{number:64,time:.8,value:127}]}),/踏板/);
+const far = {...b,pitch:68};
+assert.throws(()=>make("join",[a,far],{notes:[a,far]}),/半音/);
+assert.throws(()=>make("rise",[a],{pitch_bends:[[.5,800]]}),/延续/);

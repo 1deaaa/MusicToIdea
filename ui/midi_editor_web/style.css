@@ -1583,6 +1583,19 @@ html, body {
   color: var(--ink-faint);
 }
 
+#glide-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 5px 10px;
+  background: var(--paper-folio);
+  border-bottom: 1px solid var(--stave-line);
+}
+.lane-panel.collapsed #glide-tools { display: none; }
+.lane-header:has([data-lane="glide"].active) { flex-wrap: wrap; }
+.lane-header:has([data-lane="glide"].active) .lane-hint { min-width: min(200px, 100%); }
+
 .lane-canvas-wrap {
   height: 92px;
   position: relative;

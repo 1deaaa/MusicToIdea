@@ -419,6 +419,11 @@ def merge_midi_files(
             if stem_audio_paths:
                 merged_tracks = position_ensemble(merged_tracks, mix_audio_path, stem_audio_paths)
 
+        # 力度和渐弱校准会保护已有弯音的轨道，因此最后才添加自动滑音。
+        if prepared_stems and stem_audio_paths:
+            from core.midi.vocal_glides import restore_vocal_glides
+            merged_tracks = restore_vocal_glides(merged_tracks, stem_audio_paths)
+
     return export_canonical_tracks_to_midi(
         merged_tracks,
         out_midi_path,

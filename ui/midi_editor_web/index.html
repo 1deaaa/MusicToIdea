@@ -216,10 +216,39 @@
           <div class="lane-header">
             <div class="seg-group seg-xs">
               <button class="seg-btn active" data-lane="velocity">力度 Velocity</button>
+              <button class="seg-btn" data-lane="glide" title="选一个音滑入，或选两个相邻音连接">滑音</button>
               <button class="seg-btn" data-lane="cc64">延音踏板 CC64</button>
             </div>
             <span id="lane-hint" class="lane-hint">点击或划动墨柱即可调节音符力度</span>
             <button id="btn-collapse-lane" class="btn btn-ghost btn-xs">收起泳道</button>
+          </div>
+          <div id="glide-tools" class="hidden">
+            <label class="inline-field">方式
+              <select id="glide-kind">
+                <option value="up">从下方滑入</option>
+                <option value="down">从上方滑入</option>
+                <option value="rise">尾音上滑</option>
+                <option value="fall">尾音下滑</option>
+                <option value="join">滑向下一音</option>
+              </select>
+            </label>
+            <label class="inline-field">幅度
+              <select id="glide-size">
+                <option value="0.5">50 音分</option>
+                <option value="1" selected>1 半音</option>
+                <option value="2">2 半音</option>
+              </select>
+            </label>
+            <label class="inline-field">时长
+              <select id="glide-time">
+                <option value="60">快 · 60 ms</option>
+                <option value="120" selected>中 · 120 ms</option>
+                <option value="240">慢 · 240 ms</option>
+              </select>
+            </label>
+            <button class="btn btn-secondary btn-xs" id="glide-preview">试听滑音</button>
+            <button class="btn btn-primary btn-xs" id="glide-apply">写入滑音</button>
+            <button class="btn btn-ghost btn-xs" id="glide-clear" title="移除选中音符内的弯音，保留其他时段">清除滑音</button>
           </div>
           <div id="lane-canvas-wrap" class="lane-canvas-wrap">
             <canvas id="lane-canvas"></canvas>

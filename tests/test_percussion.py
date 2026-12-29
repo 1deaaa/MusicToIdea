@@ -107,7 +107,7 @@ class PercussionTests(unittest.TestCase):
             notes.extend(CanonicalNote(key, 0, .08, 110) for key in (36, 38, 46, 49, 57))
             notes.append(CanonicalNote(pitch, 0, .08, 110))  # 同键但来自管弦分支
             updated = balance_kit_dynamics(notes, wave, range(len(notes) - 1))
-            self.assertEqual([n.velocity for n in updated[:2]], [74, 66])
+            self.assertEqual([n.velocity for n in updated[:2]], [64 if pitch == 42 else 74, 66])
             self.assertEqual(updated[2:], notes[2:])
             self.assertEqual([n.velocity for n in notes[:2]], [90, 60])
             self.assertEqual([(n.pitch, n.start, n.end) for n in updated],

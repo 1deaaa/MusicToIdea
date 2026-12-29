@@ -102,7 +102,9 @@ def balance_kit_dynamics(notes: list[CanonicalNote], wave: np.ndarray,
             target = median * 10 ** (np.clip(high - center, -18, 12) / 40)
             # 回升只限偏轻的击打，避免把疑似串音变成重音。
             boost = np.clip(median - velocity, 0, 6)
-            adjusted = np.rint(velocity + np.clip(.6 * (target - velocity), -16, boost))
+            # 闭镲的短促音头更适合用高频峰值估计。Ride 尾响会叠到下一击，保留更多原始力度。
+            weight, reduction = (.9, 26) if pitch == 42 else (.6, 16)
+            adjusted = np.rint(velocity + np.clip(weight * (target - velocity), -reduction, boost))
         for i, value in zip(indices, adjusted):
             if value != notes[i].velocity:
                 result[i] = replace(notes[i], velocity=int(value))

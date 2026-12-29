@@ -3,12 +3,33 @@
 import unittest
 from unittest.mock import Mock
 
-from core.midi.postprocess import _recurring_lines
+import numpy as np
+
+from core.midi.postprocess import _recurring_lines, consolidate_voice_leading_hops
 from core.midi.schema import CanonicalNote, CanonicalTrack
 from core.midi.wind_register import review_register
 
 
 class WindRegisterTest(unittest.TestCase):
+    def test_high_brass_needs_a_clear_fundamental_and_no_in_range_target(self):
+        time = np.arange(16000) / 16000
+
+        def sound(pitch):
+            phase = 2 * np.pi * 440 * 2 ** ((pitch - 69) / 12) * time
+            return sum(np.sin(h * phase) / h for h in range(1, 7))
+
+        high = CanonicalNote(89, .1, .8)
+        lead = CanonicalTrack("小号", 56, notes=[high])
+        for wave in (None, np.zeros_like(time), sound(77), sound(65)):
+            self.assertFalse(consolidate_voice_leading_hops([lead], stem_role="wind", wave_16k=wave))
+        result = consolidate_voice_leading_hops([lead], stem_role="wind", wave_16k=sound(89))
+        self.assertEqual(result[0].notes, [high])
+        # 同族音域能容纳时，仍按原有规则转交。
+        horn = CanonicalTrack("圆号", 60, notes=[CanonicalNote(79, .1, .8)])
+        result = consolidate_voice_leading_hops([horn, lead], stem_role="wind", wave_16k=sound(79))
+        self.assertEqual([(t.program, [n.pitch for n in t.notes]) for t in result], [(56, [79])])
+        self.assertEqual(lead.notes, [high])
+
     def setUp(self):
         self.notes = [CanonicalNote(79 + i, i, i + 0.7) for i in range(5)]
         self.horn = CanonicalTrack("圆号", 60, notes=self.notes.copy())

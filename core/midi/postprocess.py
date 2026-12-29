@@ -1235,17 +1235,45 @@ def in_instrument_range(program: int, pitch: int) -> bool:
     return lo <= pitch <= hi
 
 
+def _clear_brass_fundamental(note: CanonicalNote, wave_16k: np.ndarray) -> bool:
+    """在待删的高音上核对基频与前两条泛音，排除低八度乐器的强泛音。"""
+    start = max(0, round(note.start * 16000))
+    audio = wave_16k[start:round(note.end * 16000)]
+    if len(audio) < 1280:  # 至少 80 ms，避免只看到音头噪声。
+        return False
+    frames = np.lib.stride_tricks.sliding_window_view(audio, 800)[::320]
+    power = np.abs(np.fft.rfft(frames * np.hanning(800), n=4096)) ** 2
+    center = 440 * 2 ** ((note.pitch - 69) / 12) * 4096 / 16000
+    # 跟随每帧正负一个半音内的最强峰，保留滑奏和颤音。
+    lo, hi = round(center * 2 ** (-1 / 12)), round(center * 2 ** (1 / 12))
+    peak = lo + power[:, lo:hi + 1].argmax(axis=1)
+
+    def band(multiple):
+        bins = np.rint(peak[:, None] * multiple).astype(int) + np.arange(-6, 7)
+        return power[np.arange(len(peak))[:, None], bins].sum(axis=1)
+
+    first, second, third = band(1), band(2), band(3)
+    total = power.sum(axis=1)
+    # 若半频、三倍半频也很强，当前候选很可能只是低音的第二谐波。
+    supported = (
+        (first > .04 * total) & (second > .01 * total) & (third > .005 * total)
+        & (first + second + third > .20 * total)
+        & (band(.5) + band(1.5) < .20 * first)
+    )
+    return np.mean(supported) >= .5
+
+
 def enforce_instrument_physical_ranges(
     tracks: Sequence[CanonicalTrack],
     *,
     stem_role: str = "other",
+    wave_16k: Optional[np.ndarray] = None,
 ) -> List[CanonicalTrack]:
     """按交响/乐队真实物理可奏音域修正越界音符（零丢失可承接音符，剔除物理不可能的高频泛音鬼音）。
 
     - 若某音符超出本轨物理音域（如 Clarinet 出现 C2-G#2，或 Timpani 出现 D6/G6）：
       1) 优先在同分轨现有兄弟轨中寻找物理音域可容纳且无同音碰撞的最佳轨无损转交（同子家族优先）；
-      2) 若同分轨中没有任何乐器能物理演奏该音高（如 Timpani 高于 D4、Flute 高于 D7 的泛音鬼音），
-         则判定为声学泛音误检并剔除。
+      2) 无法转交时，只保留录音能确认的铜管高音区延伸。无音频时沿用原音域限制。
     """
     if not tracks:
         return []
@@ -1318,6 +1346,9 @@ def enforce_instrument_physical_ranges(
                 )
                 if not has_dup:
                     best_target.notes.append(n)
+            elif (src_fam == "brass" and hi < n.pitch <= hi + 3 and wave_16k is not None
+                  and _clear_brass_fundamental(n, wave_16k)):
+                kept.append(n)
         tr.notes = kept
 
     return [sanitize_track_notes(tr) for tr in working if tr.notes]
@@ -1375,6 +1406,7 @@ def consolidate_voice_leading_hops(
     stem_role: str = "other",
     phrase_gap_sec: float = 1.2,
     handoff_gap_sec: float = 0.95,
+    wave_16k: Optional[np.ndarray] = None,
 ) -> List[CanonicalTrack]:
     """同子家族声部进行连续性粘合与过度分轨收敛（根治 MuScriptor 5 秒切片边界音色乱跳与碎轨膨胀）。
 
@@ -1396,7 +1428,7 @@ def consolidate_voice_leading_hops(
         return list(tracks)
 
     # 阶段 0：先执行物理音域硬校验与跨音域错归修正
-    working = enforce_instrument_physical_ranges(tracks, stem_role=role)
+    working = enforce_instrument_physical_ranges(tracks, stem_role=role, wave_16k=wave_16k)
     if len(working) <= 1:
         return working
 

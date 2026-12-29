@@ -1,4 +1,4 @@
-"""按分轨里的谐波走势恢复吉他、贝斯和萨克斯弯音，保护同通道和弦与已有表情。"""
+"""按分轨里的谐波走势恢复吉他、贝斯与管乐弯音，保护同通道和弦与已有表情。"""
 
 from dataclasses import replace
 import logging
@@ -107,10 +107,10 @@ def _periodic(wave, pitch, times, curve):
 
 
 def _analyses(wave, pitch, times, instrument):
-    """先检查三条谐波。萨克斯通常和其他乐器共用分轨，不放宽到两条。"""
+    """先检查三条谐波。管乐通常和其他乐器共用分轨，不放宽到两条。"""
     short = _harmonics(wave, pitch, times)
     yield short, 3
-    if instrument == "sax":
+    if instrument in ("sax", "brass"):
         return
     if instrument == "guitar":
         # 低于标准调弦的 E2，不凭两条谐波区分吉他与串入的贝斯。
@@ -128,9 +128,10 @@ def _phrases(wave, pitch, times, instrument):
             if instrument == "guitar" and partials == 2 and np.ptp(curve) < .50:
                 continue
             if instrument != "guitar" or partials == 2:
-                # 萨克斯采样常自带颤音，只跟随持续至少 50 ms 的明显起伏。
-                frames = 5 if instrument == "sax" else 3
-                if not any(b - a >= frames for a, b in _runs(abs(curve) > .30)):
+                # 管乐采样常自带颤音，铜管只跟随持续至少 50 ms 的半音级滑动。
+                frames = 5 if instrument in ("sax", "brass") else 3
+                depth = .50 if instrument == "brass" else .30
+                if not any(b - a >= frames for a, b in _runs(abs(curve) > depth)):
                     continue
             section = times[start:start + len(curve)]
             if _periodic(wave, pitch, section, curve):
@@ -164,14 +165,14 @@ def restore_bass_glides(tracks: list[CanonicalTrack], stems: dict) -> list[Canon
     return _restore_glides(tracks, stems.get("bass"), "bass", range(32, 38))
 
 
-def restore_sax_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
-    """只用本轨对应的录音，避免把主唱或其他分轨的滑动写到萨克斯上。"""
+def restore_wind_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
+    """只用本轨对应的录音，排除合成铜管及未验证的其他木管。"""
     for role in ("wind", "other"):
-        tracks = _restore_glides(tracks, stems.get(role), role, range(64, 68), instrument="sax")
+        tracks = _restore_glides(tracks, stems.get(role), role, (*range(56, 62), *range(64, 68)))
     return tracks
 
 
-def _restore_glides(tracks, path, role, programs, *, instrument=None):
+def _restore_glides(tracks, path, role, programs):
     eligible = [i for i, t in enumerate(tracks)
                 if t.role == role and t.program in programs and t.notes
                 and not t.default_muted and not t.is_drum and not t.pitch_bends
@@ -193,7 +194,10 @@ def _restore_glides(tracks, path, role, programs, *, instrument=None):
             return tracks
         result = list(tracks)
         for i in eligible:
-            points = _bends(wave, tracks[i].notes, instrument=instrument or role)
+            instrument = role
+            if role in ("wind", "other"):
+                instrument = "brass" if tracks[i].program < 64 else "sax"
+            points = _bends(wave, tracks[i].notes, instrument=instrument)
             if points:
                 result[i] = replace(tracks[i], pitch_bends=points)
         return result

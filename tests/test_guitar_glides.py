@@ -1,4 +1,4 @@
-"""吉他、贝斯与萨克斯滑音只写入可独立控制的单音区间。"""
+"""吉他、贝斯和管乐滑音只写入可独立控制的单音区间。"""
 
 from dataclasses import replace
 from pathlib import Path
@@ -8,13 +8,13 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_glides, restore_sax_glides
+from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_glides, restore_wind_glides
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
-def _tone(depth, frequency=440, partials=(1, 2, 3, 4)):
+def _tone(depth, frequency=440, partials=(1, 2, 3, 4), *, rate=5):
     time = np.arange(16000) / 16000
-    deviation = depth * np.sin(2 * np.pi * 5 * time)
+    deviation = depth * np.sin(2 * np.pi * rate * time)
     phase = np.cumsum(2 * np.pi * frequency * 2 ** (deviation / 12) / 16000)
     return sum(.15 * np.sin(h * phase) for h in partials)
 
@@ -68,7 +68,7 @@ class GuitarGlideTests(unittest.TestCase):
         sax = CanonicalTrack("萨克斯", 65, role="wind", notes=[self.note])
         other = replace(sax, role="other")
         protected = [
-            replace(sax, program=56), replace(sax, default_muted=True),
+            replace(sax, program=62), replace(sax, default_muted=True),
             replace(sax, pitch_bends=[(.1, 15)]),
             replace(sax, notes=[self.note, replace(self.note, pitch=64)]),
         ]
@@ -77,13 +77,17 @@ class GuitarGlideTests(unittest.TestCase):
             stems = {"wind": path}
             for source in (_tone(.22), _tone(.70, partials=(1, 2))):
                 sf.write(path, source, 16000)
-                self.assertEqual(restore_sax_glides([sax], stems), [sax])
-            sf.write(path, _tone(.70), 16000)
-            result = restore_sax_glides([sax, other, *protected], stems)
+                self.assertEqual(restore_wind_glides([sax], stems), [sax])
+            trumpet = replace(sax, program=56)
+            sf.write(path, _tone(.44, rate=2), 16000)
+            self.assertEqual(restore_wind_glides([trumpet], stems), [trumpet])
+            sf.write(path, _tone(.70, rate=2), 16000)
+            self.assertTrue(restore_wind_glides([trumpet], stems)[0].pitch_bends)
+            result = restore_wind_glides([sax, other, *protected], stems)
             self.assertEqual(result[1:], [other, *protected])
             self.assertTrue(result[0].pitch_bends)
             self.assertEqual(result[0].pitch_bends[-1][1], 0)
-            self.assertEqual(restore_sax_glides([other], {"other": path})[0].pitch_bends,
+            self.assertEqual(restore_wind_glides([other], {"other": path})[0].pitch_bends,
                              result[0].pitch_bends)
             self.assertFalse(sax.pitch_bends)
 

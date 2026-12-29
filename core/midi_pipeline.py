@@ -1751,7 +1751,9 @@ def transcribe_muscriptor(
     if len(cleaned_tracks) > 1:
         cleaned_tracks = deduplicate_cross_track_overlaps(cleaned_tracks, stem_role=prof_low)
     if len(cleaned_tracks) > 1 or prof_low in ("strings", "wind", "bass", "synth_misc"):
-        cleaned_tracks = consolidate_voice_leading_hops(cleaned_tracks, stem_role=prof_low)
+        cleaned_tracks = consolidate_voice_leading_hops(
+            cleaned_tracks, stem_role=prof_low, wave_16k=wave_16k
+        )
 
     if register_plans:
         moved = apply_shifted(cleaned_tracks, register_plans)

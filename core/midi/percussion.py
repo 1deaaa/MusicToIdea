@@ -2,6 +2,7 @@
 
 import json
 from bisect import bisect_left
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable
@@ -12,6 +13,8 @@ import torch
 from .cymbals import balance_cymbals, balance_kit_dynamics, refine_cymbals
 from .schema import CanonicalNote, CanonicalTrack
 from .tom_fills import refine_tom_fills
+
+_KIT_HIT_MS = 100
 
 
 def decode_hits(model, probabilities: dict, offset: float = 0.0):
@@ -43,6 +46,42 @@ def combine_kit(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -
         if nearest == len(starts) or starts[nearest] > note.start + 0.06:
             result.append(note)
     return sorted(result, key=lambda n: (n.start, n.pitch))
+
+
+def _restore_snare_hits(
+    notes: list[CanonicalNote], candidates: list[CanonicalNote],
+    kit: np.ndarray, drum: np.ndarray, keys: Sequence[int], fps: float,
+) -> list[CanonicalNote]:
+    """只在已有军鼓乐句内部，接回两个检测头同时确认的漏击。"""
+    anchors = sorted(round(n.start * 1000) for n in notes if n.pitch in (38, 40))
+    if len(anchors) < 4:
+        return notes
+    occupied = sorted(round(n.start * 1000) for n in notes)
+    lanes = {key: i for i, key in enumerate(keys) if key in (38, 40)}
+    extra = []
+    # 保持一个鼓音的长度，防止同一击的两个军鼓标签或相邻峰重复发声。
+    last = -_KIT_HIT_MS
+    # 候选按模型帧顺序解码。只在两次原有军鼓之间补击，避免沿新击打不断外推。
+    for note in candidates:
+        if note.pitch not in lanes:
+            continue
+        ms = round(note.start * 1000)
+        j = bisect_left(anchors, ms)
+        if not j or j == len(anchors) or ms - last < _KIT_HIT_MS:
+            continue
+        gaps = ms - anchors[j - 1], anchors[j] - ms
+        if not _KIT_HIT_MS <= min(gaps) <= 250 or max(gaps) > 2000:
+            continue
+        # 避开已有的任何鼓件，尤其是通鼓过门和叠镲。
+        i = bisect_left(occupied, ms - 60)
+        if i < len(occupied) and occupied[i] <= ms + 60:
+            continue
+        frame, lane = round(note.start * fps), lanes[note.pitch]
+        if kit[frame, lane] >= .75 and drum[frame, lane] >= .75:
+            # 采用主轨的军鼓音色，稍收轻辅助模型的力度，避免抢掉相邻重音。
+            extra.append(replace(note, pitch=38, velocity=max(1, round(.9 * note.velocity))))
+            last = ms
+    return sorted([*notes, *extra], key=lambda n: n.start) if extra else notes
 
 
 def refine_hats(primary: list[CanonicalNote], candidates: list[CanonicalNote]) -> list[CanonicalNote]:
@@ -176,7 +215,8 @@ def detect_percussion(
         # 乐器路由会把轻打的鼓组误判为管弦乐。独立鼓组模型能解释多数起音时，
         # 采用其鼓件，避免踏板镲、闭镲、开镲等别名在同一击反复叠加。
         covered = kit_coverage(primary, hits) >= 0.65
-        use_kit = kit_detector is not None and (covered or probs["router"] < model.th_router)
+        kit_route = probs["router"] < model.th_router
+        use_kit = kit_detector is not None and (covered or kit_route)
         if log:
             route = "架子鼓联合识别" if use_kit else "Dettato"
             log(f"    [打击乐] {device} · {start / SR:.0f} 秒起，管弦分数 {probs['router']:.3f} · {route}")
@@ -190,23 +230,28 @@ def detect_percussion(
                 if start / SR <= absolute < end / SR:
                     tuned.notes.append(CanonicalNote(key, absolute, absolute + 0.1, velocity))
             else:
-                segment_kit.append(CanonicalNote(key, t, t + 0.1, velocity))
+                segment_kit.append(CanonicalNote(key, t, t + _KIT_HIT_MS / 1000, velocity))
         if use_kit:
             refined = refine_cymbals(primary, segment, probs["kit"], probs["drum"], KEYS, FPS)
             if log:
                 moved = sum(a.pitch != b.pitch for a, b in zip(primary, refined))
                 if moved:
                     log(f"    [打击乐] 将 {moved} 次连续击打细分为叮叮镲、踩镲或铃鼓")
-            if probs["router"] < model.th_router:
+            if kit_route:
                 refined = balance_cymbals(refined, segment_kit)
                 refined = refine_hats(refined, segment_kit)
             balanced = _tame_bleed(refined, segment, primary)
             balanced = refine_tom_fills(balanced, segment, probs["kit"], probs["drum"], KEYS, FPS)
-            segment_kit = balanced if covered else combine_kit(balanced, segment_kit)
+            candidates = segment_kit
+            segment_kit = balanced if covered else combine_kit(balanced, candidates)
             if len(refined) > len(primary):
                 from .hat_review import review
 
                 segment_kit = review(segment_kit, primary, segment, probs["kit"], probs["drum"], KEYS, FPS)
+            if kit_route:
+                segment_kit = _restore_snare_hits(
+                    segment_kit, candidates, probs["kit"], probs["drum"], KEYS, FPS
+                )
             kit.name = "Drums (ADTOF + Dettato)"
             kit.source_engine = "adtof+dettato"
         for n in segment_kit:

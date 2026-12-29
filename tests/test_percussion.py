@@ -6,13 +6,28 @@ from unittest.mock import Mock
 import numpy as np
 
 from core.midi.cymbals import balance_kit_dynamics, refine_cymbals
-from core.midi.percussion import _tame_bleed, decode_hits
+from core.midi.percussion import _restore_snare_hits, _tame_bleed, decode_hits
 from core.midi.schema import CanonicalNote
 from core.midi.tom_fills import refine_tom_fills
 from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_snare_recovery_needs_both_heads_and_an_empty_gap(self):
+        notes = [CanonicalNote(38, s, s + .08, 90) for s in (.2, .6, 1., 1.4, 3.8)]
+        notes.append(CanonicalNote(49, .82, .9, 80))
+        candidates = [CanonicalNote(p, s, s + .1, 72) for s, p in (
+            (.1, 38), (.28, 38), (.4, 38), (.4, 40), (.8, 38), (1.2, 38), (1.6, 38), (4., 38),
+        )]
+        kit = np.ones((210, 2))
+        drum = kit.copy()
+        drum[60, 0] = .4
+        result = _restore_snare_hits(notes, candidates, kit, drum, [38, 40], 50)
+        recovered = CanonicalNote(38, .4, .5, 65)
+        self.assertEqual(result, sorted([*notes, recovered], key=lambda n: n.start))
+        kit[20] = 0
+        self.assertIs(_restore_snare_hits(notes, candidates, kit, drum, [38, 40], 50), notes)
+
     def test_tom_fills_require_a_clear_direction_and_both_detectors(self):
         keys = (41, 43, 45, 47, 48, 50)
         notes = [CanonicalNote(47, t, t + .1, v) for t, v in zip((.2, .4, .6), (60, 115, 90))]

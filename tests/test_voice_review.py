@@ -192,6 +192,26 @@ class WindProgramTests(unittest.TestCase):
         mix[1, 3] = .1
         self.assertFalse(_missing_winds([held], [block]))
 
+    def test_flute_requires_a_playable_register_and_limits_loud_chord_tones(self):
+        def restore(program, start_pitch):
+            line = np.array([[i * .2, start_pitch + i, i * .2 + .15, program, 1, 100]
+                             for i in range(8)])
+            mix = line[:, :4].copy()
+            mix[:, 3] = .8
+            return _missing_winds([], [(0, line, np.full(8, .7), mix)])
+
+        self.assertFalse(restore(72, 82))
+        self.assertFalse(restore(73, 98))
+        flute, = restore(73, 78)
+        self.assertEqual(flute.program, 73)
+        other = CanonicalTrack("弦乐", 48, role="other", notes=[
+            CanonicalNote(82, 0., .1, 102), CanonicalNote(83, .2, .3, 32)])
+        tracks = [flute, other]
+        guide = np.array([[n.start, n.pitch, n.end, 73, 1, 90] for n in other.notes])
+        self.assertEqual(connect_wind_chords(tracks, guide, [flute]), 2)
+        self.assertEqual([n.velocity for n in tracks[1].notes], [flute.notes[0].velocity, 32])
+        self.assertEqual(other.notes[0].velocity, 102)
+
     def test_abstention_conflict_and_unison(self):
         phrase = [CanonicalNote(60, i, i + .2) for i in range(16)]
         sax = CanonicalTrack("萨克斯", 64, notes=phrase)

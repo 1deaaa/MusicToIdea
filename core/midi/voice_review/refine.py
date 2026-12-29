@@ -469,6 +469,8 @@ def _missing_winds(result, blocks):
             if len(ids) < 6:
                 continue
             program = int(rows[ids[0], 3])
+            if program // 8 == 9 and program != 73:
+                continue
             strong = rows[ids[scores[ids] >= .4]]
             part = []
             for i, j in align(strong, raw, .06).items():
@@ -483,6 +485,9 @@ def _missing_winds(result, blocks):
                 part.append(n)
             # 零星缺音不能证明整条声部缺失。反复的单音也可能来自泛音。
             if len(part) < max(6, len(ids) / 3) or len({n.pitch for n in part}) < 3:
+                continue
+            # 速写也会把更高的陶笛或短笛整轨标成长笛，换音源后尤其容易刺耳。
+            if program == 73 and np.median([n.pitch for n in part]) > 96:
                 continue
             restored[program].extend(part)
             active.extend(part)
@@ -608,7 +613,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     guitar = (_guitar_support(baseline, tracks, guitar_cues)
               if guitar_cues and model.phrase is not None and not conservative else None)
     decisions = defaultdict(set)
-    missing_winds = {7, 8} - {t.program // 8 for t in tracks if not t.is_drum}
+    missing_winds = {7, 8, 9} - {t.program // 8 for t in tracks if not t.is_drum}
     wind_blocks = []
     slow_attacks = defaultdict(dict)
     for offset in range(0, int(baseline[-1, 0]) + 1, WINDOW_SECONDS):

@@ -151,7 +151,11 @@ def connect_wind_chords(tracks, guide, winds):
     events = indexed_events(tracks)
     notes = np.asarray(events, dtype=float)
     votes = defaultdict(set)
+    velocity_caps = {}
     for wind in winds:
+        # 原伴奏力度可能是新长笛声部的两倍。只压住超出该声部重音的部分。
+        if wind.program == 73:
+            velocity_caps[73] = round(np.percentile([n.velocity for n in wind.notes], 95))
         anchors = np.array([(n.start, n.pitch) for n in wind.notes])
         line = guide[guide[:, 3] == wind.program]
         # 只匹配补音所在的窗口，避免长曲同音匹配矩阵过大。
@@ -167,10 +171,10 @@ def connect_wind_chords(tracks, guide, winds):
                 if np.any((abs(anchors[:, 0] - t) < .15) & (abs(anchors[:, 1] - pitch) < 12)):
                     votes[lo + j].add(wind.program)
     chosen = {i: next(iter(v)) for i, v in votes.items() if len(v) == 1}
-    return reassign(tracks, events, chosen)
+    return reassign(tracks, events, chosen, velocity_caps=velocity_caps)
 
 
-def reassign(tracks, events, chosen):
+def reassign(tracks, events, chosen, *, velocity_caps=None):
     """过滤可能合并齐奏的建议，再修改新谱中的轨道。"""
     if not chosen:
         return 0
@@ -200,7 +204,10 @@ def reassign(tracks, events, chosen):
         track = tracks[i]
         groups = defaultdict(list)
         for j, note in enumerate(track.notes):
-            groups[programs.get(j, track.program)].append(note)
+            target = programs.get(j, track.program)
+            if target != track.program and velocity_caps and target in velocity_caps:
+                note = replace(note, velocity=min(note.velocity, velocity_caps[target]))
+            groups[target].append(note)
         original = groups.pop(track.program, [])
         if original:
             tracks[i] = replace(track, notes=original)

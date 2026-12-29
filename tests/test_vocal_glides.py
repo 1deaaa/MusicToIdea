@@ -1,4 +1,4 @@
-"""主唱滑入只影响有独立音高依据的音头。"""
+"""主唱滑入与长音表情只影响有独立音高依据的单音区间。"""
 
 import unittest
 from unittest.mock import patch
@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 
 from core.midi.schema import CanonicalNote, CanonicalTrack
-from core.midi.vocal_glides import _pitch, onset_bends, restore_vocal_glides
+from core.midi.vocal_glides import _pitch, onset_bends, performance_bends, restore_vocal_glides
 
 
 class VocalGlideTests(unittest.TestCase):
@@ -37,6 +37,31 @@ class VocalGlideTests(unittest.TestCase):
         with patch("soundfile.read") as read:
             self.assertIs(restore_vocal_glides(tracks, {"vocals":"unused"}), tracks)
             read.assert_not_called()
+
+    def test_long_note_keeps_onset_and_resets_before_harmony(self):
+        t = np.arange(100) * .016
+        pitch = 69 - np.maximum(0, 1 - t / .15) + .42 * np.sin(36 * np.maximum(t - .25, 0))
+        notes = [CanonicalNote(69, 0, 1.45), CanonicalNote(65, .95, 1.5)]
+        data = t, pitch, np.ones_like(t), np.full_like(t, -12.)
+        onset = onset_bends(notes, *data)
+        bends = performance_bends(notes, *data)
+        self.assertTrue(onset)
+        self.assertEqual(bends[:len(onset)], onset)
+        tail = bends[len(onset):]
+        self.assertGreater(len(tail), 12)
+        self.assertEqual(tail[0][1], 0)
+        self.assertEqual(tail[-1][1], 0)
+        self.assertLess(tail[-1][0], .95)
+        self.assertTrue(all(x[0] < y[0] for x, y in zip(bends, bends[1:])))
+
+    def test_no_fabricated_motion_or_bridge_across_a_gap(self):
+        t = np.arange(40) * .016
+        notes = [CanonicalNote(69, 0, .58)]
+        for delta in (.01 * np.sin(36 * t), np.full_like(t, .4), .5 * (t > .3)):
+            self.assertFalse(performance_bends(
+                notes, t, 69 + delta, np.ones_like(t), np.full_like(t, -12.)))
+        self.assertFalse(performance_bends(
+            notes, t, 69 + .4 * np.sin(36 * t), abs(t - .29) > .1, np.full_like(t, -12.)))
 
     def test_bundled_model_on_flat_and_rising_pitch(self):
         t = np.arange(16000) / 16000

@@ -1,4 +1,4 @@
-"""从主唱干声恢复单音滑入。只写弯音轮，保留音符和已校准的力度。"""
+"""从主唱干声恢复单音滑入与长音起伏。只写弯音轮，保留音符和已校准的力度。"""
 
 from dataclasses import replace
 import logging
@@ -79,6 +79,62 @@ def onset_bends(notes: list[CanonicalNote], time, pitch, confidence, level):
     return bends
 
 
+def _contours(delta, valid):
+    """只跟踪两端都能回到谱面音高的连续片段，不跨气声、换音或跟踪丢失处插值。"""
+    from scipy.ndimage import gaussian_filter1d
+
+    edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+    for start, stop in edges.reshape(-1, 2):
+        if stop - start < 14:
+            continue
+        raw = delta[start:stop]
+        smooth = gaussian_filter1d(raw, .75, mode="nearest")
+        anchors = np.flatnonzero(abs(smooth) < .25)
+        if len(anchors) < 3:
+            continue
+        left, right = anchors[0], anchors[-1] + 1
+        if right - left < 14 or abs(np.diff(raw[left:right])).max() > .48:
+            continue
+        values = smooth[left:right]
+        if np.ptp(values) < .36 or abs(np.median(values)) > .30:
+            continue
+        # 保留音高起伏，减半持续偏移，避免把整段唱偏或音源偏调放大。
+        values -= np.median(values) * .5
+        values[:2] *= [0., .5]
+        values[-2:] *= [.5, 0.]
+        yield start + left, values
+
+
+def performance_bends(notes, time, pitch, confidence, level):
+    """滑入优先。长音只使用本通道独奏的部分，起止处先回零。"""
+    bends = onset_bends(notes, time, pitch, confidence, level)
+    heads = {when for when, _ in bends}
+    notes = sorted(notes, key=lambda n: n.start)
+    previous_end = 0.
+    for i, note in enumerate(notes):
+        start = max(previous_end, note.start + (.24 if note.start in heads else .04))
+        previous_end = max(previous_end, note.end)
+        end = note.end
+        if i + 1 < len(notes):
+            end = min(end, notes[i + 1].start)
+        if end - start < .25:
+            continue
+        lo, hi = np.searchsorted(time, [start, end - .03])
+        if hi - lo < 14:
+            continue
+        delta = pitch[lo:hi] - note.pitch
+        db = level[lo:hi]
+        valid = ((abs(delta) < 1.95) & (confidence[lo:hi] > .85)
+                 & (db > max(-65, db.max() - 24)))
+        for offset, values in _contours(delta, valid):
+            for j, value in enumerate(values):
+                # MIDI 保持上一个轮值，帧间中点切换可避免曲线滞后半帧。
+                when = time[lo + offset + j] - (_HOP / (2 * _RATE) if j else 0.)
+                wheel = int(np.clip(round(value * 4096), -8192, 8191))
+                bends.append((float(when), wheel))
+    return sorted(bends)
+
+
 def restore_vocal_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
     voices = [t for t in tracks if t.role in ("vocals", "lead_vocals") and t.notes and not t.default_muted]
     if len(voices) != 1:
@@ -98,7 +154,7 @@ def restore_vocal_glides(tracks: list[CanonicalTrack], stems: dict) -> list[Cano
             wave = soxr.resample(wave, rate, _RATE)
         if len(wave) < _RATE // 4 or not np.isfinite(wave).all():
             return tracks
-        bends = onset_bends(voice.notes, *_pitch(wave))
+        bends = performance_bends(voice.notes, *_pitch(wave))
     except Exception as exc:
         # 模型加载与推理是附加步骤，失败时仍交付已经完成的转谱。
         logging.getLogger(__name__).warning("主唱滑音复核失败，保留原谱 %s：%s", path, exc)

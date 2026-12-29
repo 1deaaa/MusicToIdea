@@ -215,6 +215,21 @@ class MixDynamicsTests(unittest.TestCase):
         self.assertIsNone(mix._relative_gains(audio[::-1], score))
         self.assertIsNone(mix._relative_gains(np.ones_like(audio), score))
 
+    def test_brief_notes_follow_sounding_frames_and_held_notes_keep_the_attack(self):
+        gains = np.ones((2, 800))
+        gains[:, :5] = 1.1
+        notes = [CanonicalNote(60, 0, end, 100) for end in (.01, .1, .2, 1.)]
+        piano = CanonicalTrack("钢琴", notes=notes)
+        hits = [CanonicalNote(36, i / 5, i / 5 + .1, 80) for i in range(64)]
+        drums = CanonicalTrack("鼓", is_drum=True, notes=hits)
+        with (
+            patch.object(mix, "_recording_power", return_value=np.ones(800)),
+            patch.object(mix, "_relative_gains", return_value=gains),
+            patch.object(mix, "_quiet_phrase_gain", return_value=np.ones(800)),
+        ):
+            after = mix.balance_mix_dynamics([piano, replace(piano, program=24), drums], Path("mix.wav"))
+        self.assertEqual([n.velocity for n in after[0].notes], [110, 110, 105, 110])
+
     def test_preserve_performance_and_protected_parts(self):
         notes = [CanonicalNote(60, i / 5, i / 5 + 0.15, 90) for i in range(80)]
         piano = CanonicalTrack("钢琴", notes=notes)

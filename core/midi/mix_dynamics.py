@@ -131,25 +131,28 @@ def balance_mix_dynamics(
     gains = _relative_gains(audio, score)
     if gains is None:
         return tracks
-    sustained, brief = [(gain, _quiet_phrase_gain(audio, score, gain)) for gain in gains]
+    sustained, brief = gains
+    held_phrase = _quiet_phrase_gain(audio, score, sustained)
+    brief_phrase = _quiet_phrase_gain(audio, score, brief)
 
     def adjusted_velocity(note, frame):
         stop = max(frame + 1, int(note.end * _FPS))
 
-        def scaled(curves):
+        def scaled(local, phrase):
             # 若后半段已偏弱，不能按起音整段压低。
-            gain, phrase = curves
-            scale = gain[frame] * phrase[frame:stop].max()
+            scale = local * phrase[frame:stop].max()
             return min(127, max(1, round(note.velocity * scale)))
 
-        # 随音符长度平滑过渡，避免相邻音只差一个时间格就突然换力度。
+        # 短音按实际发声区间取平均。长音沿用起音力度，避免受后续重拍牵动。
+        # 中间按时值过渡，避免相邻音只差一个时间格就突然换力度。
         windows = (note.end - note.start) / (2 * _CONTEXT_SECONDS)
-        if windows <= 1:
-            return scaled(brief)
         if windows >= 2:
-            return scaled(sustained)
-        held = scaled(sustained)
-        return round(held + (scaled(brief) - held) * (2 - windows))
+            return scaled(sustained[frame], held_phrase)
+        brief_velocity = scaled(brief[frame:stop].mean(), brief_phrase)
+        if windows <= 1:
+            return brief_velocity
+        held = scaled(sustained[frame], held_phrase)
+        return round(held + (brief_velocity - held) * (2 - windows))
 
     def adjust(track):
         if (

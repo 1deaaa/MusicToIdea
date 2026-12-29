@@ -35,6 +35,31 @@ class QualityRouteTests(unittest.TestCase):
             self.assertEqual(restore_bass_gaps(tracks, candidates, chunk_sec=5.), (tracks, 0))
         self.assertEqual(restore_bass_gaps([line], cues, chunk_sec=6.), ([line], 0))
 
+    def test_guitar_entry_needs_a_rest_and_every_string(self):
+        keys = [40, 47, 52, 56, 59, 64]
+        chord = [Note(p, 5.2, 5.6, 70 + i) for i, p in enumerate(keys)]
+        guitar = Track("吉他", 24, notes=chord)
+        hits = [Candidate(p, 4.7 + i * .03, 5.4, .7) for i, p in enumerate(keys)]
+        # 两个检测窗对第一根弦的起音报告不一致，保留最先响起的一次。
+        cues = [Candidate(40, 4.81, 5.4, .8), *hits]
+        updated, count = restore_guitar_repeats([guitar], cues)
+        self.assertEqual(count, 6)
+        self.assertEqual(updated[0].notes[:6], [
+            Note(c.pitch, c.start, 5.2, 70 + i) for i, c in enumerate(hits)
+        ])
+        self.assertEqual(updated[0].notes[6:], chord)
+        self.assertEqual(restore_guitar_repeats(updated, cues), (updated, 0))
+        self.assertEqual(guitar.notes, chord)
+        # 和弦不全、别的音在响、上一句还没收住或其间已有另一拍，都不能整组补入。
+        sustain = Track("另一把吉他", 26, notes=[Note(55, 3., 4.9)])
+        for tracks, evidence in (
+            ([guitar], hits[:-1]),
+            ([guitar], [*hits, Candidate(60, 4.78, 5.2, .75)]),
+            ([guitar, sustain], hits),
+            ([guitar], [*hits, Candidate(40, 4.2, 4.6, .7)]),
+        ):
+            self.assertEqual(restore_guitar_repeats(tracks, evidence), (tracks, 0))
+
     def test_guitar_strum_needs_two_original_voicings_and_one_missing_note(self):
         def chord(t, keys):
             return [Note(p, t, t + .3, 70 + i * 10) for i, p in enumerate(keys)]

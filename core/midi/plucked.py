@@ -65,28 +65,61 @@ def _strums(tracks):
         key=lambda item: item[0].start,
     )
     left = 0
+    release = 0.
     while left < len(events):
         first, i = events[left]
         right = bisect_right(events, first.start + .05, lo=left, key=lambda item: item[0].start)
         group = events[left:right]
+        previous = release
+        release = max(release, max(n.end for n, _ in group))
         left = right
-        if not 2 <= len(group) <= 5 or any(index != i for _, index in group):
+        if not 2 <= len(group) <= 6 or any(index != i for _, index in group):
             continue
         track = tracks[i]
         if not 24 <= track.program < 32 or track.control_changes or track.pitch_bends:
             continue
         keys = tuple(sorted({n.pitch for n, _ in group}))
         if len(keys) == len(group):
-            yield i, keys, [n for n, _ in group]
+            yield i, keys, [n for n, _ in group], previous
 
 
-def _missing_strings(tracks, cues, occupied):
-    """用本轨出现过至少两次的完整和弦复核单个缺音，保留旋律走向。"""
+def _opening_strum(notes, previous, cues, occupied):
+    """长休止后的第一扫偶尔整组漏掉。只接回下一扫逐弦确认的同一指法。"""
+    start = notes[0].start
+    if len(notes) < 3 or start - previous < .5:
+        return []
+    left = bisect_left(cues, start - 1.1, key=lambda c: c.start)
+    right = bisect_left(cues, start - .10, lo=left, key=lambda c: c.start)
+    # 重叠检测窗可能重复报告同一根弦，保留最早的真实拨弦时刻。
+    attacks = {}
+    for c in cues[left:right]:
+        if c.end - c.start >= .10:
+            attacks.setdefault(c.pitch, c)
+    if attacks.keys() != {n.pitch for n in notes}:
+        return []
+    first = min(c.start for c in attacks.values())
+    if not .20 <= start - first <= .80 or first - previous < .30:
+        return []
+    restored = []
+    for n in notes:
+        cue = attacks[n.pitch]
+        end = min(cue.end, n.start)
+        if (cue.start - first > .24 or end < n.start - .06
+                or occupied.overlaps(n.pitch, cue.start, end)):
+            return []
+        restored.append(CanonicalNote(n.pitch, cue.start, end, n.velocity))
+    return restored
+
+
+def _missing_strums(tracks, cues, occupied):
+    """复核开头漏掉的整组扫弦，以及和弦里漏掉的单根弦。"""
     strums = list(_strums(tracks))
-    played = Counter((i, keys) for i, keys, _ in strums)
+    played = Counter((i, keys) for i, keys, _, _ in strums)
     ends = {}
-    for i, keys, notes in strums:
-        if len(keys) == 5:
+    for i, keys, notes, previous in strums:
+        for note in _opening_strum(notes, previous, cues, occupied):
+            yield i, note
+        if len(keys) >= 5:
             continue
         start = notes[0].start
         left = bisect_left(cues, start - .05, key=lambda c: c.start)
@@ -172,7 +205,7 @@ def restore_guitar_repeats(tracks, candidates):
                 n for i, track in enumerate(tracks) if not track.is_drum and not track.default_muted
                 for n in [*track.notes, *added.get(i, ())]
             )
-        for i, note in _missing_strings(tracks, cues, sounding):
+        for i, note in _missing_strums(tracks, cues, sounding):
             added[i].append(note)
 
     result = list(tracks)

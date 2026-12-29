@@ -11,7 +11,7 @@ from ..recovery import PitchTimeline, has_onset, recovered_velocity
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import connect_wind_chords, reconnect
 from .features import acoustic, align, candidates
-from .phrases import fragment_programs, keep_wind_octaves, phrase_programs
+from .phrases import fragment_programs, phrase_programs, protect_wind_lines
 from .repeats import sync_repeats
 
 
@@ -33,7 +33,7 @@ def _slice(events, offset):
     return part
 
 
-def _programs(b, g, p, t):
+def _programs(b, g, p, t, *, winds_only=False):
     """整轨改色必须同时满足声学优势和速写投票。禁止在短窗边界换音色。"""
     link = align(b, g)
     result = {}
@@ -42,7 +42,7 @@ def _programs(b, g, p, t):
         if len(ids) < 12:
             continue
         family = int(b[ids[0], 3] // 8)
-        if family == 4:
+        if family == 4 or (winds_only and family not in (7, 8)):
             continue
         avg = (0.75 * p[ids] + 0.25 * t[ids]).mean(0)
         target = avg.argmax()
@@ -58,7 +58,7 @@ def _programs(b, g, p, t):
     return result
 
 
-def _resolve_programs(decisions, tracks, sketch):
+def _resolve_programs(decisions, tracks, sketch, *, conservative=False):
     """窗口有分歧就保留原音色。管乐允许用整曲一致的起音证据补足弃权窗。"""
     changed = {}
     for i, votes in decisions.items():
@@ -66,10 +66,13 @@ def _resolve_programs(decisions, tracks, sketch):
         if len(targets) != 1:
             continue
         target, = targets
-        if None not in votes:
+        if not conservative and None not in votes:
             changed[i] = target
             continue
         source = tracks[i]
+        # 其他轨有表情时，即使所有窗口一致，也只复核无表情的伴奏管乐。
+        if conservative and (source.role != "other" or _expressive(source)):
+            continue
         family = source.program // 8
         if {family, target // 8} != {7, 8}:
             continue
@@ -245,7 +248,9 @@ def _block(v, model, conservative, piano_tracks, other_tracks=()):
     p, t, timing, (alt, q), phrase = model.predict(v)
     f = v["u"][: n + len(c), 3].astype(int) // 8
     confidence = (p * 0.7 + t * 0.3)[np.arange(len(f)), f]
-    changed = _programs(b, v["g"], p, t) if not conservative else {}
+    changed = {}
+    if not conservative or (phrase is not None and np.isin(f[:n], [7, 8]).any()):
+        changed = _programs(b, v["g"], p, t, winds_only=conservative)
     out = b.copy()
     shifts = np.zeros(len(f)) if conservative else _shifts(b, timing, f)
     hidden = np.zeros(n, dtype=bool)
@@ -532,19 +537,19 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             tr = row[3]
             if not _expressive(tracks[tr]):
                 extra[tr].append(_note(row, offset))
-    changed = _resolve_programs(decisions, tracks, sketch)
+    changed = _resolve_programs(decisions, tracks, sketch, conservative=conservative)
     result = list(tracks)
     for i in sorted(decisions):
         t = tracks[i]
         if conservative and i in rebalanced:
-            # 保守模式只重分配同音，不执行全轨收尾或换色。
+            # 保守模式只重分配同音，不执行全轨收尾。
             result[i] = replace(t, notes=kept[i])
         elif not conservative:
             result[i] = replace(t, notes=_ordered(kept[i]))
-            if i in changed:
-                result[i] = replace(
-                    result[i], program=changed[i], name=f"声部复核 GM {changed[i] + 1}"
-                )
+        if i in changed:
+            result[i] = replace(
+                result[i], program=changed[i], name=f"声部复核 GM {changed[i] + 1}"
+            )
         if hidden[i]:
             result.append(
                 replace(
@@ -556,9 +561,11 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
                 )
             )
         if extra[i]:
+            # 保守模式下补音另有速写音色证据，不能随主轨一起改色。
+            anchor = t if conservative else result[i]
             result.append(
                 replace(
-                    result[i], name=result[i].name + " · 补音", notes=_ordered(extra[i])
+                    anchor, name=anchor.name + " · 补音", notes=_ordered(extra[i])
                 )
             )
     for (i, program), notes in moved.items():
@@ -576,8 +583,11 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         joined = _join_fragments(result, guide, cancel)
         if joined:
             log(f"    [声部复核] 根据速写与主谱共同支持的音色衔接 {joined} 条碎轨")
-        # 跨窗补票可能只改到八度齐奏的一侧。先合碎轨，否则保护的短句会再被合回。
-        keep_wind_octaves(result, tracks, [i for i in changed if None in decisions[i]])
+    # 跨窗补票可能只改到八度齐奏的一侧。先合碎轨，否则保护的短句会再被合回。
+    if model.phrase is not None and changed:
+        checked = [i for i in changed if conservative or None in decisions[i]]
+        protect_wind_lines(result, tracks, checked)
+    if not conservative and model.phrase is not None:
         restored = reconnect(result, guide, cancel)
         if restored:
             log(f"    [声部复核] 按连续声部归位 {restored} 音")

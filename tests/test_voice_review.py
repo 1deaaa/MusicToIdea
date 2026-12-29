@@ -9,7 +9,7 @@ import torch
 from core.midi.recovery import PitchTimeline
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.continuity import connect_wind_chords
-from core.midi.voice_review.phrases import keep_wind_octaves, phrase_programs
+from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
     _additions, _missing_winds, _resolve_programs, _unsupported_layers, refine,
@@ -35,6 +35,37 @@ class RepeatedPitchTests(unittest.TestCase):
 
 
 class WindProgramTests(unittest.TestCase):
+    def test_protect_detached_register_without_breaking_a_run(self):
+        notes = [CanonicalNote(p, i * .1, i * .1 + .2)
+                 for i, p in enumerate((36, 84, 86, 87, 89, 36))]
+        source = CanonicalTrack("萨克斯", 64, notes=notes)
+        result = [CanonicalTrack("小号", 56, notes=notes)]
+        protect_wind_lines(result, [source], [0])
+        self.assertEqual(result[0].notes, notes[1:-1])
+        self.assertEqual(result[1].notes, [notes[0], notes[-1]])
+        self.assertEqual(result[1].program, 64)
+
+    def test_conservative_vote_needs_independent_support_even_with_unanimity(self):
+        notes = [CanonicalNote(60, i, i + .2) for i in range(16)]
+        sax = CanonicalTrack("萨克斯", 64, notes=notes)
+        trumpet = CanonicalTrack("小号", 56, notes=[CanonicalNote(67, 0., .1)])
+        guide = CanonicalTrack("小号", 56, notes=notes[:9])
+
+        def vote(*guides):
+            return _resolve_programs({0: {56}}, [sax, trumpet], guides, conservative=True)
+
+        self.assertEqual(vote(guide), {0: 56})
+        self.assertFalse(vote(guide, sax))
+        self.assertFalse(vote())
+        sax.pitch_bends = [(0., 500)]
+        self.assertFalse(vote(guide))
+        sax.pitch_bends = []
+        sax.control_changes = [CanonicalCC(11, 90, .1)]
+        self.assertFalse(vote(guide))
+        sax.control_changes = []
+        sax.role = "vocals"
+        self.assertFalse(vote(guide))
+
     def test_octave_line_stops_at_unpaired_note_and_rests(self):
         times = [i / 5 for i in range(10)] + [4., 4.2, 4.4]
         upper = [CanonicalNote(60 + i % 3, t, t + .1) for i, t in enumerate(times)]
@@ -43,7 +74,7 @@ class WindProgramTests(unittest.TestCase):
         source = CanonicalTrack("高音萨克斯", 64, notes=upper)
         partner = CanonicalTrack("次中音萨克斯", 66, notes=lower)
         result = [CanonicalTrack("小号", 56, notes=upper), partner]
-        keep_wind_octaves(result, [source, partner], [0])
+        protect_wind_lines(result, [source, partner], [0])
         self.assertEqual(result[0].notes, upper[6:])
         self.assertEqual(result[2].notes, upper[:6])
         self.assertEqual(result[2].program, 64)

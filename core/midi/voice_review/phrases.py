@@ -7,7 +7,7 @@ from itertools import groupby
 import numpy as np
 
 from ..accompaniment import pair_onsets
-from ..postprocess import separate_phrases
+from ..postprocess import in_instrument_range, separate_phrases
 from .features import align
 
 # 钢琴、吉他和弦乐常被速写当作兜底音色，不据此合并其他声部。
@@ -15,12 +15,16 @@ _DISTINCT_FAMILIES = {1, 2, 7, 8, 9, 10}
 _PHRASE_SUPPORT = 0.44
 
 
-def keep_wind_octaves(tracks, original, changed):
-    """保留与另一条同族管乐连续平行八度的乐句，零散八度和弦不算。"""
+def protect_wind_lines(tracks, original, changed):
+    """保留独立音区和与同族管乐连续平行八度的乐句。"""
     for i in changed:
         family = original[i].program // 8
         notes = tracks[i].notes
         preserved = set()
+        # 连续上行可以略超常用音域。与本句有效音区相隔超过八度的越界音留在原轨。
+        for line in separate_phrases(notes, gap=.5):
+            pitches = {n.pitch for n in line if in_instrument_range(tracks[i].program, n.pitch)}
+            preserved.update(id(n) for n in line if all(abs(p - n.pitch) > 12 for p in pitches))
         for partner in tracks:
             if partner.is_drum or partner.default_muted or partner.program // 8 != family:
                 continue

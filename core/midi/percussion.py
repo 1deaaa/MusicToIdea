@@ -142,7 +142,34 @@ def kit_coverage(primary: list[CanonicalNote], hits: list[tuple[bool, float, int
     return matched / total if total >= 8 else 0.0
 
 
-def _tame_bleed(notes: list[CanonicalNote], wave: np.ndarray, primary: list[CanonicalNote]) -> list[CanonicalNote]:
+def _soft_snare_velocity(times, velocity, band_db, total, probs, keys, fps):
+    """只在录音与鼓组模型都支持轻击时，收回军鼓仍然偏重的力度。"""
+    lanes = [i for i, key in enumerate(keys) if key in (38, 40)]
+    scores, strengths = probs["kit"], probs["kit_vel"]
+    if not lanes or not len(scores):
+        return velocity
+    # 在起音前后两帧取概率峰，必须用同一帧、同一鼓件的力度。
+    frames = np.rint(np.asarray(times) * fps).astype(int)[:, None] + np.arange(-2, 3)
+    frames = frames.clip(0, len(scores) - 1)
+    peaks = scores[frames[:, :, None], lanes].reshape(len(times), -1)
+    row, col = np.divmod(peaks.argmax(axis=1), len(lanes))
+    model = strengths[frames[np.arange(len(times)), row], np.asarray(lanes)[col]] * 127
+    if not np.isfinite(model).all():
+        return velocity
+
+    # 以本段偏强的击打为基准。军鼓频段和全频取较响的一项，保护叠击。
+    levels = np.stack((band_db, 10 * np.log10(total + 1e-8), 40 * np.log10(velocity), model))
+    band, full, midi, relative = levels - np.percentile(levels, 80, axis=1, keepdims=True)
+    weak = (band < -6) & (peaks.max(axis=1) >= .25)
+    gain = np.clip(np.maximum(band, full) - midi, -4, 0)
+    # 模型的起伏比演奏窄。用它限制衰减幅度，避免仅凭频谱压轻正常重音。
+    floor = np.percentile(velocity, 80) + 1.5 * relative
+    target = np.maximum(floor, velocity * 10 ** (gain / 40))
+    return np.where(weak, np.minimum(velocity, np.rint(target)), velocity).astype(int)
+
+
+def _tame_bleed(notes: list[CanonicalNote], wave: np.ndarray, primary: list[CanonicalNote],
+                *, kit_probs=None, keys=(), fps=0) -> list[CanonicalNote]:
     """联合识别的军鼓和闭镲按自身频段复核力度，保留独立模型补入的击打。"""
     # ADTOF 的力度取自全频 RMS，底鼓同击时会把轻击也推到重音。对齐原有
     # 44.1 kHz 的 -5 至 +45 ms 窗口，只比较同鼓件内部的相对变化。
@@ -165,22 +192,26 @@ def _tame_bleed(notes: list[CanonicalNote], wave: np.ndarray, primary: list[Cano
             levels.append((power[low // 20:high // 20].sum(), power.sum()))
         band, total = np.asarray(levels).T
         # 低带宽录音可能整个缺失镲片高频，不用底噪推测力度。
-        if not np.isfinite(band).all() or np.median(band) <= max(1e-4, np.median(total) * 3e-5):
+        if not np.isfinite(total).all() or np.median(band) <= max(1e-4, np.median(total) * 3e-5):
             continue
         db = 10 * np.log10(band + 1e-8)
         velocity = np.array([notes[i].velocity for i in indices])
         # 每 dB 对应 3.5 档相对力度。只回收超出部分的七成，每击最多减 14 档。
         excess = (velocity - velocity.mean()) - 3.5 * (db - db.mean())
         cuts = np.rint(.7 * np.clip(excess, 0, 20)).astype(int)
-        for i, cut in zip(indices, cuts):
-            if not cut:
+        adjusted = np.maximum(1, velocity - cuts)
+        if pitch == 38 and kit_probs is not None:
+            times = [notes[i].start for i in indices]
+            adjusted = _soft_snare_velocity(times, adjusted, db, total, kit_probs, keys, fps)
+        for i, value in zip(indices, adjusted):
+            if value == notes[i].velocity:
                 continue
             note = notes[i]
             if pitch == 42:
                 j = bisect_left(drums, note.start - .04)
                 if j == len(drums) or drums[j] > note.start + .04:
                     continue
-            result[i] = replace(note, velocity=max(1, note.velocity - int(cut)))
+            result[i] = replace(note, velocity=int(value))
     return result
 
 
@@ -240,7 +271,8 @@ def detect_percussion(
             if kit_route:
                 refined = balance_cymbals(refined, segment_kit)
                 refined = refine_hats(refined, segment_kit)
-            balanced = _tame_bleed(refined, segment, primary)
+            balanced = _tame_bleed(refined, segment, primary, kit_probs=probs if kit_route else None,
+                                   keys=KEYS, fps=FPS)
             balanced = refine_tom_fills(balanced, segment, probs["kit"], probs["drum"], KEYS, FPS)
             candidates = segment_kit
             segment_kit = balanced if covered else combine_kit(balanced, candidates)

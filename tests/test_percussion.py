@@ -13,6 +13,32 @@ from core.model_catalog import MODEL_SPECS
 
 
 class PercussionTests(unittest.TestCase):
+    def test_soft_snare_needs_matching_strength_and_quiet_recording(self):
+        notes = [CanonicalNote(38, i / 5, i / 5 + .08, 100) for i in range(1, 13)]
+        scores = np.zeros((130, 2))
+        strengths = np.ones_like(scores) * .85
+        wave = np.sin(2 * np.pi * 1000 * np.arange(44100 * 3) / 44100)
+        for i, n in enumerate(notes):
+            frame = round(n.start * 50)
+            scores[frame, 0] = .8
+            if i < 3:
+                pos = round(n.start * 44100)
+                wave[pos - 220:pos + 2000] *= .15
+            if i in (0, 3):
+                scores[frame + 2, 1] = .95
+                strengths[frame + 2, 1] = .45
+            elif i == 1:
+                strengths[frame, 1] = .4  # 另一鼓件的力度，不对应概率峰。
+            elif i == 2:
+                scores[frame, 0] = .1
+                strengths[frame, 0] = .35
+        before = _tame_bleed(notes, wave, notes)
+        probs = {"kit": scores, "kit_vel": strengths}
+        after = _tame_bleed(notes, wave, notes, kit_probs=probs, keys=[38, 40], fps=50)
+        self.assertEqual(after[1:], before[1:])
+        self.assertEqual(after[0].velocity, round(before[0].velocity * 10 ** (-4 / 40)))
+        self.assertEqual(notes[0].velocity, 100)
+
     def test_snare_recovery_needs_both_heads_and_an_empty_gap(self):
         notes = [CanonicalNote(38, s, s + .08, 90) for s in (.2, .6, 1., 1.4, 3.8)]
         notes.append(CanonicalNote(49, .82, .9, 80))

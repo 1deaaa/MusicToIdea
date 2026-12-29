@@ -31,6 +31,21 @@ class PianoReleaseTests(unittest.TestCase):
         self.wave[int(3.05 * 16000):int(3.4 * 16000)] = 0
         self.assertIs(self.repair(self.source, self.wave), self.source)
 
+    def test_moderate_decay_requires_repeated_staccato(self):
+        source = replace(self.source, notes=list(self.guide.notes))
+        for i in range(16):
+            t = i * .5
+            source.notes[i] = CanonicalNote(69, t, t + .4, 76)
+            self.wave[round((t + .12) * 16000):round((t + .48) * 16000)] *= .32
+            if i < 3:
+                self.guide.notes[i] = replace(self.guide.notes[i], end=t + .12)
+        self.assertIs(self.repair(source, self.wave), source)
+        for i in range(3, 12):
+            self.guide.notes[i] = replace(self.guide.notes[i], end=i * .5 + .12)
+        fixed = self.repair(source, self.wave)
+        self.assertEqual(fixed.notes[1:12], self.guide.notes[1:12])
+        self.assertEqual(fixed.notes[12:], source.notes[12:])
+
     def test_shorten_only_when_body_and_tail_have_decayed(self):
         notes = list(self.guide.notes)
         for i in (2, 6, 9):

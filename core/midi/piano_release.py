@@ -53,7 +53,7 @@ def _release_candidates(notes, mix, guide):
             yield i, end
 
 
-def supported_release(wave, note, end):
+def supported_release(wave, note, end, *, staccato=False):
     # 16 kHz 单声道。只取起音与音尾的短窗，内存与全曲长度无关。
     shorten = end < note.end
     if shorten:
@@ -75,8 +75,8 @@ def supported_release(wave, note, end):
     power = (peaks ** 2).sum(axis=1)
     if shorten:
         attack = power[:6].max()
-        # 候选松键后前段已衰减 12 dB，原音尾前仍弱，避免截断自然渐弱的长音。
-        quiet = attack * 10 ** (-12 / 10)
+        # 密集短奏的邻音会抬高谐波底噪。两次检查都要衰减，普通松键仍要求 12 dB。
+        quiet = attack * 10 ** ((-8 if staccato else -12) / 10)
         return attack > 1e-4 and np.median(power[7:10]) < quiet and power[-3:].max() < quiet
     attack = power[:7].max()
     # 80–120 毫秒内衰减不超过 4 dB，接近候选音尾时不超过 7 dB。
@@ -119,7 +119,14 @@ def repair_piano_releases(tracks, mix, sketch, palette, load_piano):
     wave = load_piano()
     if wave is None:
         return tracks
-    changed = {i: end for i, end in candidates if supported_release(wave, notes[i], end)}
+    # 只在收短候选以断奏为主时放宽短音的衰减要求。孤立短音常是长和弦里的一键。
+    short = [end - notes[i].start for i, end in candidates if end < notes[i].end]
+    brief = .15
+    staccato = len(short) >= 3 and np.median(short) < brief
+    changed = {
+        i: end for i, end in candidates
+        if supported_release(wave, notes[i], end, staccato=staccato and end - notes[i].start < brief)
+    }
     # 单次渐弱也会满足衰减条件。收短前确认本轨至少三次出现同类短奏，和弦只算一次。
     attacks = sorted(notes[i].start for i, end in changed.items() if end < notes[i].end)
     if sum(t - s > .06 for s, t in zip(attacks, attacks[1:])) < 2:

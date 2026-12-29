@@ -11,7 +11,7 @@ import numpy as np
 from core.midi.choir import audible_candidates
 from core.midi.mix_evidence import Candidate
 from core.midi.percussion import refine_hats
-from core.midi.plucked import align_offsets, restore_bass_gaps, restore_guitar_repeats
+from core.midi.plucked import align_offsets, join_bass_ties, restore_bass_gaps, restore_guitar_repeats
 from core.midi.schema import CanonicalCC
 from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
@@ -20,6 +20,24 @@ from core.subroformer import _vocals
 
 
 class QualityRouteTests(unittest.TestCase):
+    def test_bass_split_needs_continuous_cycles_and_one_confirmed_attack(self):
+        wave = np.sin(2 * np.pi * 55 * np.arange(16000) / 16000)
+        line = Track("贝斯", 33, notes=[Note(33, .1, .49, 73), Note(33, .5, .9, 80)])
+        held = Candidate(33, .1, .91, .9)
+        revised, count = join_bass_ties([line], [held], wave)
+        self.assertEqual(count, 1)
+        self.assertEqual(revised[0].notes, [Note(33, .1, .9, 73)])
+        self.assertEqual(len(line.notes), 2)
+        for cues in ([], [Candidate(33, .1, .48, .9)], [held, Candidate(33, .5, .9, .1)]):
+            self.assertEqual(join_bass_ties([line], cues, wave), ([line], 0))
+        for audio in (np.zeros_like(wave), wave[:8000], np.r_[wave[:8000], -wave[8000:]],
+                      np.r_[wave[:8000], 1.5 * wave[8000:]]):
+            self.assertEqual(join_bass_ties([line], [held], audio), ([line], 0))
+        chord = Track("贝斯", 33, notes=[Note(40, .05, .6), *line.notes])
+        self.assertEqual(join_bass_ties([chord], [held], wave), ([chord], 0))
+        line.pitch_bends = [(.3, 120)]
+        self.assertEqual(join_bass_ties([line], [held], wave), ([line], 0))
+
     def test_bass_boundary_needs_anchors_and_an_empty_gap(self):
         line = Track("贝斯", 33, notes=[Note(40, 4.75, 5., 70), Note(40, 5.25, 5.5, 90)])
         cue = Candidate(45, 4.99, 5.27, .8)

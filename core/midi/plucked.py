@@ -6,19 +6,77 @@ from dataclasses import replace
 from itertools import accumulate
 from statistics import median
 
+import numpy as np
+
 from .recovery import PitchTimeline, has_onset, index_onsets
 from .schema import CanonicalNote
 
 _MIN_CONFIDENCE = .5
 
 
-def restore_bass_gaps(tracks, candidates, *, chunk_sec):
-    """只补切窗处恰好缺一音的单线贝斯，已发声的长音、休止和复音不拆。"""
+def _plain_bass(tracks):
     if len(tracks) != 1:
-        return tracks, 0
+        return None
     track = tracks[0]
     if (track.is_drum or track.default_muted or track.control_changes or track.pitch_bends
             or not 32 <= track.program < 40):
+        return None
+    return track
+
+
+def _continuous_cycles(wave, note):
+    """在 16 kHz 分轨上检查接缝两侧各 60 毫秒，重拨通常会打断相位或改变响度。"""
+    period = round(16000 / (440 * 2 ** ((note.pitch - 69) / 12)))
+    centers = round(note.start * 16000) + np.arange(-960, 961, 80)
+    if centers[0] < 2 * period or centers[-1] + period > len(wave):
+        return False
+    indices = centers[:, None] + np.arange(-period, period)
+    frames = wave[indices]
+    power = np.mean(frames ** 2, axis=1)
+    if power.min() < 1e-8 or power.max() > power.min() * 10 ** (1.4 / 10):
+        return False
+    # 每个短窗相对前一周期的残差都应比信号弱至少 15 dB。
+    residual = np.mean((frames - wave[indices - period]) ** 2, axis=1)
+    return bool(np.all(residual < power * 10 ** (-15 / 10)))
+
+
+def join_bass_ties(tracks, candidates, wave):
+    """只接回被拆开的持续低音。第二路哪怕只报出很弱的重拨也保留原谱。"""
+    track = _plain_bass(tracks)
+    if track is None or len(track.notes) < 2:
+        return tracks, 0
+    cues = sorted(candidates, key=lambda c: c.start)
+    attacks = index_onsets((c.pitch, c.start) for c in cues)
+    notes = sorted(track.notes, key=lambda n: n.start)
+    releases = list(accumulate((n.end for n in notes), max))
+    result = [notes[0]]
+    for i, note in enumerate(notes[1:], 1):
+        left = result[-1]
+        result.append(note)
+        if (left.pitch != note.pitch or not 28 <= note.pitch <= 62
+                or not 0 <= note.start - left.end <= .035
+                or left.end - left.start < .15 or note.end - note.start < .12
+                or has_onset(attacks, note, .07)):
+            continue
+        # 接缝窗口内还有别的音时，周期可能属于另一根弦。
+        if ((i > 1 and releases[i - 2] > note.start - .06)
+                or (i + 1 < len(notes) and notes[i + 1].start < note.start + .06)):
+            continue
+        lo = bisect_left(cues, left.start - .06, key=lambda c: c.start)
+        hi = bisect_right(cues, left.start + .06, key=lambda c: c.start)
+        held = any(c.pitch == left.pitch and c.confidence >= _MIN_CONFIDENCE
+                   and c.end > note.start + .08 for c in cues[lo:hi])
+        if held and _continuous_cycles(wave, note):
+            result[-2:] = [replace(left, end=note.end)]
+    if len(result) == len(notes):
+        return tracks, 0
+    return [replace(track, notes=result)], len(notes) - len(result)
+
+
+def restore_bass_gaps(tracks, candidates, *, chunk_sec):
+    """只补切窗处恰好缺一音的单线贝斯，已发声的长音、休止和复音不拆。"""
+    track = _plain_bass(tracks)
+    if track is None:
         return tracks, 0
     notes = sorted(track.notes, key=lambda n: n.start)
     releases = list(accumulate((n.end for n in notes), max))

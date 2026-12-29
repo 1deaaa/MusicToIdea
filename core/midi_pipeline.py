@@ -1763,7 +1763,7 @@ def transcribe_muscriptor(
     # 拨弦分轨在归轨与去重完成后再校准释放时间，避免旧的延音规则二次覆盖。
     if prof_low in ("guitar", "bass") and cleaned_tracks and is_cuda and torch.cuda.is_bf16_supported():
         from core.midi.mix_evidence import detect_candidates
-        from core.midi.plucked import align_offsets, restore_bass_gaps, restore_guitar_repeats
+        from core.midi.plucked import align_offsets, join_bass_ties, restore_bass_gaps, restore_guitar_repeats
 
         evidence = get_model_status("dettato_notes", models_dir)
         if evidence.is_ready:
@@ -1784,6 +1784,9 @@ def transcribe_muscriptor(
                     )
                     if added and log_cb:
                         log_cb(f"    [贝斯] 补回切窗处 {added} 个漏音")
+                    cleaned_tracks, joined = join_bass_ties(cleaned_tracks, candidates, wave_16k)
+                    if joined and log_cb:
+                        log_cb(f"    [贝斯] 接回 {joined} 处被拆开的持续音")
             except (OSError, ImportError, RuntimeError, ValueError) as exc:
                 if log_cb:
                     log_cb(f"    [Dettato] 保留原有拨弦音尾：{exc}")

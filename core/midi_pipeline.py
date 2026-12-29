@@ -2029,7 +2029,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 log_cb("    [合成器] 将伴奏中误归合唱的主奏与铺底分轨")
             tracks = revised
             if palette.mode == "auto":
-                from core.midi.score_fusion import restore_string_unisons
+                from core.midi.score_fusion import restore_string_line, restore_string_unisons
                 from core.midi.voice_review import review as review_voices
                 from core.midi.wind_fusion import restore_brass_chords, restore_sax_descent
 
@@ -2045,6 +2045,13 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                     count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
                     log_cb(f"    [弦乐] 接回合谱时与钢琴或吉他同音的 {count} 个弦乐音")
                 tracks = revised
+                other_path = paths.get("other")
+                if other_path and Path(other_path).is_file():
+                    revised = restore_string_line(tracks, mix, sketch, lambda: load(other_path))
+                    if log_cb and revised is not tracks:
+                        count = sum(len(t.notes) for t in revised) - sum(len(t.notes) for t in tracks)
+                        log_cb(f"    [弦乐] 根据伴奏分轨的持续谐波接回 {count} 个长音")
+                    tracks = revised
                 revised = restore_brass_chords(tracks, original, sketch, records.get("held", ()))
                 if log_cb and revised is not tracks:
                     log_cb("    [铜管] 将错分到键盘的短句并回原有铜管轨")

@@ -104,20 +104,20 @@ def _recover_strings(tracks, mix, load_guide):
                                    role="recovered", source_engine="consensus")]
 
 
+def _string_section(t):
+    return (t.role == "other" and t.program in (48, 49) and t.notes
+            and not t.is_drum and not t.default_muted and not t.pitch_bends and not t.control_changes)
+
+
 def restore_string_unisons(tracks, original, merged, sketch):
     """分轨和速写都听到了弦乐时，找回与钢琴或吉他同音、合谱时丢掉的弦乐。"""
-
-    def section(t):
-        return (t.role == "other" and t.program in (48, 49) and t.notes
-                and not t.is_drum and not t.default_muted and not t.pitch_bends and not t.control_changes)
-
     active = [t for t in tracks if t.notes and not t.is_drum and not t.default_muted]
     unisons = index_onsets(
         (n.pitch, n.start) for t in active
         if (t.role == "piano" and t.program < 8) or (t.role == "guitar" and 24 <= t.program < 32)
         for n in t.notes
     )
-    if not unisons or not any(section(t) for t in active):
+    if not unisons or not any(_string_section(t) for t in active):
         return tracks
     guide = [n for t in sketch if not t.is_drum and not t.default_muted
              and t.program in _SUSTAINED_STRINGS for n in t.notes]
@@ -129,10 +129,10 @@ def restore_string_unisons(tracks, original, merged, sketch):
                              and 40 <= t.program < 56 for n in t.notes)
     added = []
     for i, t in enumerate(tracks):
-        if not section(t):
+        if not _string_section(t):
             continue
         # 只接回原来就有的音，不能靠速写单独加一层弦乐。
-        source = [n for s in original if section(s) and (s.program, s.name) == (t.program, t.name)
+        source = [n for s in original if _string_section(s) and (s.program, s.name) == (t.program, t.name)
                   for n in s.notes]
         pairs = pair_onsets(source, guide, .08)
         notes = sorted(t.notes, key=lambda n: n.start)
@@ -164,6 +164,70 @@ def restore_string_unisons(tracks, original, merged, sketch):
     for i, notes in by_track.items():
         combined = sorted([*tracks[i].notes, *notes], key=lambda n: (n.start, n.pitch))
         result[i] = replace(tracks[i], notes=combined)
+    return result
+
+
+def _audible_string_gap(wave, note, sounding):
+    """在 16 kHz 伴奏里检查空缺帧。基音与两条泛音必须同时突出且靠近目标音高。"""
+    import numpy as np
+
+    times = np.arange(note.start + .04, note.end - .04, .025)
+    required = max(5, .12 * len(times))
+    free = [t for t in times if not sounding.overlaps(note.pitch, t - .02, t + .02)]
+    if len(free) < required:
+        return False
+    centers = np.rint(np.asarray(free) * 16000).astype(int)
+    if centers[0] < 640 or centers[-1] + 640 > len(wave):
+        return False
+    f0 = 440 * 2 ** ((note.pitch - 69) / 12)
+    partials = np.arange(1, 4)
+    bins = np.rint(f0 * partials * 2048 / 16000).astype(int)
+    if bins[-1] + 4 > 1024:
+        return False
+    frames = wave[centers[:, None] + np.arange(-640, 640)]
+    spectrum = abs(np.fft.rfft(frames * np.hanning(1280), 2048))
+    bands = spectrum[:, bins[:, None] + np.arange(-4, 5)]
+    peaks = bands.max(axis=2)
+    tuned = (abs(bands.argmax(axis=2) - 4) <= 2 * partials).all(axis=1)
+    power = (bands ** 2).sum(axis=(1, 2))
+    clear = (power > 5) & (power >= .35 * (spectrum ** 2).sum(axis=1))
+    return np.count_nonzero(tuned & clear & (peaks.min(axis=1) > .1 * peaks.max(axis=1))) >= required
+
+
+def restore_string_line(tracks, mix, sketch, load_other):
+    """只接回反复漏掉的弦乐组长音，避开速写里另有独奏弦乐的编制。"""
+    guides = [t for t in sketch if t.notes and not t.is_drum and not t.default_muted
+              and t.program in _SUSTAINED_STRINGS]
+    if len(guides) != 1 or guides[0].program < 44:
+        return tracks
+    guide = guides[0].notes
+    targets = [i for i, t in enumerate(tracks) if _string_section(t)]
+    if not targets:
+        return tracks
+    index = max(targets, key=lambda i: len(tracks[i].notes))
+    target = tracks[index]
+    if len(pair_onsets(target.notes, guide, .08)) < 12:
+        return tracks
+    # 已暂存的弦乐也占位。钢琴或吉他可以同起，须有一段总谱未覆盖的持续音。
+    strings = PitchTimeline(n for t in tracks if not t.is_drum and 40 <= t.program < 56 for n in t.notes)
+    matched = (guide[i] for i in pair_onsets(guide, mix, .08))
+    candidates = [n for n in matched if 48 <= n.pitch <= 94 and n.end - n.start >= .30
+                  and not strings.overlaps(n.pitch, n.start - .03, n.end + .03)]
+    if len(candidates) < 6:
+        return tracks
+    sounding = PitchTimeline(n for t in tracks if not t.is_drum and not t.default_muted for n in t.notes)
+    wave = load_other()
+    ends = {}
+    added = []
+    for n in sorted(candidates, key=lambda n: (n.start, -n.end)):
+        if n.start < ends.get(n.pitch, 0.) or not _audible_string_gap(wave, n, sounding):
+            continue
+        added.append(replace(n, velocity=recovered_velocity(n, target.program, True, crossing=True)))
+        ends[n.pitch] = n.end + .025
+    if len(added) < 6 or len({n.pitch for n in added}) < 3:
+        return tracks
+    result = list(tracks)
+    result[index] = replace(target, notes=sorted(target.notes + added, key=lambda n: (n.start, n.pitch)))
     return result
 
 

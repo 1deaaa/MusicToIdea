@@ -9,7 +9,7 @@ from core.midi.instrumentation import Palette
 from core.midi.schema import CanonicalCC
 from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
-from core.midi.score_fusion import fuse_score, restore_string_unisons
+from core.midi.score_fusion import fuse_score, restore_string_line, restore_string_unisons
 from core.midi.wind_fusion import (
     _split_sax_line,
     complete_brass,
@@ -19,6 +19,43 @@ from core.midi.wind_fusion import (
     restore_sax_descent,
     restore_woodwind_phrases,
 )
+
+
+class StringLineTests(unittest.TestCase):
+    def setUp(self):
+        import numpy as np
+
+        anchors = [Note(65 + i % 3, i / 4, i / 4 + .2) for i in range(12)]
+        self.tracks = [Track("弦乐组", 48, notes=anchors)]
+        self.missing = [Note(72 + i % 3, 4 + i, 4.8 + i, 88) for i in range(6)]
+        self.guide = [Track("速写", 50, notes=anchors + self.missing)]
+        self.wave = np.zeros(11 * 16000)
+        for n in self.missing:
+            phase = 2 * np.pi * 440 * 2 ** ((n.pitch - 69) / 12) * np.arange(12800) / 16000
+            start = int(n.start * 16000)
+            self.wave[start:start + len(phase)] = .1 * sum(np.sin(j * phase) for j in (1, 2, 3))
+
+    def test_returns_only_when_the_stem_covers_repeated_gaps(self):
+        piano = Track("钢琴", 0, notes=[replace(n, end=n.start + .2) for n in self.missing])
+        tracks = self.tracks + [piano]
+        after = restore_string_line(tracks, self.missing, self.guide, lambda: self.wave)
+        self.assertIs(after[1], piano)
+        self.assertEqual(after[0].notes[12:], [replace(n, velocity=50) for n in self.missing])
+        for before, wave in ((after, self.wave), (tracks, self.wave * 0),
+                             (self.tracks + [replace(piano, notes=self.missing)], self.wave)):
+            self.assertIs(restore_string_line(before, self.missing, self.guide, lambda: wave), before)
+
+    def test_skip_without_consensus_or_when_part_is_protected(self):
+        load = Mock()
+        for target, mix, guide in (
+            (self.tracks, [], self.guide),
+            (self.tracks, self.missing, [replace(self.guide[0], program=40)]),
+            ([replace(self.tracks[0], pitch_bends=[(0, 1)])], self.missing, self.guide),
+            (self.tracks + [Track("静音", 48, notes=self.missing, default_muted=True)],
+             self.missing, self.guide),
+        ):
+            self.assertIs(restore_string_line(target, mix, guide, load), target)
+        load.assert_not_called()
 
 
 class StringUnisonTests(unittest.TestCase):

@@ -210,7 +210,36 @@ def _bass_unisons(v, piano, bass_tracks, offset):
             yield key, low
 
 
-def _block(v, model, conservative, piano_tracks):
+_WEAK_TRACK_RATIO = .62
+
+
+def _unsupported_layers(v, weak, other_tracks):
+    """伴奏中的合唱和铺底音色常成批误触。先核实整组，再逐音保护长音与叠奏。"""
+    b, guide, raw = v["b"], v["g"], v["raw"]
+    for track in other_tracks:
+        ids = np.flatnonzero(b[:, 4] == track)
+        if len(ids) < 6 or weak[ids].mean() <= _WEAK_TRACK_RATIO:
+            continue
+        gm = int(b[ids[0], 3])
+        if not (52 <= gm <= 54 or gm // 8 == 11):
+            continue
+        if np.any(guide[:, 3] // 8 == gm // 8):
+            continue
+        unsupported = []
+        for i in ids[weak[ids]]:
+            start, pitch, end = b[i, :3]
+            # 持续的同音即使起音不齐也算支持。保留独奏和没有伴奏接替的空隙。
+            if any(np.any((lane[:, 1] == pitch) & (lane[:, 0] < max(end + .02, start + .10))
+                          & (lane[:, 2] > start - .10)) for lane in (guide, raw)):
+                continue
+            if np.any(~weak & (b[:, 4] != track) & (b[:, 0] <= start) & (b[:, 2] > start)):
+                unsupported.append(i)
+        # 单一持续音被拆成多次触键时，两个转谱器都可能漏掉中间的起音。
+        if len(unsupported) >= 6 and max(Counter(b[unsupported, 1]).values()) * 2 <= len(unsupported):
+            yield from unsupported
+
+
+def _block(v, model, conservative, piano_tracks, other_tracks=()):
     b, c = v["b"], v["c"]
     n = len(b)
     p, t, timing, (alt, q), phrase = model.predict(v)
@@ -235,15 +264,18 @@ def _block(v, model, conservative, piano_tracks):
         out[:, 2] = alt[np.arange(n), ix]
         out[:, 0] = np.maximum(0, b[:, 0] + shifts[:n])
         out[:, 2] = np.maximum(out[:, 2], out[:, 0] + 0.01)
-        hidden = (
+        weak = (
             (p[:n].max(1) < 0.2)
             & (t[np.arange(n), f[:n]] < 0.25)
             & (f[:n] != 4)
             & ~np.isin(b[:, 4], list(changed))
         )
-        if phrase is not None:
+        if phrase is None:
+            hidden = weak
+        else:
             # 音色样本较少的乐器不做自动静音。换色与静音互斥。
-            hidden &= np.isin(f[:n], [0, 3, 6]) & (out[:, 3] == b[:, 3])
+            weak &= out[:, 3] == b[:, 3]
+            hidden = weak & np.isin(f[:n], [0, 3, 6])
             # 专用钢琴分轨与其他伴奏中的钢琴不能共用同一静音策略。
             piano_count = np.count_nonzero(v["g"][:, 3] // 8 == 0)
             for track in piano_tracks:
@@ -259,11 +291,12 @@ def _block(v, model, conservative, piano_tracks):
         # 模型可能不认识整个音色。即将静音过半时，保留原声确认的演奏。
         for track in np.unique(b[:, 4]):
             ids = b[:, 4] == track
-            if phrase is not None and hidden[ids].mean() > 0.62:
+            if phrase is not None and hidden[ids].mean() > _WEAK_TRACK_RATIO:
                 hidden[ids] = False
             elif phrase is None and hidden[ids].mean() > 0.5:
                 hidden[ids] &= v["x"][:n, 21][ids] == 0
         if phrase is not None:
+            hidden[list(_unsupported_layers(v, weak, other_tracks))] = True
             _protect_sustains(b, out, hidden)
     additions = list(
         _additions(
@@ -438,6 +471,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     extra = defaultdict(list)
     moved = defaultdict(list)
     piano_tracks = [i for i, track in enumerate(tracks) if track.role == "piano"]
+    other_tracks = [i for i, track in enumerate(tracks) if track.role == "other"]
     piano = reviewable_piano(tracks)
     bass_tracks = [i for i, t in enumerate(tracks)
                    if t.role == "bass" and not t.is_drum and not _expressive(t)]
@@ -462,7 +496,9 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         v = candidates(b, g, m)
         try:
             acoustic(v, paths, offset)
-            out, mask, programs, added, scores = _block(v, model, conservative, piano_tracks)
+            out, mask, programs, added, scores = _block(
+                v, model, conservative, piano_tracks, other_tracks
+            )
             if missing_winds and not conservative and model.phrase is not None:
                 c = v["c"]
                 missing = np.isin(c[:, 3] // 8, list(missing_winds))

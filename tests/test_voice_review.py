@@ -11,7 +11,9 @@ from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import keep_wind_octaves, phrase_programs
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
-from core.midi.voice_review.refine import _additions, _missing_winds, _resolve_programs, refine
+from core.midi.voice_review.refine import (
+    _additions, _missing_winds, _resolve_programs, _unsupported_layers, refine,
+)
 
 
 class RepeatedPitchTests(unittest.TestCase):
@@ -90,6 +92,23 @@ class WindProgramTests(unittest.TestCase):
         self.assertFalse(_resolve_programs(votes, [sax], [guide]))
         trumpet.notes.append(phrase[0])
         self.assertFalse(_resolve_programs(votes, tracks, [guide]))
+
+
+class LayerTests(unittest.TestCase):
+    def test_keeps_solo_held_notes_unisons_and_repeated_tone(self):
+        # 第一个音独奏，第二个已在原声延续，第三个有速写同音。
+        b = np.array([[i, 60 + i, i + .3, 52, 0, 90] for i in range(9)]
+                     + [[.5, 48, 10, 32, 1, 70]])
+        weak = b[:, 4] == 0
+        v = dict(b=b, raw=np.array([[.1, 61, 1.2, .7]]),
+                 g=np.array([[2, 62, 2.4, 24, 0, 70]]))
+        self.assertEqual(list(_unsupported_layers(v, weak, [0])), list(range(3, 9)))
+        self.assertFalse(list(_unsupported_layers(v, weak, [1])))
+        v["g"][0, 3] = 52
+        self.assertFalse(list(_unsupported_layers(v, weak, [0])))
+        v["g"][0, 3] = 24
+        b[3:7, 1] = 63
+        self.assertFalse(list(_unsupported_layers(v, weak, [0])))
 
 
 class BassUnisonTests(unittest.TestCase):

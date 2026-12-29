@@ -1,14 +1,60 @@
-"""校准拨弦音尾，从吉他分轨中找回连续重拨和扫弦缺音。"""
+"""校准拨弦音尾，复核吉他重拨、扫弦缺音与贝斯切窗漏音。"""
 
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import replace
+from itertools import accumulate
 from statistics import median
 
 from .recovery import PitchTimeline, has_onset, index_onsets
 from .schema import CanonicalNote
 
 _MIN_CONFIDENCE = .5
+
+
+def restore_bass_gaps(tracks, candidates, *, chunk_sec):
+    """只补切窗处恰好缺一音的单线贝斯，已发声的长音、休止和复音不拆。"""
+    if len(tracks) != 1:
+        return tracks, 0
+    track = tracks[0]
+    if (track.is_drum or track.default_muted or track.control_changes or track.pitch_bends
+            or not 32 <= track.program < 40):
+        return tracks, 0
+    notes = sorted(track.notes, key=lambda n: n.start)
+    releases = list(accumulate((n.end for n in notes), max))
+    cues = [c for c in candidates if c.confidence >= _MIN_CONFIDENCE]
+    evidence = index_onsets((c.pitch, c.start) for c in cues)
+    boundaries = defaultdict(list)
+    for cue in cues:
+        cut = round(cue.start / chunk_sec) * chunk_sec
+        if cut > 0 and abs(cue.start - cut) <= .07:
+            boundaries[cut].append(cue)
+    extra = []
+    for group in boundaries.values():
+        # 同一切点出现多个音高时不猜测根音。
+        if len(group) != 1:
+            continue
+        cue = group[0]
+        if cue.confidence < .65 or not 28 <= cue.pitch <= 62:
+            continue
+        j = bisect_left(notes, cue.start, key=lambda n: n.start)
+        if not 0 < j < len(notes):
+            continue
+        left, right = notes[j - 1], notes[j]
+        if not (.08 <= cue.start - left.start and .10 <= right.start - cue.start <= .65
+                and -.035 <= cue.start - left.end <= .10 and abs(cue.end - right.start) <= .085):
+            continue
+        if not (has_onset(evidence, left, .05) or has_onset(evidence, right, .05)):
+            continue
+        start = max(left.end, cue.start)
+        end = min(right.start, cue.end)
+        if end - start < .08 or releases[j - 1] > start:
+            continue
+        velocity = round((left.velocity + right.velocity) / 2)
+        extra.append(CanonicalNote(cue.pitch, start, end, velocity))
+    if not extra:
+        return tracks, 0
+    return [replace(track, notes=sorted(notes + extra, key=lambda n: n.start))], len(extra)
 
 
 def _strums(tracks):

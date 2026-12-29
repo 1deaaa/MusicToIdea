@@ -1145,10 +1145,13 @@ def _prepare_muscriptor_audio_agc(
     return out
 
 
+_MUSCRIPTOR_CHUNK_SEC = 5.0
+
+
 def _stitch_chunk_boundary_ties(
     track: CanonicalTrack,
     *,
-    chunk_sec: float = 5.0,
+    chunk_sec: float = _MUSCRIPTOR_CHUNK_SEC,
     boundary_tol_sec: float = 0.055,
     max_gap_sec: float = 0.075,
     attacks: Optional[set[int]] = None,
@@ -1251,7 +1254,7 @@ def _iter_muscriptor_events_guarded(
     from muscriptor.tokenizer.mt3 import instrument_group_from_names
 
     sr = 16000
-    seg_dur = 5.0
+    seg_dur = _MUSCRIPTOR_CHUNK_SEC
     seg_samples = int(seg_dur * sr)
     wav_t = torch.from_numpy(wave_agc_16k).float().unsqueeze(0)
     total_samples = int(wav_t.shape[-1])
@@ -1758,7 +1761,7 @@ def transcribe_muscriptor(
     # 拨弦分轨在归轨与去重完成后再校准释放时间，避免旧的延音规则二次覆盖。
     if prof_low in ("guitar", "bass") and cleaned_tracks and is_cuda and torch.cuda.is_bf16_supported():
         from core.midi.mix_evidence import detect_candidates
-        from core.midi.plucked import align_offsets, restore_guitar_repeats
+        from core.midi.plucked import align_offsets, restore_bass_gaps, restore_guitar_repeats
 
         evidence = get_model_status("dettato_notes", models_dir)
         if evidence.is_ready:
@@ -1773,6 +1776,12 @@ def transcribe_muscriptor(
                         reference_mix_path.guitar_cues[Path(audio_path)] = tuple(candidates)
                     if added and log_cb:
                         log_cb(f"    [吉他] 补回 {added} 个重拨或扫弦漏音")
+                else:
+                    cleaned_tracks, added = restore_bass_gaps(
+                        cleaned_tracks, candidates, chunk_sec=_MUSCRIPTOR_CHUNK_SEC
+                    )
+                    if added and log_cb:
+                        log_cb(f"    [贝斯] 补回切窗处 {added} 个漏音")
             except (OSError, ImportError, RuntimeError, ValueError) as exc:
                 if log_cb:
                     log_cb(f"    [Dettato] 保留原有拨弦音尾：{exc}")

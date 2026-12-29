@@ -11,7 +11,7 @@ import numpy as np
 from core.midi.choir import audible_candidates
 from core.midi.mix_evidence import Candidate
 from core.midi.percussion import refine_hats
-from core.midi.plucked import align_offsets, restore_guitar_repeats
+from core.midi.plucked import align_offsets, restore_bass_gaps, restore_guitar_repeats
 from core.midi.schema import CanonicalCC
 from core.midi.schema import CanonicalNote as Note
 from core.midi.schema import CanonicalTrack as Track
@@ -20,6 +20,21 @@ from core.subroformer import _vocals
 
 
 class QualityRouteTests(unittest.TestCase):
+    def test_bass_boundary_needs_anchors_and_an_empty_gap(self):
+        line = Track("贝斯", 33, notes=[Note(40, 4.75, 5., 70), Note(40, 5.25, 5.5, 90)])
+        cue = Candidate(45, 4.99, 5.27, .8)
+        anchor = Candidate(40, 4.76, 5., .8)
+        cues = [cue, anchor]
+        revised, count = restore_bass_gaps([line], cues, chunk_sec=5.)
+        self.assertEqual(count, 1)
+        self.assertEqual(revised[0].notes[1], Note(45, 5., 5.25, 80))
+        self.assertEqual(len(line.notes), 2)
+        held = Track("贝斯", 33, notes=[Note(42, 4.5, 5.2), *line.notes])
+        for tracks, candidates in ((revised, cues), ([held], cues), ([line], [cue]),
+                                   ([line], [*cues, Candidate(33, 5., 5.25, .7)])):
+            self.assertEqual(restore_bass_gaps(tracks, candidates, chunk_sec=5.), (tracks, 0))
+        self.assertEqual(restore_bass_gaps([line], cues, chunk_sec=6.), ([line], 0))
+
     def test_guitar_strum_needs_two_original_voicings_and_one_missing_note(self):
         def chord(t, keys):
             return [Note(p, t, t + .3, 70 + i * 10) for i, p in enumerate(keys)]

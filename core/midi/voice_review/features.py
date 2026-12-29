@@ -47,10 +47,15 @@ def align(a, b, tol=0.07):
     return pairs
 
 
-def spectrum(x, s):
-    x = x.mean(1)
+def _mono_16k(x, s):
+    if s == 16000 and x.shape[1] == 1:
+        return x[:, 0]
     g = math.gcd(s, 16000)
-    x = resample_poly(x, 16000 // g, s // g)
+    return resample_poly(x.mean(1), 16000 // g, s // g)
+
+
+def spectrum(x, s):
+    x = _mono_16k(x, s)
     x = np.pad(x, (640, 640))
     frames = np.lib.stride_tricks.sliding_window_view(x, 1280)[::160]
     freq = (
@@ -135,8 +140,7 @@ def stereo_view(x, s, c):
 
 def flux(x, s, u):
     rate = 16000
-    z = math.gcd(rate, s)
-    x = resample_poly(x.mean(1), rate // z, s // z)
+    x = _mono_16k(x, s)
     frames = np.lib.stride_tricks.sliding_window_view(np.pad(x, (400, 400)), 800)[::64]
     spec = abs(rfft(frames * np.hanning(800).astype(np.float32), n=1024))
     bands = np.stack(
@@ -181,10 +185,14 @@ def acoustic(v, paths, offset):
             raise ValueError(f"第 {offset} 秒没有音频数据 {f}")
         if not j:
             v["tone"] = stereo_view(x, s, u)
-        lanes.append(sound(x, s, u))
+        # 频谱、起音和钢琴松键判断共用同一段单声道采样。
+        mono = _mono_16k(x, s)
+        if j == 1:
+            v["piano_wave"] = mono
+        lanes.append(sound(mono[:, None], 16000, u))
         subset = idx == j if j else idx >= 0
         if subset.any():
-            out[subset, int(j > 0)] = flux(x, s, u[subset])
+            out[subset, int(j > 0)] = flux(mono[:, None], 16000, u[subset])
     v["a"] = np.stack(lanes, 1)
     v["attack"] = out
     v["x"] = meta(v)

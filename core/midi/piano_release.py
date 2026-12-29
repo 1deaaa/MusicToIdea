@@ -53,7 +53,7 @@ def _release_candidates(notes, mix, guide):
             yield i, end
 
 
-def _supported_release(wave, note, end):
+def supported_release(wave, note, end):
     # 16 kHz 单声道。只取起音与音尾的短窗，内存与全曲长度无关。
     shorten = end < note.end
     if shorten:
@@ -64,7 +64,7 @@ def _supported_release(wave, note, end):
         start = round(note.start * 16000)
         stop = round(end * 16000)
         centers = np.r_[start + np.arange(13) * 160, stop + np.arange(-6, 0) * 160]
-    if centers[0] < 640 or centers[-1] + 640 > len(wave):
+    if centers.min() < 640 or centers.max() + 640 > len(wave):
         return False
     frames = wave[centers[:, None] + np.arange(-640, 640)]
     spectrum = abs(np.fft.rfft(frames * np.hanning(1280), n=2048))
@@ -119,7 +119,7 @@ def repair_piano_releases(tracks, mix, sketch, palette, load_piano):
     wave = load_piano()
     if wave is None:
         return tracks
-    changed = {i: end for i, end in candidates if _supported_release(wave, notes[i], end)}
+    changed = {i: end for i, end in candidates if supported_release(wave, notes[i], end)}
     # 单次渐弱也会满足衰减条件。收短前确认本轨至少三次出现同类短奏，和弦只算一次。
     attacks = sorted(notes[i].start for i, end in changed.items() if end < notes[i].end)
     if sum(t - s > .06 for s, t in zip(attacks, attacks[1:])) < 2:

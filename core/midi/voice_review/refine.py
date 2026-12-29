@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from ..accompaniment import pair_onsets
-from ..piano_release import reviewable_piano
+from ..piano_release import reviewable_piano, supported_release
 from ..recovery import PitchTimeline, has_onset, recovered_velocity
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import connect_wind_chords, reconnect
@@ -242,7 +242,19 @@ def _unsupported_layers(v, weak, other_tracks):
             yield from unsupported
 
 
-def _block(v, model, conservative, piano_tracks, other_tracks=()):
+def _extend_piano(out, ends, wave, piano, offset):
+    """只延长模型选中、且钢琴分轨直到新音尾仍有谐波支撑的专轨音符。"""
+    track, pedals = piano
+    for i in np.flatnonzero((out[:, 4] == track) & (ends - out[:, 2] >= .04)):
+        note = _note(out[i], 0)
+        if any(note.start + offset < stop and ends[i] + offset > start for start, stop in pedals):
+            continue
+        # 候选音尾已受同音连击约束。跨窗时缺少末尾采样，保留原音。
+        if supported_release(wave, note, ends[i]):
+            out[i, 2] = ends[i]
+
+
+def _block(v, model, conservative, piano_tracks, other_tracks=(), piano=None, offset=0):
     b, c = v["b"], v["c"]
     n = len(b)
     p, t, timing, (alt, q), phrase = model.predict(v)
@@ -254,6 +266,10 @@ def _block(v, model, conservative, piano_tracks, other_tracks=()):
     out = b.copy()
     shifts = np.zeros(len(f)) if conservative else _shifts(b, timing, f)
     hidden = np.zeros(n, dtype=bool)
+    ix = (q - [0, 0.24, 0.24]).argmax(1)
+    ends = alt[np.arange(n), ix]
+    if conservative and piano is not None and phrase is not None:
+        _extend_piano(out, ends, v["piano_wave"], piano, offset)
     if not conservative:
         if phrase is not None:
             candidates_by_note = phrase_programs(b, v["g"], p, t, phrase)
@@ -265,8 +281,7 @@ def _block(v, model, conservative, piano_tracks, other_tracks=()):
             if np.count_nonzero(f[:n] == 3) <= 20:
                 local &= candidates_by_note // 8 != 3
             out[local, 3] = candidates_by_note[local]
-        ix = (q - [0, 0.24, 0.24]).argmax(1)
-        out[:, 2] = alt[np.arange(n), ix]
+        out[:, 2] = ends
         out[:, 0] = np.maximum(0, b[:, 0] + shifts[:n])
         out[:, 2] = np.maximum(out[:, 2], out[:, 0] + 0.01)
         weak = (
@@ -480,7 +495,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     piano = reviewable_piano(tracks)
     bass_tracks = [i for i, t in enumerate(tracks)
                    if t.role == "bass" and not t.is_drum and not _expressive(t)]
-    rebalanced = set()
+    revised_tracks = set()
     guitar = (_guitar_support(baseline, tracks, guitar_cues)
               if guitar_cues and model.phrase is not None and not conservative else None)
     decisions = defaultdict(set)
@@ -502,7 +517,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         try:
             acoustic(v, paths, offset)
             out, mask, programs, added, scores = _block(
-                v, model, conservative, piano_tracks, other_tracks
+                v, model, conservative, piano_tracks, other_tracks, piano, offset
             )
             if missing_winds and not conservative and model.phrase is not None:
                 c = v["c"]
@@ -517,7 +532,9 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
                 power = velocity**4 + min(velocity, b[key, 5])**4
                 out[low, 5] = min(127, round(power**0.25))
                 mask[key] = True
-                rebalanced.update((int(b[key, 4]), int(b[low, 4])))
+                revised_tracks.update((int(b[key, 4]), int(b[low, 4])))
+            if conservative:
+                revised_tracks.update(out[out[:, 2] != b[:, 2], 4].astype(int))
             if guitar is not None and mask.any():
                 start = np.searchsorted(baseline[:, 0], offset)
                 _protect_guitar_phrase(b, mask, guitar[start:start + len(b)])
@@ -541,8 +558,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     result = list(tracks)
     for i in sorted(decisions):
         t = tracks[i]
-        if conservative and i in rebalanced:
-            # 保守模式只重分配同音，不执行全轨收尾。
+        if conservative and i in revised_tracks:
             result[i] = replace(t, notes=kept[i])
         elif not conservative:
             result[i] = replace(t, notes=_ordered(kept[i]))

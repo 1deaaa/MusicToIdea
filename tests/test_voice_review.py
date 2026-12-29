@@ -12,8 +12,28 @@ from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
-    _additions, _missing_winds, _resolve_programs, _unsupported_layers, refine,
+    _additions, _extend_piano, _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
+
+
+class PianoTailTests(unittest.TestCase):
+    def test_extension_needs_audible_piano_and_respects_pedals_and_window(self):
+        wave = np.sin(2 * np.pi * 440 * np.arange(32000) / 16000)
+        notes = np.array([
+            [.10, 69, .20, 0, 2, 75],  # 唯一可延长的专轨音
+            [.10, 69, .20, 0, 3, 75],  # 其他轨的钢琴音色
+            [.50, 69, .60, 0, 2, 75],  # 延长部分撞上弱音踏板
+            [1.0, 69, 1.4, 0, 2, 75],  # 模型建议提前收尾
+            [1.8, 69, 1.9, 0, 2, 75],  # 跨出当前采样窗口
+        ])
+        ends = np.array([.4, .4, .9, 1.1, 2.2])
+        piano = (2, [(30.7, 30.8)])
+        result = notes.copy()
+        _extend_piano(result, ends, np.zeros_like(wave), piano, 30)
+        np.testing.assert_array_equal(result, notes)
+        _extend_piano(result, ends, wave, piano, 30)
+        notes[0, 2] = .4
+        np.testing.assert_array_equal(result, notes)
 
 
 class RepeatedPitchTests(unittest.TestCase):

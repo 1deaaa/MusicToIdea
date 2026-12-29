@@ -201,16 +201,19 @@ class MixDynamicsTests(unittest.TestCase):
     def test_only_relative_differences_in_aligned_recordings(self):
         score = np.repeat([0.2, 1.0, 0.2, 1.0], 100)
         audio = score * np.repeat([0.25, 4.0, 1.0, 1.0], 100)
-        gain = mix._relative_gain(audio, score)
-        self.assertLess(gain[50], 1)
-        self.assertGreater(gain[150], 1)
-        self.assertLessEqual(np.max(abs(40 * np.log10(gain))), 3.601)
+        gains = mix._relative_gains(audio, score)
+        long, short = gains
+        self.assertLess(short[50], long[50])
+        self.assertLess(long[50], 1)
+        self.assertGreater(short[150], long[150])
+        self.assertGreater(long[150], 1)
+        self.assertLessEqual(np.max(abs(40 * np.log10(gains))), 3.601)
         burst = audio.copy()
         burst[140:170] *= 30
-        self.assertAlmostEqual(40 * np.log10(mix._relative_gain(burst, score)[155]), 3.6)
-        np.testing.assert_allclose(gain, mix._relative_gain(audio * 0.1, score))
-        self.assertIsNone(mix._relative_gain(audio[::-1], score))
-        self.assertIsNone(mix._relative_gain(np.ones_like(audio), score))
+        np.testing.assert_allclose(40 * np.log10(mix._relative_gains(burst, score)[:, 155]), 3.6)
+        np.testing.assert_allclose(gains, mix._relative_gains(audio * 0.1, score))
+        self.assertIsNone(mix._relative_gains(audio[::-1], score))
+        self.assertIsNone(mix._relative_gains(np.ones_like(audio), score))
 
     def test_preserve_performance_and_protected_parts(self):
         notes = [CanonicalNote(60, i / 5, i / 5 + 0.15, 90) for i in range(80)]
@@ -229,9 +232,12 @@ class MixDynamicsTests(unittest.TestCase):
         tracks = [piano, kit, *protected]
         with (
             patch.object(mix, "_recording_power", return_value=np.ones(800)),
-            patch.object(mix, "_relative_gain", return_value=np.full(800, 1.1)),
+            patch.object(mix, "_relative_gains", return_value=np.repeat([[1.], [1.1]], 800, axis=1)),
         ):
             after = mix.balance_mix_dynamics(tracks, Path("mix.wav"))
+            held = replace(piano, notes=[CanonicalNote(60, 0, end, 100) for end in (.4, .6, .8)])
+            result = mix.balance_mix_dynamics([held, *tracks], Path("mix.wav"))
+            self.assertEqual([n.velocity for n in result[0].notes], [110, 105, 100])
             solo = [piano]
             self.assertIs(mix.balance_mix_dynamics(solo, Path("mix.wav")), solo)
         self.assertEqual(after[2:], protected)

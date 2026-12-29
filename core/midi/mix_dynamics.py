@@ -9,6 +9,7 @@ import numpy as np
 from .schema import CanonicalCC, CanonicalTrack
 
 _FPS = 50
+_CONTEXT_SECONDS = .2
 _MAIN_DRUMS = (35, 36, 38, 40)
 # 三套音源回放中，等力度的低音和主鼓击通常比其他声部响。
 # 这里只估计它们在合奏中占用的功率，不直接放大这些音符。
@@ -69,7 +70,8 @@ def _score_power(tracks, frames):
     return power
 
 
-def _relative_gain(audio, score):
+def _relative_gains(audio, score):
+    """分别给出长音和短音的力度倍率。录音与谱面不一致时放弃校准。"""
     from scipy.ndimage import gaussian_filter1d
 
     # 80 ms 平滑会覆盖快琶音和鼓的瞬态。只比较两侧都确实发声的位置。
@@ -84,9 +86,13 @@ def _relative_gain(audio, score):
         return None
     diff = reference - estimate
     residual = np.where(active, diff - np.median(diff[active]), 0)
-    # 只补偿部分偏差，单次估计修正不超过 3.6 dB。
-    correction = 0.45 * np.clip(gaussian_filter1d(residual.clip(-10, 10), 1.5), -8, 8)
-    correction[~active] = 0
+    # 短音额外参考邻近约 200 ms 的持续强弱，避免只看瞬时峰值。
+    # 长音保留原力度估算，换音头的局部差异不应影响整段持续演奏。
+    residual = residual.clip(-10, 10)
+    local = .45 * gaussian_filter1d(residual, 1.5)
+    context = .35 * gaussian_filter1d(residual, _CONTEXT_SECONDS * _FPS)
+    correction = np.clip(np.stack((local, local + context)), -3.6, 3.6)
+    correction[:, ~active] = 0
     return 10 ** (correction / 40)
 
 
@@ -122,10 +128,28 @@ def balance_mix_dynamics(
     if audio is None or not np.isfinite(audio).all() or audio.max() < 1e-10:
         return tracks
     score = _score_power(active, len(audio))
-    gain = _relative_gain(audio, score)
-    if gain is None:
+    gains = _relative_gains(audio, score)
+    if gains is None:
         return tracks
-    phrase = _quiet_phrase_gain(audio, score, gain)
+    sustained, brief = [(gain, _quiet_phrase_gain(audio, score, gain)) for gain in gains]
+
+    def adjusted_velocity(note, frame):
+        stop = max(frame + 1, int(note.end * _FPS))
+
+        def scaled(curves):
+            # 若后半段已偏弱，不能按起音整段压低。
+            gain, phrase = curves
+            scale = gain[frame] * phrase[frame:stop].max()
+            return min(127, max(1, round(note.velocity * scale)))
+
+        # 随音符长度平滑过渡，避免相邻音只差一个时间格就突然换力度。
+        windows = (note.end - note.start) / (2 * _CONTEXT_SECONDS)
+        if windows <= 1:
+            return scaled(brief)
+        if windows >= 2:
+            return scaled(sustained)
+        held = scaled(sustained)
+        return round(held + (scaled(brief) - held) * (2 - windows))
 
     def adjust(track):
         if (
@@ -141,13 +165,10 @@ def balance_mix_dynamics(
         for note in track.notes:
             frame = int(note.start * _FPS)
             velocity = note.velocity
-            if 0 <= frame < len(gain) and (
+            if 0 <= frame < len(audio) and (
                 not track.is_drum or note.pitch in _MAIN_DRUMS
             ):
-                # 长音的力度同时决定尾部。若后半段已偏弱，不能按起音整段压低。
-                stop = max(frame + 1, int(note.end * _FPS))
-                scale = gain[frame] * phrase[frame:stop].max()
-                velocity = min(127, max(1, round(velocity * scale)))
+                velocity = adjusted_velocity(note, frame)
             notes.append(
                 note if velocity == note.velocity else replace(note, velocity=velocity)
             )

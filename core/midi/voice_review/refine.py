@@ -10,7 +10,7 @@ from ..piano_release import reviewable_piano, supported_release
 from ..recovery import PitchTimeline, has_onset, recovered_velocity
 from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import connect_wind_chords, reconnect
-from .features import acoustic, align, candidates
+from .features import WINDOW_SECONDS, acoustic, align, candidates
 from .phrases import fragment_programs, phrase_programs, protect_wind_lines
 from .repeats import sync_repeats
 
@@ -28,7 +28,7 @@ def _events(tracks):
 
 
 def _slice(events, offset):
-    part = events[(events[:, 0] >= offset) & (events[:, 0] < offset + 30)]
+    part = events[(events[:, 0] >= offset) & (events[:, 0] < offset + WINDOW_SECONDS)]
     part[:, [0, 2]] -= offset
     return part
 
@@ -91,9 +91,14 @@ def _resolve_programs(decisions, tracks, sketch, *, conservative=False):
     return changed
 
 
+def _timing_offsets(timing):
+    """起音模型在前后各 19 格、每格 4 ms 上的期望偏移。"""
+    return timing @ np.arange(-19, 20) / 250
+
+
 def _shifts(b, timing, families):
     # 吉他和贝斯按 4 ms 网格校时，和弦成员一起移动。
-    shifts = (timing[: len(families)] @ np.arange(-19, 20) / 250).clip(-0.032, 0.032)
+    shifts = _timing_offsets(timing[: len(families)]).clip(-0.032, 0.032)
     shifts[~np.isin(families, [3, 4])] = 0
     groups = defaultdict(list)
     for i, row in enumerate(b):
@@ -112,6 +117,51 @@ def _shifts(b, timing, families):
                     shifts[groups[row[4], b[ix, 0]]] = 0
         previous[key] = i
     return shifts
+
+
+def _attack_key(pitch, start):
+    # 消除转成窗内时间再还原时的浮点尾差，不把后来补入的邻音算成原音。
+    return int(pitch), round(float(start), 6)
+
+
+def _align_slow_attacks(track, offsets):
+    """只在一段内多个独立起音都偏晚时前移。和弦整组平移，不抢前音的时值。"""
+    notes = sorted(track.notes, key=lambda n: n.start)
+    groups = []
+    for note in notes:
+        if not groups or note.start - groups[-1][0].start > .025:
+            groups.append([])
+        groups[-1].append(note)
+    attacks = [group[0].start for group in groups]
+    shifts = [np.median([offsets.get(_attack_key(n.pitch, n.start), 0.) for n in group])
+              for group in groups]
+    windows = defaultdict(list)
+    for start, shift in zip(attacks, shifts):
+        windows[int(start // WINDOW_SECONDS)].append(shift)
+    late = {i for i, votes in windows.items() if len(votes) >= 4 and np.median(votes) <= -.015}
+    if not late:
+        return track
+
+    previous = {}
+    last = None
+    result = []
+    for group, start, shift in zip(groups, attacks, shifts):
+        advance = 0.
+        if int(start // WINDOW_SECONDS) in late and shift <= -.01:
+            advance = min(-shift, .045, start)
+            if last is not None:
+                advance = min(advance, (start - last) / 2)
+            for n in group:
+                if n.pitch in previous:
+                    advance = min(advance, n.start - previous[n.pitch])
+            # 合奏弦乐从弱到强有一段渐入。只取一半，避免清晰音头反过来抢拍。
+            if track.program == 48:
+                advance *= .5
+        for n in group:
+            previous[n.pitch] = max(previous.get(n.pitch, 0.), n.end)
+            result.append(replace(n, start=n.start - advance) if advance > 0 else n)
+        last = group[-1].start
+    return replace(track, notes=result)
 
 
 def _protect_sustains(original, revised, hidden):
@@ -386,7 +436,7 @@ def _block(v, model, conservative, piano_tracks, other_tracks=(), piano=None, of
             offset=offset,
         )
     )
-    return out, hidden, changed, additions, confidence[n:]
+    return out, hidden, changed, additions, confidence[n:], timing[:n]
 
 
 def _note(row, offset):
@@ -457,7 +507,7 @@ def _join_fragments(tracks, guide, cancel):
     if not len(notes):
         return 0
     decisions = defaultdict(set)
-    for offset in range(0, int(notes[-1, 0]) + 1, 30):
+    for offset in range(0, int(notes[-1, 0]) + 1, WINDOW_SECONDS):
         if cancel:
             cancel()
         b = _slice(notes, offset)
@@ -560,7 +610,8 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     decisions = defaultdict(set)
     missing_winds = {7, 8} - {t.program // 8 for t in tracks if not t.is_drum}
     wind_blocks = []
-    for offset in range(0, int(baseline[-1, 0]) + 1, 30):
+    slow_attacks = defaultdict(dict)
+    for offset in range(0, int(baseline[-1, 0]) + 1, WINDOW_SECONDS):
         if cancel:
             cancel()
         b = _slice(baseline, offset)
@@ -575,9 +626,15 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
         v = candidates(b, g, m)
         try:
             acoustic(v, paths, offset)
-            out, mask, programs, added, scores = _block(
+            out, mask, programs, added, scores, timing = _block(
                 v, model, conservative, piano_tracks, other_tracks, piano, offset
             )
+            # 合奏弦乐和长笛有成段偏晚的证据。先保留预测，等跨窗同键重奏和归属确定再校时。
+            if model.phrase is not None:
+                ids = np.flatnonzero(np.isin(b[:, 3], (48, 73)))
+                for j, shift in zip(ids, _timing_offsets(timing[ids])):
+                    track = int(b[j, 4])
+                    slow_attacks[track][_attack_key(b[j, 1], b[j, 0] + offset)] = shift
             if missing_winds and not conservative and model.phrase is not None:
                 c = v["c"]
                 missing = np.isin(c[:, 3] // 8, list(missing_winds))
@@ -689,6 +746,9 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     connected = connect_wind_chords(result, guide, winds)
     if connected:
         log(f"    [声部复核] 接回管乐和弦 {connected} 音")
+    for i, offsets in slow_attacks.items():
+        if tracks[i].program == result[i].program and not _expressive(result[i]):
+            result[i] = _align_slow_attacks(result[i], offsets)
     added_count = sum(map(len, extra.values())) + sum(len(t.notes) for t in winds)
     log(
         f"    [声部复核] 补入 {added_count} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"

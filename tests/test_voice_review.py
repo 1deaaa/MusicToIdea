@@ -12,9 +12,31 @@ from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
-    _Addition, _additions, _balance_guitar_additions, _extend_piano, _fill_gaps,
+    _Addition, _additions, _align_slow_attacks, _balance_guitar_additions, _extend_piano, _fill_gaps,
     _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
+
+
+class SlowAttackTests(unittest.TestCase):
+    def test_move_chords_together_without_crossing_previous_window_release(self):
+        notes = [CanonicalNote(60, 29.8, 30.01, 76)]
+        notes.extend(CanonicalNote(60, t, t + .2, 71) for t in (30.02, 31., 32., 33.))
+        notes.append(CanonicalNote(64, 31.01, 31.5, 58))
+        track = CanonicalTrack("合奏弦乐", program=48, notes=notes)
+        offsets = {(n.pitch, n.start): -.06 for n in notes}
+        result = _align_slow_attacks(track, offsets)
+        self.assertAlmostEqual(result.notes[0].start, 29.8)
+        self.assertAlmostEqual(result.notes[1].start, 30.015)
+        self.assertAlmostEqual(result.notes[2].start, 31. - .0225)
+        self.assertAlmostEqual(result.notes[3].start - result.notes[2].start, .01)
+        self.assertEqual(sorted((n.pitch, n.end, n.velocity) for n in notes),
+                         sorted((n.pitch, n.end, n.velocity) for n in result.notes))
+
+    def test_one_chord_cannot_authorize_an_entire_window(self):
+        notes = [CanonicalNote(p, 1., 1.6, 70) for p in (60, 64, 67, 72)]
+        track = CanonicalTrack("合奏弦乐", program=48, notes=notes)
+        offsets = {(n.pitch, n.start): -.04 for n in notes}
+        self.assertIs(_align_slow_attacks(track, offsets), track)
 
 
 class PianoTailTests(unittest.TestCase):
@@ -220,7 +242,8 @@ class BassUnisonTests(unittest.TestCase):
             v["a"][:, 3] = 2.
 
         def block(v, *args):
-            return v["b"].copy(), np.zeros(len(v["b"]), bool), {}, [], np.zeros(len(v["c"]))
+            n = len(v["b"])
+            return v["b"].copy(), np.zeros(n, bool), {}, [], np.zeros(len(v["c"])), np.zeros((n, 39))
 
         module = "core.midi.voice_review.refine"
         with patch(module + ".acoustic", acoustic), patch(module + "._block", block):

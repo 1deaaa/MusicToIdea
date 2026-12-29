@@ -9,6 +9,8 @@ from scipy.fft import rfft
 from scipy.optimize import linear_sum_assignment
 from scipy.signal import resample_poly
 
+WINDOW_SECONDS = 30
+
 
 # 事件矩阵的列依次为起音秒、音高、结束秒、GM 编号、轨道索引、力度。
 # 先排主谱，再排速写独有音，末尾是仅用于上下文的原声起音（编号 128）。
@@ -179,7 +181,7 @@ def acoustic(v, paths, offset):
     for j, f in enumerate(paths):
         s = sf.info(f).samplerate
         x, s = sf.read(
-            f, start=s * offset, frames=s * 30, dtype="float32", always_2d=True
+            f, start=s * offset, frames=s * WINDOW_SECONDS, dtype="float32", always_2d=True
         )
         if not len(x):
             raise ValueError(f"第 {offset} 秒没有音频数据 {f}")

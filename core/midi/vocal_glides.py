@@ -164,6 +164,49 @@ def _slide_to_next(note, following, start, time, pitch, confidence, level):
     yield following.start, 0
 
 
+def _approach_pitch(note, stop, legato, time, pitch, confidence, level):
+    """从可靠音头跟到首次站稳，允许较慢或超出弯音轮范围的滑入。"""
+    from scipy.ndimage import gaussian_filter1d
+
+    if stop - note.start < .135:
+        return
+    lo, hi = np.searchsorted(time, [note.start + .008, min(note.start + .5, stop) - .012])
+    if hi - lo < 7:
+        return
+    delta = pitch[lo:hi] - note.pitch
+    db = level[lo:hi]
+    valid = ((abs(delta) < 4) & (confidence[lo:hi] > .90)
+             & (db > max(-60, db.max() - 21)))
+    for a, b in np.flatnonzero(np.diff(np.r_[False, valid, False])).reshape(-1, 2):
+        # 允许开头有短辅音，不跨越中间的换气或音高断点。
+        if a > 5:
+            return
+        if b - a < 7:
+            continue
+        raw = delta[a:b]
+        values = gaussian_filter1d(raw, .7, mode="nearest")
+        close = abs(values) < .27
+        anchors = np.flatnonzero(close[:-1] & close[1:])
+        if not len(anchors):
+            return
+        count = anchors[0] + 2
+        values = values[:count]
+        if (count < 6 or abs(values[0]) < .72 or abs(np.diff(raw[:count])).max() > .85
+                or abs(np.diff(values)).sum() > abs(values[0]) + 1.):
+            return
+        # 不改变通道弯音范围。连奏时先留出余响，避免把上一音也拉偏。
+        values = values.clip(-1.94, 1.94)
+        values[-1] = 0.
+        times = time[lo + a:lo + a + count].copy()
+        if legato or a:
+            values[0] = 0.
+            values[1:4] *= [.15, .45, .75]
+        else:
+            times[0] = note.start
+        yield from _wheel_points(times, values)
+        return
+
+
 def performance_bends(notes, time, pitch, confidence, level):
     """滑入优先。长音只使用本通道独奏的部分，起止处先回零。"""
     bends = onset_bends(notes, time, pitch, confidence, level)
@@ -199,6 +242,21 @@ def performance_bends(notes, time, pitch, confidence, level):
             pitch[lo:hi] - note.pitch, confidence[lo:hi], level[lo:hi], include_edges=True
         ):
             bends.extend(_wheel_points(time[lo + offset:hi], values))
+    # 先给已有滑入、连音和长音让位，只使用音头到第一个弯音事件之间的空档。
+    occupied = np.sort([when for when, _ in bends])
+    previous_end = -np.inf
+    for i, note in enumerate(notes):
+        gap = note.start - previous_end
+        previous_end = max(previous_end, note.end)
+        if gap < 0:
+            continue
+        stop = note.end
+        if i + 1 < len(notes):
+            stop = min(stop, notes[i + 1].start)
+        j = np.searchsorted(occupied, note.start - .001)
+        if j < len(occupied):
+            stop = min(stop, occupied[j])
+        bends.extend(_approach_pitch(note, stop, gap < .08, time, pitch, confidence, level))
     return sorted(bends)
 
 

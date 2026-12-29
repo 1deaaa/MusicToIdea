@@ -76,6 +76,27 @@ class VocalGlideTests(unittest.TestCase):
         self.assertFalse(performance_bends([note, CanonicalNote(72, .15, .3)], *data))
         self.assertFalse(performance_bends([note], t, pitch, abs(t - .08) > .02, data[-1]))
 
+    def test_slow_scoop_limits_range_and_protects_preceding_release(self):
+        t = np.arange(60) * .016
+        note = CanonicalNote(69, .2, .54)
+        pitch = 69 - 3 * np.clip((.52 - t) / .32, 0, 1)
+        data = t, pitch, np.ones_like(t), np.full_like(t, -12.)
+        alone = performance_bends([note], *data)
+        self.assertEqual(alone[0][0], note.start)
+        self.assertTrue(-8192 < alone[0][1] < -7000)
+        self.assertEqual(alone[-1][1], 0)
+        self.assertLess(alone[-1][0], .56)
+        joined = performance_bends([CanonicalNote(66, 0, .2), note], *data)
+        self.assertEqual(joined[0][1], 0)
+        self.assertGreater(joined[0][0], note.start)
+        self.assertGreater(joined[1][1], joined[2][1])
+        self.assertGreater(joined[2][1], joined[3][1])
+        self.assertLess(joined[4][1], -7000)
+        self.assertEqual(joined[-1], alone[-1])
+        self.assertFalse(performance_bends([CanonicalNote(66, 0, .3), note], *data))
+        self.assertFalse(performance_bends([note, CanonicalNote(72, .35, .9)], *data))
+        self.assertFalse(performance_bends([note], t, pitch, abs(t - .4) > .03, data[-1]))
+
     def test_connected_release_moves_toward_next_note_and_resets(self):
         t = np.arange(40) * .016
         pitch = 69 - np.clip((t - .08) / .12, 0, 1)

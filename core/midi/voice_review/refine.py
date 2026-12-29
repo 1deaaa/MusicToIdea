@@ -12,7 +12,7 @@ from ..schema import CanonicalNote, CanonicalTrack
 from .continuity import connect_wind_chords, reconnect
 from .features import WINDOW_SECONDS, acoustic, align, candidates
 from .phrases import fragment_programs, phrase_programs, protect_wind_lines
-from .repeats import sync_repeats
+from .repeats import repeated_brass, sync_repeats
 from .strings import complete_strings, reconnect_strings
 
 
@@ -582,6 +582,10 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             added = complete_strings(result, guide, raw, _expressive, cancel)
             if added:
                 log(f"    [声部复核] 沿已有弦乐声部接回 {added} 音")
+            revised = repeated_brass(result, mix, sketch, cancel)
+            if revised is not result:
+                log("    [声部复核] 根据同曲反复乐句补齐铜管和弦")
+                return revised
         return result
 
     conservative = any(

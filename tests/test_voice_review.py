@@ -7,6 +7,8 @@ import numpy as np
 import torch
 
 from core.midi.recovery import PitchTimeline
+from core.midi.mix_evidence import Candidate
+from core.midi.voice_review.repeats import repeated_brass
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 from core.midi.voice_review.continuity import connect_wind_chords
 from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
@@ -139,6 +141,24 @@ class GuideGapTests(unittest.TestCase):
 
 
 class RepeatedPitchTests(unittest.TestCase):
+    def test_repeated_chords_require_another_pass_and_clear_neighboring_notes(self):
+        notes = [CanonicalNote(p, t, t + .12, 80)
+                 for offset in (0, 5) for j in range(6)
+                 for t in [offset + j * .2] for p in (60, 64, 67)]
+        guide = CanonicalTrack("小号", 56, notes=notes)
+        missing = [n for n in notes if n.pitch == 67 and 5.2 <= n.start <= 5.6]
+        kept = [n for n in notes if n not in missing]
+        tracks = [CanonicalTrack("小号", 56, notes=kept)]
+        mix = [Candidate(n.pitch, n.start, n.end, .9) for n in missing]
+        self.assertIs(repeated_brass(tracks, mix[:-1], [guide], None), tracks)
+        repaired = repeated_brass(tracks, mix, [guide], None)
+        self.assertEqual(len(repaired[0].notes), len(notes))
+        self.assertEqual(len(tracks[0].notes), len(kept))
+        conflict = CanonicalNote(66, 5.41, 5.55, 76)
+        tracks.append(CanonicalTrack("萨克斯", 65, notes=[conflict]))
+        guide.notes.append(conflict)
+        self.assertIs(repeated_brass(tracks, mix, [guide], None), tracks)
+
     def test_repeated_key_does_not_recolor_interleaved_guitar(self):
         # 钢琴连续重复同一键，漏掉最后一次。中间的拨弦没有键盘证据。
         notes = np.array([

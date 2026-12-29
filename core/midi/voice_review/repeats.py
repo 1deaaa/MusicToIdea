@@ -1,8 +1,14 @@
-"""用原声和速写共同确认连续拨弦的时序，避免把串入键盘轨的起音当作换色。"""
+"""复核连续拨弦的时序和铜管反复乐句的缺音。"""
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
+from dataclasses import replace
+from statistics import median
 
 import numpy as np
+
+from ..accompaniment import pair_onsets
+from ..recovery import PitchTimeline, has_onset, index_onsets
 
 
 def _runs(notes):
@@ -87,3 +93,87 @@ def sync_repeats(b, out, hidden, raw, guide, event, tone):
                     and out[j, 3] == b[j, 3]
                 ):
                     hidden[j] = True
+
+
+def _confirmed_repeat(guide, starts, anchors, confirmed, note):
+    """原位速写和另外一次演奏逐音对齐，对照处还必须有分轨支持。"""
+    lo = bisect_left(starts, note.start - 1)
+    hi = bisect_left(starts, note.start + 1)
+    line = guide[lo:hi]
+    if not 12 <= len(line) <= 128 or len({n.pitch for n in line}) < 3:
+        return False
+    if not any(n.pitch != note.pitch and abs(n.start - note.start) < .06 for n in line):
+        return False
+    # 限制同音反复的搜索成本，两个窗口不能重叠。
+    times = anchors[note.pitch]
+    i = bisect_left(times, note.start)
+    for t in times[max(0, i - 16):i + 16]:
+        if abs(t - note.start) < 2:
+            continue
+        delta = t - note.start
+        l = bisect_left(starts, t - 1.06)
+        r = bisect_right(starts, t + 1.06)
+        if r - l > 160:
+            continue
+        shifted = [replace(n, start=n.start + delta, end=n.end + delta) for n in line]
+        pairs = pair_onsets(shifted, guide[l:r], .06)
+        if len(pairs) >= .7 * len(line) and sum(id(n) in confirmed for n in pairs.values()) >= 6:
+            return True
+    return False
+
+
+def repeated_brass(tracks, mix, sketch, cancel):
+    """仅在现有铜管轨中补入由本段混音和异段反复共同佐证的短奏。"""
+    groups = defaultdict(list)
+    for track in sketch:
+        if not track.is_drum and not track.default_muted and 56 <= track.program < 64:
+            groups[track.program].extend(track.notes)
+    if not groups or not mix:
+        return tracks
+    active = [n for t in tracks if not t.is_drum and not t.default_muted for n in t.notes]
+    occupied = PitchTimeline(n for t in tracks if not t.is_drum for n in t.notes)
+    result = tracks
+    for program, notes in groups.items():
+        if cancel:
+            cancel()
+        targets = [i for i, t in enumerate(tracks) if not t.is_drum and t.program == program
+                   and not t.default_muted and t.role in ("other", "recovered") and t.notes]
+        if not targets or len(notes) < 24:
+            continue
+        i = max(targets, key=lambda j: len(tracks[j].notes))
+        target = tracks[i]
+        if target.pitch_bends or target.control_changes:
+            continue
+        guide = sorted(notes, key=lambda n: n.start)
+        starts = [n.start for n in guide]
+        pairs = pair_onsets(guide, [n for j in targets for n in tracks[j].notes], .075)
+        if len(pairs) < 12:
+            continue
+        confirmed = {id(guide[j]) for j in pairs}
+        anchors = index_onsets((guide[j].pitch, starts[j]) for j in pairs)
+        scale = min(1., median(n.velocity / max(1, guide[j].velocity) for j, n in pairs.items()))
+        # 速写的同一行有些音被分给了其他乐器，避免在相邻级进之间插入一次换色。
+        conflict = index_onsets(
+            (p, n.start) for j, n in pair_onsets(guide, active, .075).items() if j not in pairs
+            for p in range(n.pitch - 2, n.pitch + 3)
+        )
+        raw = pair_onsets(guide, mix, .06)
+        extra = []
+        last = {}
+        for j, n in enumerate(guide):
+            if (j in pairs or j not in raw or raw[j].confidence < .5
+                    or not .06 <= n.end - n.start <= .5):
+                continue
+            if occupied.overlaps(n.pitch, n.start - .025, n.end + .025) or has_onset(occupied.starts, n, .08):
+                continue
+            if has_onset(conflict, n, .55):
+                continue
+            if n.start < last.get(n.pitch, 0) or not _confirmed_repeat(guide, starts, anchors, confirmed, n):
+                continue
+            extra.append(replace(n, velocity=max(1, min(85, round(n.velocity * scale * .85)))))
+            last[n.pitch] = n.end + .025
+        if len(extra) >= 3:
+            result = list(result)
+            result[i] = replace(target, notes=sorted(target.notes + extra, key=lambda n: n.start))
+            occupied = PitchTimeline(n for t in result if not t.is_drum for n in t.notes)
+    return result

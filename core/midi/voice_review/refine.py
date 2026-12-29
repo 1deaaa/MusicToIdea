@@ -13,7 +13,7 @@ from .continuity import connect_wind_chords, reconnect
 from .features import WINDOW_SECONDS, acoustic, align, candidates
 from .phrases import fragment_programs, phrase_programs, protect_wind_lines
 from .repeats import sync_repeats
-from .strings import complete_strings
+from .strings import complete_strings, reconnect_strings
 
 
 def _events(tracks):
@@ -576,6 +576,9 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     def finish(result):
         # 弦键二重奏、管弦复核和常规复核均在最终定轨后补缺。
         if model.phrase is not None:
+            moved = reconnect_strings(result, guide, _expressive, cancel)
+            if moved:
+                log(f"    [声部复核] 沿弦键合奏乐句归位 {moved} 音")
             added = complete_strings(result, guide, raw, _expressive, cancel)
             if added:
                 log(f"    [声部复核] 沿已有弦乐声部接回 {added} 音")

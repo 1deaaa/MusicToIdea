@@ -1,4 +1,4 @@
-"""按已经确认的弓弦声部补回漏奏，保留原谱里的齐奏和音尾。"""
+"""复核弦键合奏中的音色与漏奏，保留原谱里的齐奏和音尾。"""
 
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -7,8 +7,69 @@ import numpy as np
 
 from ..recovery import PitchTimeline, has_onset
 from ..schema import CanonicalNote
-from .continuity import indexed_events
+from .continuity import indexed_events, reassign
 from .features import WINDOW_SECONDS, align
+
+_BOWED = (40, 41, 42, 43)
+_CONFUSED = (16, 64, 65, 66, 67, 73)
+
+
+def _string_votes(result, notes, guide, protected):
+    matches = align(notes, guide, .075)
+    hits = {j: int(guide[k, 3]) for j, k in matches.items() if guide[k, 3] in _BOWED}
+    support = 0
+    choices = {}
+    for i in np.unique(notes[:, 4]).astype(int):
+        track = result[i]
+        if track.role not in ("other", "recovered") or protected(track):
+            continue
+        program = track.program
+        if program not in (*_CONFUSED, 0, 48):
+            continue
+        ids = np.flatnonzero(notes[:, 4] == i)
+        anchors = np.array([j for j in ids if j in hits], dtype=int)
+        # 只有管乐或风琴成段指向提琴时才处理。键盘和合奏碎轨只能跟随，不能触发。
+        if program in _CONFUSED and len(anchors) >= .8 * len(ids):
+            support += len(anchors)
+        if len(anchors) < (.85 if program == 0 else .6) * len(ids):
+            continue
+        for j in ids:
+            if program == 0 and j in matches and j not in hits:
+                continue
+            # 同轨、相近音区的邻音投票，避免在快句里逐音切换大小提琴。
+            local = anchors[(abs(notes[anchors, 0] - notes[j, 0]) <= .55)
+                            & (abs(notes[anchors, 1] - notes[j, 1]) < 10)]
+            if not len(local):
+                continue
+            target, count = Counter(hits[q] for q in local).most_common(1)[0]
+            if count > len(local) / 2:
+                choices[j] = target
+            elif j in hits:
+                choices[j] = hits[j]
+    return choices if support >= 16 else {}
+
+
+def reconnect_strings(result, guide, protected, cancel):
+    """速写只有提琴和键盘时，检查其他伴奏中整句错归的管乐和风琴。"""
+    if not np.any(guide[:, 3] == 40) or not any(t.program in _CONFUSED for t in result):
+        return 0
+    events = indexed_events(result)
+    notes = np.asarray(events, dtype=float).reshape(-1, 7)
+    chosen = {}
+    for start in np.unique(guide[guide[:, 3] == 40, 0] // WINDOW_SECONDS) * WINDOW_SECONDS:
+        if cancel:
+            cancel()
+        end = start + WINDOW_SECONDS
+        g = guide[(guide[:, 0] >= start) & (guide[:, 0] < end)]
+        keyboard = g[:, 3] < 8
+        if not keyboard.any() or not np.all(keyboard | np.isin(g[:, 3], _BOWED)):
+            continue
+        lo, hi = np.searchsorted(notes[:, 0], [start, end])
+        if hi - lo + len(g) > 4000:
+            continue
+        votes = _string_votes(result, notes[lo:hi], g, protected)
+        chosen.update({lo + j: program for j, program in votes.items()})
+    return reassign(result, events, chosen)
 
 
 def _gaps(line, notes, attacks, occupied):
@@ -38,7 +99,7 @@ def _gaps(line, notes, attacks, occupied):
 
 def complete_strings(result, guide, raw, protected, cancel):
     """只向现有轨道补音。两路推理的候选有关联，混音起音只用于排除弱音。"""
-    strings = guide[np.isin(guide[:, 3], (40, 41, 42, 43))]
+    strings = guide[np.isin(guide[:, 3], _BOWED)]
     if len(strings) < 20 or not len(raw):
         return 0
     notes = np.asarray(indexed_events(result), dtype=float).reshape(-1, 7)

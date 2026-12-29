@@ -15,10 +15,24 @@ from core.midi.voice_review.refine import (
     _Addition, _additions, _align_slow_attacks, _balance_guitar_additions, _extend_piano, _fill_gaps,
     _events, _expressive, _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
-from core.midi.voice_review.strings import complete_strings
+from core.midi.voice_review.strings import complete_strings, reconnect_strings
 
 
 class StringCompletionTests(unittest.TestCase):
+    def test_bowed_phrase_keeps_one_color_and_respects_real_winds(self):
+        notes = [CanonicalNote(60 + j % 4, j * .2, j * .2 + .15, 80) for j in range(20)]
+        piano = CanonicalTrack("钢琴", 0, notes=[CanonicalNote(48, 0., 2., 80)], role="piano")
+        guide = [piano, CanonicalTrack("大提琴", 42, notes=notes[:8] + notes[9:]),
+                 CanonicalTrack("小提琴", 40, notes=notes[8:9])]
+        winds = CanonicalTrack("萨克斯", 65, notes=notes)
+        tracks = [piano, winds]
+        self.assertEqual(reconnect_strings(tracks, _events(guide + [winds]), _expressive, None), 0)
+        self.assertEqual(reconnect_strings(tracks, _events(guide), _expressive, None), 20)
+        self.assertIs(tracks[0], piano)
+        self.assertEqual(tracks[1].program, 42)
+        self.assertEqual(tracks[1].notes, notes)
+        self.assertEqual(winds.program, 65)
+
     def test_two_guides_respect_held_notes_muted_notes_and_velocity(self):
         source = [CanonicalNote(62 + j % 5, 30 + j * .25, 30.2 + j * .25, 100) for j in range(23)]
         guide = _events([CanonicalTrack("弦乐", 40, notes=source)] * 2)

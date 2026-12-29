@@ -207,8 +207,11 @@ def _fade_ending(tracks, audio, score):
     excess = np.minimum(excess, np.clip(-tail - 16, 0, 20))
     if np.count_nonzero(excess >= 6) < 18:
         return tracks
-    # 录音接近静音时，持续音色可能仍保持原音量。衰减只增不减，避免余响反弹。
-    loss = np.maximum(0.65 * excess, np.clip(-tail - 39, 0, 46))
+    # 录音仍有余响时只压低部分差额。若最后一个音结束前已接近静音，
+    # 可在曲尾确认的衰减范围内跟完整个渐弱过程，避免持续音突然截断。
+    silence = np.clip(-tail - 39, 0, 46)
+    correction = np.maximum(0.65 * excess, np.minimum(excess, silence[-1]))
+    loss = np.maximum(correction, silence)
     loss = gaussian_filter1d(np.maximum.accumulate(loss), 4)
     controls = [(0, 127)]
     for i in range(0, len(loss), 2):
@@ -218,7 +221,7 @@ def _fade_ending(tracks, audio, score):
 
     def fade(track, end):
         if (
-            end < last - 0.5
+            end <= start / _FPS
             or track.is_drum
             or track.program < 24
             or track.role == "vocals"
@@ -229,6 +232,7 @@ def _fade_ending(tracks, audio, score):
             )
         ):
             return track
+        # 以每个声部和淡出曲线的实际交集为准，最后一个琴键可能比铺底晚松开数秒。
         curve = [CanonicalCC(11, v, t) for t, v in controls if t <= end]
         if len(curve) < 2:
             return track

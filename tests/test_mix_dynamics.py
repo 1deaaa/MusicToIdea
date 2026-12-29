@@ -57,6 +57,23 @@ class MixDynamicsTests(unittest.TestCase):
         audio[680:] = 1
         self.assertIs(mix._fade_ending(tracks, audio, score), tracks)
 
+    def test_fade_reaches_a_layer_that_stops_before_the_last_piano_note(self):
+        piano = CanonicalTrack("钢琴", 0, notes=[CanonicalNote(60, 12., 16., 60)])
+        pad = CanonicalTrack("铺底", 48, notes=[CanonicalNote(55, 9., 13., 80)])
+        early = replace(pad, notes=[CanonicalNote(55, 8., 9., 80)])
+        tracks = [piano, pad, early]
+        audio = np.ones(850)
+        score = np.ones_like(audio)
+        audio[550:] = 1.e-3
+        ringing = mix._fade_ending(tracks, audio, score)
+        audio[700:] = 1.e-8
+        faded = mix._fade_ending(tracks, audio, score)
+        self.assertIs(faded[0], piano)
+        self.assertIs(faded[2], early)
+        self.assertIs(faded[1].notes, pad.notes)
+        self.assertLessEqual(faded[1].control_changes[-1].time, 13.)
+        self.assertLess(faded[1].control_changes[-1].value, ringing[1].control_changes[-1].value)
+
     def test_pan_needs_agreement_and_preserves_existing_controls(self):
         from core.midi.mix_pan import position_ensemble
 

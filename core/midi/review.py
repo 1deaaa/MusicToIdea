@@ -7,10 +7,20 @@ from dataclasses import dataclass
 from .schema import CanonicalTrack
 
 
+@dataclass(frozen=True)
+class PianoSustains:
+    """以轨名和原音符的音高、起止秒数定位终混后仍可延长的琴键。"""
+
+    track_name: str
+    ends: dict[tuple[int, float, float], float]
+
+
 @dataclass
 class ReviewedScore:
     tracks: list[CanonicalTrack]
     review: dict
+    # 仅在本次合谱中使用，不写入可恢复的复核记录。
+    piano_sustains: PianoSustains | None = None
 
 
 # 使用 SMF 的音序器专用事件，常规播放器可跳过。按批独立编码，坏块不影响正文。

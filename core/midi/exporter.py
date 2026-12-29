@@ -389,6 +389,7 @@ def merge_midi_files(
             continue
 
     review = None
+    piano_sustains = None
     if smart_mix and merged_tracks:
         original = merged_tracks
         merged_tracks = apply_multistem_mix_intelligence(
@@ -402,6 +403,7 @@ def merge_midi_files(
             result = score_reviewer(original, merged_tracks, stem_audio_paths or {})
             if isinstance(result, ReviewedScore):
                 merged_tracks, review = result.tracks, result.review
+                piano_sustains = result.piano_sustains
             else:
                 merged_tracks = result
         elif onset_provider is not None:
@@ -418,6 +420,10 @@ def merge_midi_files(
                 merged_tracks = shape_vocal_releases(merged_tracks, vocals)
             if stem_audio_paths:
                 merged_tracks = position_ensemble(merged_tracks, mix_audio_path, stem_audio_paths)
+
+        if piano_sustains:
+            from core.midi.piano_release import apply_sustains
+            merged_tracks = apply_sustains(merged_tracks, piano_sustains)
 
         # 力度和渐弱校准会保护已有弯音的轨道，因此最后才添加自动滑音。
         if prepared_stems and stem_audio_paths:

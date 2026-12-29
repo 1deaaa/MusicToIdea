@@ -6,7 +6,7 @@ from dataclasses import replace
 import numpy as np
 
 from core.midi.instrumentation import Palette
-from core.midi.piano_release import repair_piano_releases
+from core.midi.piano_release import apply_sustains, prepare_piano_releases, repair_piano_releases
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
@@ -30,6 +30,44 @@ class PianoReleaseTests(unittest.TestCase):
         self.assertAlmostEqual(self.source.notes[6].end, 3.05)
         self.wave[int(3.05 * 16000):int(3.4 * 16000)] = 0
         self.assertIs(self.repair(self.source, self.wave), self.source)
+
+    def test_partial_sustain_must_survive_without_a_second_attack(self):
+        notes = list(self.source.notes)
+        notes[6] = replace(notes[6], end=3.14)
+        source = replace(self.source, notes=notes)
+        # 单个延续的频率可能来自其他乐器。
+        self.assertIs(self.repair(source, self.wave), source)
+        wave = self.wave + .5 * np.sin(2 * np.pi * 880 * np.arange(len(self.wave)) / 16000)
+        self.assertEqual(self.repair(source, wave).notes, self.guide.notes)
+        loud = wave.copy()
+        loud[round(3.27 * 16000):round(3.45 * 16000)] *= 3
+        self.assertIs(self.repair(source, loud), source)
+        notes[7] = replace(notes[7], start=3.23, end=3.32)
+        repeated = replace(source, notes=notes)
+        self.assertIs(self.repair(repeated), repeated)
+
+    def test_apply_after_balance_respects_later_edits_and_new_attacks(self):
+        notes = list(self.source.notes)
+        notes[6] = replace(notes[6], end=3.14)
+        wave = self.wave + .5 * np.sin(2 * np.pi * 880 * np.arange(len(self.wave)) / 16000)
+        source = replace(self.source, notes=notes)
+        before, pending = prepare_piano_releases(
+            [source], self.guide.notes, [self.guide], Palette(), lambda: wave
+        )
+        self.assertIs(before[0], source)
+        balanced = replace(source, notes=[replace(n, velocity=45) for n in notes])
+        fixed = apply_sustains([balanced], pending)
+        self.assertEqual(fixed[0].notes[6], replace(self.guide.notes[6], velocity=45))
+        panned = replace(balanced, control_changes=[CanonicalCC(10, 53, 0)])
+        self.assertEqual(apply_sustains([panned], pending), [replace(panned, notes=fixed[0].notes)])
+        for cc in (CanonicalCC(64, 127, 0), CanonicalCC(67, 127, 3.18), CanonicalCC(10, 73, 3.1)):
+            controlled = replace(panned, control_changes=[*panned.control_changes, cc])
+            self.assertEqual(apply_sustains([controlled], pending), [controlled])
+        self.assertEqual(apply_sustains([source, balanced], pending), [source, balanced])
+        added = CanonicalTrack("补音", role="piano", notes=[CanonicalNote(69, 3.2, 3.3)])
+        self.assertEqual(apply_sustains([source, added], pending), [source, added])
+        edited = replace(source, notes=[replace(n, end=n.end + .01) for n in notes])
+        self.assertEqual(apply_sustains([edited], pending), [edited])
 
     def test_moderate_decay_requires_repeated_staccato(self):
         source = replace(self.source, notes=list(self.guide.notes))

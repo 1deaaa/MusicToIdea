@@ -1975,6 +1975,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 log_cb(f"    [MIDI] 另存 {len(notes)} 个补音参考，默认不发声")
         # 补音检索先看未暂存的完整谱面，避免同一音同时列为补音和原轨暂存。
         records = {"notes": notes, "changes": changes}
+        piano_sustains = None
         if held:
             tracks, parked = held.apply(tracks)
             tracks = separate_inner_voice(tracks)
@@ -1996,7 +1997,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                     log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
             from core.midi.guitar_fusion import restore_high_guitar, restore_upper_guitar, tighten_short_strums
-            from core.midi.piano_release import repair_piano_releases
+            from core.midi.piano_release import prepare_piano_releases
             from core.midi.synth_fusion import restore_synth_parts
             from core.midi.wind_fusion import complete_brass, restore_woodwind_phrases
 
@@ -2020,8 +2021,8 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
             tracks = revised
             piano_path = paths.get("piano")
             if piano_path and Path(piano_path).is_file():
-                revised = repair_piano_releases(tracks, mix, sketch, palette, lambda: load(piano_path))
-                if log_cb and revised is not tracks:
+                revised, piano_sustains = prepare_piano_releases(tracks, mix, sketch, palette, lambda: load(piano_path))
+                if log_cb and (revised is not tracks or piano_sustains):
                     log_cb("    [钢琴] 根据分轨谐波修复提前松键或短奏拖尾")
                 tracks = revised
             revised = restore_synth_parts(tracks, mix, sketch, palette)
@@ -2065,8 +2066,8 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb and revised is not tracks:
                     log_cb("    [吉他] 接回速写与分轨共同支持的高声部")
                 tracks = revised
-        if any(records.values()):
-            return ReviewedScore(tracks, records)
+        if any(records.values()) or piano_sustains:
+            return ReviewedScore(tracks, records, piano_sustains)
         return tracks
 
     return review

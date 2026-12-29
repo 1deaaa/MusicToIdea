@@ -1,4 +1,4 @@
-"""按吉他和贝斯分轨的谐波走势恢复单音区间的弯音，和弦及已有表情保持原样。"""
+"""按分轨里的谐波走势恢复吉他、贝斯和萨克斯弯音，保护同通道和弦与已有表情。"""
 
 from dataclasses import replace
 import logging
@@ -106,11 +106,13 @@ def _periodic(wave, pitch, times, curve):
     return np.median(similarity) >= .7
 
 
-def _analyses(wave, pitch, times, bass):
-    """先检查三条谐波，未确认弯音时再试两条。"""
+def _analyses(wave, pitch, times, instrument):
+    """先检查三条谐波。萨克斯通常和其他乐器共用分轨，不放宽到两条。"""
     short = _harmonics(wave, pitch, times)
     yield short, 3
-    if not bass:
+    if instrument == "sax":
+        return
+    if instrument == "guitar":
         # 低于标准调弦的 E2，不凭两条谐波区分吉他与串入的贝斯。
         if pitch < 40:
             return
@@ -118,15 +120,18 @@ def _analyses(wave, pitch, times, bass):
     yield _harmonics(wave, pitch, times, half_window=640), 2
 
 
-def _phrases(wave, pitch, times, bass):
-    for features, partials in _analyses(wave, pitch, times, bass):
+def _phrases(wave, pitch, times, instrument):
+    for features, partials in _analyses(wave, pitch, times, instrument):
         detected = False
         for start, curve in _contours(*features, min_partials=partials):
             # 两条谐波也可能来自采样自带的轻微起伏。吉他只补跨度至少半个半音的滑动。
-            if not bass and partials == 2 and np.ptp(curve) < .50:
+            if instrument == "guitar" and partials == 2 and np.ptp(curve) < .50:
                 continue
-            if (bass or partials == 2) and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
-                continue
+            if instrument != "guitar" or partials == 2:
+                # 萨克斯采样常自带颤音，只跟随持续至少 50 ms 的明显起伏。
+                frames = 5 if instrument == "sax" else 3
+                if not any(b - a >= frames for a, b in _runs(abs(curve) > .30)):
+                    continue
             section = times[start:start + len(curve)]
             if _periodic(wave, pitch, section, curve):
                 detected = True
@@ -135,12 +140,12 @@ def _phrases(wave, pitch, times, bass):
             break
 
 
-def _bends(wave, notes, *, bass=False):
+def _bends(wave, notes, *, instrument="guitar"):
     events = []
     for pitch, times in _isolated(notes):
         if times[-1] + .025 > len(wave) / _RATE:
             continue
-        for section, curve in _phrases(wave, pitch, times, bass):
+        for section, curve in _phrases(wave, pitch, times, instrument):
             for t, value in zip(section, curve):
                 wheel = max(-8192, min(8191, round(float(value) * 4096)))
                 events.append((float(t - .5 * _STEP), wheel))
@@ -159,7 +164,14 @@ def restore_bass_glides(tracks: list[CanonicalTrack], stems: dict) -> list[Canon
     return _restore_glides(tracks, stems.get("bass"), "bass", range(32, 38))
 
 
-def _restore_glides(tracks, path, role, programs):
+def restore_sax_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
+    """只用本轨对应的录音，避免把主唱或其他分轨的滑动写到萨克斯上。"""
+    for role in ("wind", "other"):
+        tracks = _restore_glides(tracks, stems.get(role), role, range(64, 68), instrument="sax")
+    return tracks
+
+
+def _restore_glides(tracks, path, role, programs, *, instrument=None):
     eligible = [i for i, t in enumerate(tracks)
                 if t.role == role and t.program in programs and t.notes
                 and not t.default_muted and not t.is_drum and not t.pitch_bends
@@ -181,7 +193,7 @@ def _restore_glides(tracks, path, role, programs):
             return tracks
         result = list(tracks)
         for i in eligible:
-            points = _bends(wave, tracks[i].notes, bass=role == "bass")
+            points = _bends(wave, tracks[i].notes, instrument=instrument or role)
             if points:
                 result[i] = replace(tracks[i], pitch_bends=points)
         return result

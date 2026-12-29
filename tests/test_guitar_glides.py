@@ -1,4 +1,4 @@
-"""吉他与贝斯滑音只写入可独立控制的单音区间。"""
+"""吉他、贝斯与萨克斯滑音只写入可独立控制的单音区间。"""
 
 from dataclasses import replace
 from pathlib import Path
@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_glides
+from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_glides, restore_sax_glides
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
@@ -31,8 +31,8 @@ class GuitarGlideTests(unittest.TestCase):
         notes = [replace(self.note, pitch=33)]
         wave = _tone(.65, 55, (1, 2))
         self.assertFalse(_bends(wave, notes))
-        self.assertFalse(_bends(_tone(0, 55, (1, 2)), notes, bass=True))
-        events = _bends(wave, notes, bass=True)
+        self.assertFalse(_bends(_tone(0, 55, (1, 2)), notes, instrument="bass"))
+        events = _bends(wave, notes, instrument="bass")
         self.assertGreater(max(abs(v) for _, v in events), 1200)
         self.assertEqual(events[-1][1], 0)
 
@@ -49,7 +49,7 @@ class GuitarGlideTests(unittest.TestCase):
     def test_bass_requires_sustained_bend_and_one_unprotected_track(self):
         note = replace(self.note, pitch=45)
         bass = CanonicalTrack("电贝斯", 33, role="bass", notes=[note])
-        self.assertFalse(_bends(_tone(.22, 110), bass.notes, bass=True))
+        self.assertFalse(_bends(_tone(.22, 110), bass.notes, instrument="bass"))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "bass.wav"
             sf.write(path, _tone(.65, 110), 16000)
@@ -63,6 +63,29 @@ class GuitarGlideTests(unittest.TestCase):
         self.assertEqual(result.notes, [note])
         self.assertGreater(max(abs(v) for t, v in result.pitch_bends), 1200)
         self.assertEqual(result.pitch_bends[-1][1], 0)
+
+    def test_sax_requires_its_own_stem_and_three_sustained_partials(self):
+        sax = CanonicalTrack("萨克斯", 65, role="wind", notes=[self.note])
+        other = replace(sax, role="other")
+        protected = [
+            replace(sax, program=56), replace(sax, default_muted=True),
+            replace(sax, pitch_bends=[(.1, 15)]),
+            replace(sax, notes=[self.note, replace(self.note, pitch=64)]),
+        ]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "wind.wav"
+            stems = {"wind": path}
+            for source in (_tone(.22), _tone(.70, partials=(1, 2))):
+                sf.write(path, source, 16000)
+                self.assertEqual(restore_sax_glides([sax], stems), [sax])
+            sf.write(path, _tone(.70), 16000)
+            result = restore_sax_glides([sax, other, *protected], stems)
+            self.assertEqual(result[1:], [other, *protected])
+            self.assertTrue(result[0].pitch_bends)
+            self.assertEqual(result[0].pitch_bends[-1][1], 0)
+            self.assertEqual(restore_sax_glides([other], {"other": path})[0].pitch_bends,
+                             result[0].pitch_bends)
+            self.assertFalse(sax.pitch_bends)
 
     def test_bend_resets_before_another_string_and_resumes_after_release(self):
         chord = CanonicalNote(64, .36, .62)

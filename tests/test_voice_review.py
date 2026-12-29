@@ -13,8 +13,34 @@ from core.midi.voice_review.phrases import phrase_programs, protect_wind_lines
 from core.midi.voice_review.orchestral import _duet_keyboard, _guide_gaps, _piano_strings
 from core.midi.voice_review.refine import (
     _Addition, _additions, _align_slow_attacks, _balance_guitar_additions, _extend_piano, _fill_gaps,
-    _missing_winds, _resolve_programs, _unsupported_layers, refine,
+    _events, _expressive, _missing_winds, _resolve_programs, _unsupported_layers, refine,
 )
+from core.midi.voice_review.strings import complete_strings
+
+
+class StringCompletionTests(unittest.TestCase):
+    def test_two_guides_respect_held_notes_muted_notes_and_velocity(self):
+        source = [CanonicalNote(62 + j % 5, 30 + j * .25, 30.2 + j * .25, 100) for j in range(23)]
+        guide = _events([CanonicalTrack("弦乐", 40, notes=source)] * 2)
+        raw = np.array([(n.start, n.pitch, n.end, .9) for n in source[:-1]])
+        active = [CanonicalNote(n.pitch, n.start, n.end, 70) for n in source[10:]]
+        original = CanonicalTrack("提琴", 40, notes=active)
+        tracks = [original, CanonicalTrack("长音", 0, notes=[CanonicalNote(62, 29., 30.2, 65)]),
+                  CanonicalTrack("待复核", 40, notes=[source[1]], default_muted=True)]
+        raw[2, 3] = .15
+        self.assertEqual(complete_strings(tracks, guide, raw, _expressive, None), 7)
+        self.assertEqual(len(original.notes), 13)
+        self.assertEqual([n.start for n in tracks[0].notes], [n.start for n in source[3:]])
+        self.assertEqual({n.velocity for n in tracks[0].notes[:7]}, {62})
+        self.assertEqual({n.velocity for n in tracks[0].notes[7:]}, {70})
+
+    def test_abstain_for_different_instrument_or_bent_track(self):
+        notes = [CanonicalNote(66 + j % 4, j * .3, j * .3 + .2, 90) for j in range(20)]
+        guide = _events([CanonicalTrack("弦乐", 40, notes=notes)])
+        raw = np.array([(n.start, n.pitch, n.end, .8) for n in notes])
+        for program, bends in ((42, []), (40, [(0., 500)])):
+            track = CanonicalTrack("提琴", program, notes=notes[:12], pitch_bends=bends)
+            self.assertEqual(complete_strings([track], guide, raw, _expressive, None), 0)
 
 
 class SlowAttackTests(unittest.TestCase):

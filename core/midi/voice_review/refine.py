@@ -13,6 +13,7 @@ from .continuity import connect_wind_chords, reconnect
 from .features import WINDOW_SECONDS, acoustic, align, candidates
 from .phrases import fragment_programs, phrase_programs, protect_wind_lines
 from .repeats import sync_repeats
+from .strings import complete_strings
 
 
 def _events(tracks):
@@ -571,6 +572,15 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     ).reshape(-1, 4)
     if not len(baseline) or not len(guide):
         return tracks
+
+    def finish(result):
+        # 弦键二重奏、管弦复核和常规复核均在最终定轨后补缺。
+        if model.phrase is not None:
+            added = complete_strings(result, guide, raw, _expressive, cancel)
+            if added:
+                log(f"    [声部复核] 沿已有弦乐声部接回 {added} 音")
+        return result
+
     conservative = any(
         _expressive(t)
         for t in tracks
@@ -590,7 +600,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             )
             if resolved:
                 log(f"    [声部复核] 沿已确认的弦乐和键盘乐句归位 {resolved} 音")
-                return direct
+                return finish(direct)
             result = review_orchestra(
                 tracks, baseline, guide, paths[0], orchestra, log, cancel
             )
@@ -598,7 +608,7 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
             log(f"    [管弦声部] 无法复核，改用常规声部模型。{exc}")
         else:
             if result is not None:
-                return result
+                return finish(result)
     kept = defaultdict(list)
     hidden = defaultdict(list)
     extra = defaultdict(list)
@@ -758,4 +768,4 @@ def refine(tracks, mix, sketch, paths, model, log, cancel, *, orchestra=None, gu
     log(
         f"    [声部复核] 补入 {added_count} 音，移至静音辅助轨 {sum(map(len, hidden.values()))} 音，整轨归位 {len(changed)} 轨，乐句归位 {sum(map(len, moved.values()))} 音"
     )
-    return result
+    return finish(result)

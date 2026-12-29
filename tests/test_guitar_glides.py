@@ -8,14 +8,14 @@ import unittest
 import numpy as np
 import soundfile as sf
 
-from core.midi.guitar_glides import _bends, restore_guitar_glides
+from core.midi.guitar_glides import _bends, restore_bass_glides, restore_guitar_glides
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
 
 
-def _tone(depth):
+def _tone(depth, frequency=440):
     time = np.arange(16000) / 16000
     deviation = depth * np.sin(2 * np.pi * 5 * time)
-    phase = np.cumsum(2 * np.pi * 440 * 2 ** (deviation / 12) / 16000)
+    phase = np.cumsum(2 * np.pi * frequency * 2 ** (deviation / 12) / 16000)
     return sum(.15 * np.sin(h * phase) for h in (1, 2, 3, 4))
 
 
@@ -26,6 +26,24 @@ class GuitarGlideTests(unittest.TestCase):
     def test_single_pitch_and_silence_stay_flat(self):
         for wave in (_tone(0), np.zeros(16000)):
             self.assertEqual(_bends(wave, [self.note]), [])
+
+    def test_bass_requires_sustained_bend_and_one_unprotected_track(self):
+        note = replace(self.note, pitch=45)
+        bass = CanonicalTrack("电贝斯", 33, role="bass", notes=[note])
+        self.assertFalse(_bends(_tone(.22, 110), bass.notes, bass=True))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bass.wav"
+            sf.write(path, _tone(.65, 110), 16000)
+            stems = {"bass": path}
+            for tracks in ([bass, bass], [replace(bass, program=38)],
+                           [replace(bass, pitch_bends=[(.2, 42)])],
+                           [replace(bass, control_changes=[CanonicalCC(101, 0, 0.)])]):
+                self.assertIs(restore_bass_glides(tracks, stems), tracks)
+            result = restore_bass_glides([bass], stems)[0]
+        self.assertFalse(bass.pitch_bends)
+        self.assertEqual(result.notes, [note])
+        self.assertGreater(max(abs(v) for t, v in result.pitch_bends), 1200)
+        self.assertEqual(result.pitch_bends[-1][1], 0)
 
     def test_bend_resets_before_another_string_and_resumes_after_release(self):
         chord = CanonicalNote(64, .36, .62)

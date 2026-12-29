@@ -1,4 +1,4 @@
-"""按吉他分轨的谐波走势恢复单音区间的弯音，和弦及已有表情保持原样。"""
+"""按吉他和贝斯分轨的谐波走势恢复单音区间的弯音，和弦及已有表情保持原样。"""
 
 from dataclasses import replace
 import logging
@@ -106,12 +106,15 @@ def _periodic(wave, pitch, times, curve):
     return np.median(similarity) >= .7
 
 
-def _bends(wave, notes):
+def _bends(wave, notes, *, bass=False):
     events = []
     for pitch, times in _isolated(notes):
         if times[-1] + .025 > len(wave) / _RATE:
             continue
         for start, curve in _contours(*_harmonics(wave, pitch, times)):
+            # 低音采样的自然波动也可能被识别成滑音。至少连续三帧偏离 30 音分。
+            if bass and not any(b - a >= 3 for a, b in _runs(abs(curve) > .30)):
+                continue
             section = times[start:start + len(curve)]
             if not _periodic(wave, pitch, section, curve):
                 continue
@@ -122,9 +125,20 @@ def _bends(wave, notes):
 
 
 def restore_guitar_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
-    path = stems.get("guitar")
+    return _restore_glides(tracks, stems.get("guitar"), "guitar", range(24, 32))
+
+
+def restore_bass_glides(tracks: list[CanonicalTrack], stems: dict) -> list[CanonicalTrack]:
+    # 不推断合成贝斯的音高调制。低音分轨有多个声部时，无法确定滑音来自哪一轨。
+    if sum(t.role == "bass" and not t.default_muted and not t.is_drum and bool(t.notes)
+           for t in tracks) != 1:
+        return tracks
+    return _restore_glides(tracks, stems.get("bass"), "bass", range(32, 38))
+
+
+def _restore_glides(tracks, path, role, programs):
     eligible = [i for i, t in enumerate(tracks)
-                if t.role == "guitar" and 24 <= t.program < 32 and t.notes
+                if t.role == role and t.program in programs and t.notes
                 and not t.default_muted and not t.is_drum and not t.pitch_bends
                 and not any(cc.number in (64, 66, 100, 101) for cc in t.control_changes)]
     if not path or not eligible:
@@ -144,10 +158,10 @@ def restore_guitar_glides(tracks: list[CanonicalTrack], stems: dict) -> list[Can
             return tracks
         result = list(tracks)
         for i in eligible:
-            points = _bends(wave, tracks[i].notes)
+            points = _bends(wave, tracks[i].notes, bass=role == "bass")
             if points:
                 result[i] = replace(tracks[i], pitch_bends=points)
         return result
     except (ImportError, OSError, RuntimeError, ValueError) as exc:
-        logging.getLogger(__name__).warning("吉他弯音复核失败，保留原谱 %s：%s", path, exc)
+        logging.getLogger(__name__).warning("弯音复核失败，保留原谱 %s：%s", path, exc)
         return tracks

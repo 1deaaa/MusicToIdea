@@ -11,6 +11,7 @@ from core.midi.guitar_fusion import (
     recover_short_chords,
     restore_high_guitar,
     restore_short_guitar,
+    restore_upper_guitar,
     tighten_short_strums,
 )
 from core.midi.instrumentation import Palette
@@ -20,6 +21,29 @@ from core.midi.voice_review.refine import _events, _guitar_support, _protect_gui
 
 
 class GuitarEvidenceTests(unittest.TestCase):
+    def test_upper_line_needs_independent_attacks_and_a_known_pitch(self):
+        line = [Note(p, i / 4, i / 4 + .18) for i in range(14) for p in (55, 60, 72)]
+        played = [n for n in line if n.pitch != 72 or n.start < .5]
+        source = Track("过载", 29, notes=played, role="guitar")
+        guide = Track("速写", 26, notes=line)
+        cues = [Candidate(72, i / 4, i / 4 + .15, .85) for i in range(2, 8)]
+        keys = Track("钢琴", 0, notes=[Note(72, .48, .90)])
+        track, kept = restore_upper_guitar([source, keys], [guide], cues)
+        self.assertIs(kept, keys)
+        self.assertEqual(track.program, 29)
+        self.assertEqual(source.notes, played)
+        added = [n for n in track.notes if n not in played]
+        self.assertEqual([n.start for n in added], [1., 1.25, 1.5, 1.75])
+        self.assertTrue(all(n.velocity < 50 and n.end == n.start + .15 for n in added))
+        for tr, evidence in (
+            (source, cues[:3]),
+            (replace(source, notes=[n for n in played if n.pitch != 72]), cues),
+            (replace(source, pitch_bends=[(.1, 512)]), cues),
+            (replace(source, control_changes=[CanonicalCC(64, 127, 0.)]), cues),
+        ):
+            tracks = [tr]
+            self.assertIs(restore_upper_guitar(tracks, [guide], evidence), tracks)
+
     def test_same_track_requires_distinct_pitches(self):
         rows = np.array([[i, p, i + .2, 29, tr, 80] for i, (p, tr) in enumerate(
             [(60, 0), (60, 0), (62, 0), (64, 1), (64, 0)]

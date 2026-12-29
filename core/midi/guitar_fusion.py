@@ -35,18 +35,36 @@ def _strum_pairs(notes, starts, owner):
     return voicings
 
 
-def complete_guitar_chords(tracks, mix, sketch, palette):
-    """从反复扫弦中补回遗漏的吉他和弦最低音，沿用当下专轨的音色。"""
-    if palette.mode != "auto" or not mix:
-        return tracks
+def _matched_guitars(tracks, sketch):
+    """速写和专轨需要双向吻合，避免按另一件乐器的旋律扩充和弦。"""
     parts = [t for t in _active(tracks) if t.role == "guitar" and 24 <= t.program < 32]
-    if not parts or any(t.control_changes or t.pitch_bends for t in parts):
-        return tracks
+    if not parts:
+        return None
     guide = _active(sketch)
     line = sorted((n for t in guide if 24 <= t.program < 32 for n in t.notes), key=lambda n: n.start)
     notes = sorted((n for t in parts for n in t.notes), key=lambda n: n.start)
     matches = pair_onsets(notes, line, .05)
     if len(matches) < max(24, .5 * len(notes), .55 * len(line)):
+        return None
+    return parts, guide, line, notes, matches
+
+
+def _add_chord_notes(tracks, parts, extra):
+    # 同一轨至少四处有证据，偶发的单音保留原谱。
+    revised = {id(t): replace(t, notes=sorted(t.notes + add, key=lambda n: n.start))
+               for t, add in zip(parts, extra) if len(add) >= 4}
+    return [revised.get(id(t), t) for t in tracks] if revised else tracks
+
+
+def complete_guitar_chords(tracks, mix, sketch, palette):
+    """从反复扫弦中补回遗漏的吉他和弦最低音，沿用当下专轨的音色。"""
+    if palette.mode != "auto" or not mix:
+        return tracks
+    matched = _matched_guitars(tracks, sketch)
+    if not matched:
+        return tracks
+    parts, guide, line, notes, matches = matched
+    if any(t.control_changes or t.pitch_bends for t in parts):
         return tracks
 
     starts = [n.start for n in notes]
@@ -103,9 +121,45 @@ def complete_guitar_chords(tracks, mix, sketch, palette):
         last = n.start
         ends[n.pitch] = end
 
-    revised = {id(t): replace(t, notes=sorted(t.notes + add, key=lambda n: n.start))
-               for t, add in zip(parts, extra) if len(add) >= 4}
-    return [revised.get(id(t), t) for t in tracks] if revised else tracks
+    return _add_chord_notes(tracks, parts, extra)
+
+
+def restore_upper_guitar(tracks, sketch, cues):
+    """常规合谱后，接回速写和吉他分轨共同支持的和弦上方旋律。"""
+    if not cues:
+        return tracks
+    matched = _matched_guitars(tracks, sketch)
+    if not matched:
+        return tracks
+    parts, guide, line, notes, _ = matched
+    backing = _index(n for t in guide if not 24 <= t.program < 32 for n in t.notes)
+    occupied = PitchTimeline(n for t in tracks if not t.is_drum for n in t.notes)
+    owner = {id(n): i for i, t in enumerate(parts) for n in t.notes}
+    starts = [n.start for n in notes]
+    played = [Counter(n.pitch for n in t.notes) for t in parts]
+    added = [[] for _ in parts]
+    for i, cue in sorted(pair_onsets(line, cues, .05).items()):
+        n = line[i]
+        end = min(n.end, cue.end)
+        if (cue.confidence < .5 or not 52 <= n.pitch <= 88
+                or not .10 <= end - n.start <= 1.2 or has_onset(backing, n, .08)
+                or occupied.overlaps(n.pitch, n.start - .07, end)):
+            continue
+        chord = notes[bisect_left(starts, n.start - .055):bisect_right(starts, n.start + .055)]
+        if not chord or max(q.pitch for q in chord) > n.pitch - 2:
+            continue
+        dest = owner[id(chord[0])]
+        target = parts[dest]
+        # 失真吉他的泛音也可能被两路同时识别，只接回本轨多次弹过的音。
+        if (played[dest][n.pitch] < 2 or target.control_changes or target.pitch_bends
+                or any(owner[id(q)] != dest for q in chord)):
+            continue
+        if added[dest] and added[dest][-1].end > n.start:
+            continue
+        harmonic = any(n.pitch - q.pitch in (12, 19, 24) for q in chord)
+        velocity = recovered_velocity(n, target.program, direct=False, crossing=harmonic)
+        added[dest].append(replace(n, end=end, velocity=velocity))
+    return _add_chord_notes(tracks, parts, added)
 
 
 def recover_short_chords(tracks, mix, sketch, palette):

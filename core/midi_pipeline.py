@@ -1993,7 +1993,7 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 if log_cb:
                     log_cb(f"    [MIDI] 其他伴奏中有 {len(chords)} 个密集和弦音缺少原声依据，已暂存，可试听恢复。")
         if fusion and stereo and not ensemble:
-            from core.midi.guitar_fusion import restore_high_guitar, tighten_short_strums
+            from core.midi.guitar_fusion import restore_high_guitar, restore_upper_guitar, tighten_short_strums
             from core.midi.piano_release import repair_piano_releases
             from core.midi.synth_fusion import restore_synth_parts
             from core.midi.wind_fusion import complete_brass, restore_woodwind_phrases
@@ -2046,6 +2046,10 @@ def make_score_reviewer(audio_path, models_dir, base_dir=None, log_cb=None, chec
                 revised = restore_brass_chords(tracks, original, sketch, records.get("held", ()))
                 if log_cb and revised is not tracks:
                     log_cb("    [铜管] 将错分到键盘的短句并回原有铜管轨")
+                tracks = revised
+                revised = restore_upper_guitar(tracks, sketch, cues)
+                if log_cb and revised is not tracks:
+                    log_cb("    [吉他] 接回速写与分轨共同支持的高声部")
                 tracks = revised
         if any(records.values()):
             return ReviewedScore(tracks, records)

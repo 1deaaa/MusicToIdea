@@ -19,6 +19,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 import numpy as np
 
 from core.midi.choir import VOCAL_ROLES, vocal_bleed_anchors
+from core.midi.guitar import limit_chord_extension
 from core.midi.instrumentation import Palette
 from core.midi.solo_dynamics import match_bass_dynamics
 from core.midi.vocal_dynamics import balance_vocal_velocities, match_solo_dynamics
@@ -525,8 +526,8 @@ def repair_premature_offsets_from_audio(
     """基于音频声学衰减与和弦一致性的异常欠延通用修复（同步遵守临界频带不协和收口上限）。
 
     钢琴只复核同起和弦内异常短促且持续共鸣的音，保留独立短音和断奏。
-    其他拨弦及打击弦乐还复核分解和弦与独立短音。延长受同音重击、声学
-    衰减和不协和换位边界限制。
+    其他拨弦及打击弦乐还复核分解和弦与独立短音。吉他和弦同时收弦时额外检查短窗衰减。
+    延长受同音重击、声学衰减和不协和换位边界限制。
     """
     if track.is_drum or not track.notes or waveform is None or sr <= 0 or waveform.size == 0:
         return track
@@ -615,6 +616,12 @@ def repair_premature_offsets_from_audio(
                 if ceiling_s > n.end + 0.025:
                     repaired_end = tracker.track_acoustic_end(n.pitch, n.start, n.end, ceiling_s)
                     if repaired_end > n.end + 0.025:
+                        # 用整组原始音尾判断，避免先延长的弦改变后面各弦的判断。
+                        if track.role == "guitar" and len(cl) >= 2 and any(
+                            notes[j].pitch != n.pitch and abs(end - n.end) < .035
+                            for j, end in zip(cl, ends)
+                        ):
+                            repaired_end = limit_chord_extension(waveform, sr, n, repaired_end)
                         n.end = repaired_end
 
     out = CanonicalTrack(

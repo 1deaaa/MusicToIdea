@@ -1,4 +1,4 @@
-"""MuScriptor 吉他专轨的跨窗主音色跟踪。"""
+"""MuScriptor 吉他专轨的音色跟踪与收弦判断。"""
 
 from collections import defaultdict
 from collections.abc import Iterator
@@ -13,6 +13,31 @@ _RATE = 16000
 _WINDOW_SECONDS = 5
 _WINDOW_SAMPLES = _RATE * _WINDOW_SECONDS
 _Parts = dict[int, list[CanonicalNote]]
+
+
+def limit_chord_extension(wave: np.ndarray, sr: int, note: CanonicalNote, proposed: float) -> float:
+    """几根弦同时收住时，用短窗区分制音和下一和弦留下的共振。"""
+    if proposed - note.end < .05 or note.end - note.start < .08:
+        return proposed
+
+    # 通用延音跟踪的长窗会跨过换和弦的位置。这里分别测收弦前和拟延长区间。
+    half = round(.030 * sr)
+    before = np.linspace(max(note.start + .02, note.end - .10), note.end - .02, 4)
+    after = np.linspace(note.end + .025, min(note.end + .20, proposed - .02), 6)
+    centers = np.rint(np.concatenate((before, after)) * sr).astype(int)
+    if half < 1 or centers[0] < half or centers[-1] + half > len(wave):
+        return proposed
+    frames = wave[centers[:, None] + np.arange(-half, half)]
+    size = 1 << (2 * half - 1).bit_length()
+    spectrum = np.fft.rfft(frames * np.hanning(2 * half), n=size, axis=1)
+    harmonics = 440 * 2 ** ((note.pitch - 69) / 12) * np.arange(1, 7)
+    bins = np.rint(harmonics * size / sr).astype(int)
+    bands = bins[(bins > 0) & (bins < size // 2), None] + np.arange(-1, 2)
+    power = np.square(np.abs(spectrum[:, bands])).sum(axis=(1, 2))
+    # 谐波已衰减至少 4 dB，只留很短的余音。后面的独立音尾检测仍可校正。
+    if power[:len(before)].mean() > 10 ** .4 * (power[len(before):].mean() + 1e-10):
+        return note.end + .025
+    return proposed
 
 
 def boundary_attacks(wave_16k: np.ndarray) -> set[int]:

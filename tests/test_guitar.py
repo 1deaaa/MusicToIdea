@@ -5,7 +5,39 @@ import unittest
 import numpy as np
 
 from core.midi.guitar import stabilize_guitar_tracks
+from core.midi.postprocess import repair_premature_offsets_from_audio
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
+
+
+class GuitarReleaseTests(unittest.TestCase):
+    def test_damping_is_per_string_and_independent_of_note_order(self):
+        sr = 16000
+        time = np.arange(sr) / sr
+        notes = [CanonicalNote(p, .20, .40) for p in (57, 64, 72)]
+
+        def string(pitch, tail):
+            hz = 440 * 2 ** ((pitch - 69) / 12)
+            return np.sin(2 * np.pi * hz * time) * np.where(time < .40, 1., tail)
+
+        wave = (string(57, .5) + string(64, .5) + string(72, 1.)) / 3
+        for chord in (notes, notes[::-1]):
+            track = CanonicalTrack("吉他", 29, role="guitar", notes=chord)
+            result = repair_premature_offsets_from_audio(track, wave, sr)
+            ends = {n.pitch: n.end for n in result.notes}
+            for pitch in (57, 64):
+                self.assertAlmostEqual(ends[pitch], .425)
+            self.assertGreater(ends[72], .55)
+        self.assertTrue(all(n.end == .40 for n in notes))
+
+    def test_independent_pluck_and_non_guitar_keep_normal_sustain(self):
+        sr = 16000
+        time = np.arange(sr) / sr
+        wave = np.sin(2 * np.pi * 220 * time) * np.where(time < .40, 1., .5)
+        for role, pitches in (("guitar", [57]), ("bass", [57, 64])):
+            track = CanonicalTrack("拨弦", 26 if role == "guitar" else 33, role=role,
+                                   notes=[CanonicalNote(p, .20, .40) for p in pitches])
+            result = repair_premature_offsets_from_audio(track, wave, sr)
+            self.assertGreater(result.notes[0].end, .55)
 
 
 class GuitarTests(unittest.TestCase):

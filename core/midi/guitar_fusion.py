@@ -332,10 +332,11 @@ def _repeated_plucks(key, guitar, guide, raw, backing, existing):
         # 只接回木吉他休止时的独立段落，已有长音的尾部也算在内。
         if bisect_left(starts, note.end + .7) > bisect_right(ends, note.start - .7):
             return False
-        # 不能用整曲最低音代表每个乐句的键盘音域。附近至少隔开一个纯四度。
+        # 键盘通常高出至少纯四度。只容忍密集伴奏中一次孤立的低音，且必须避开同音和相邻半音。
         lo = bisect_left(times, note.start - 5.)
         hi = bisect_right(times, note.start + 5.)
-        if any(pitch < note.pitch + 5 for _, pitch in keyboard[lo:hi]):
+        low = [pitch for _, pitch in keyboard[lo:hi] if pitch < note.pitch + 5]
+        if low and (len(low) > 1 or hi - lo < 10 or abs(low[0] - note.pitch) < 2):
             return False
         # 既不拆有踏板延续的音，也不拆弹奏中途踏板有变化的音。
         for events in pedals:
@@ -351,8 +352,8 @@ def _repeated_plucks(key, guitar, guide, raw, backing, existing):
             if n.end - n.start <= .14 and key.notes[i].end - key.notes[i].start <= .08
             and has_onset(raw, n, .05) and not has_onset(backing, n, .08)]
     total = Counter(n.pitch for n in key.notes)
-    pitches = {p for p, count in Counter(n.pitch for n in hits).items()
-               if count >= max(4, .6 * total[p])}
+    support = Counter(n.pitch for n in hits)
+    pitches = {p for p, count in support.items() if count >= 4 and 2 * count > total[p]}
     selected = [n for n in hits if n.pitch in pitches and independent(n)]
     pitches = {n.pitch for n in selected}
     if len(pitches) < 3 or len(selected) < 16 or len({int(n.start) for n in selected}) < 4:
@@ -360,6 +361,8 @@ def _repeated_plucks(key, guitar, guide, raw, backing, existing):
     moved = set(map(id, selected))
     kept = [n for n in key.notes if id(n) not in moved]
     known = _index(selected)
+    # 补新音缺少钢琴专轨的交叉确认，仍须六成以上的重复起音支持。
+    pitches = {p for p in pitches if support[p] >= .6 * total[p]}
     allowed = {id(n) for n in guitar.notes if n.pitch in pitches and n.end - n.start <= .14
                and has_onset(known, n, 2.) and independent(n)}
     return selected, kept, allowed

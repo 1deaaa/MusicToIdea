@@ -96,6 +96,39 @@ class GuitarFusionTests(unittest.TestCase):
         ):
             self.assertIs(restore_short_guitar(tracks, line, guide, palette), tracks)
 
+    def test_repeated_plucks_need_a_majority_and_separate_keyboard_register(self):
+        line = [replace(n, end=n.start + .06) for n in self.notes]
+        # 48 有 8/14 次得到三方支持，49 只有 8/16 次。未获支持的触键都应保留。
+        rest = [Note(p, 16. + i, 16.2 + i) for p, count in ((48, 6), (49, 8)) for i in range(count)]
+        upper = [replace(n, pitch=72) for n in self.notes]
+        piano = Track("钢琴", 0, notes=line + rest + upper, role="piano")
+
+        def recover(low):
+            sketch = [replace(self.guide, notes=line), replace(piano, notes=upper + low)]
+            return restore_short_guitar([piano], line, sketch, Palette())
+
+        kept, guitar = recover([Note(39, 5.125, 5.2)])
+        self.assertEqual(guitar.notes, [n for n in line if n.pitch != 49])
+        self.assertTrue(all(n in kept.notes for n in rest))
+        # 相邻半音与同音即使只偶尔出现，也不能视为分开的声部。
+        for pitch in (47, 48):
+            kept, guitar = recover([Note(pitch, 5.125, 5.2)])
+            self.assertNotIn(line[24], guitar.notes)
+            self.assertIn(line[24], kept.notes)
+            self.assertIn(line[26], guitar.notes)
+        self.assertEqual(recover([replace(n, pitch=39) for n in upper]), [piano])
+
+    def test_marginal_pluck_majority_moves_notes_without_guessing_missing_attacks(self):
+        line = [replace(n, end=n.start + .06) for n in self.notes]
+        rest = [Note(48, 16. + i, 16.2 + i) for i in range(6)]
+        upper = [replace(n, pitch=72) for n in self.notes]
+        piano = Track("钢琴", 0, notes=line + rest + upper, role="piano")
+        missing = [Note(p, 3.125, 3.2, 80) for p in (48, 49)]
+        guide = replace(self.guide, notes=sorted(line + missing, key=lambda n: n.start))
+        _, guitar = restore_short_guitar([piano], guide.notes, [guide], Palette())
+        self.assertIn(line[0], guitar.notes)
+        self.assertEqual([n.pitch for n in guitar.notes if n.start == 3.125], [49])
+
     def test_sparse_short_guitar_cannot_validate_its_own_recovery(self):
         notes = [replace(n, end=n.start + .08) for n in self.notes]
         guide = replace(self.guide, notes=notes)

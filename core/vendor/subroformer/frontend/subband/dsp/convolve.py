@@ -5,6 +5,22 @@ from torch import Tensor
 from .utils import fix_length
 
 
+def spectral_product(x: Tensor, h: Tensor) -> Tensor:
+    """逐频点对输入通道求内积，不对滤波器取共轭。"""
+    try:
+        return torch.einsum("bil,oil->bol", x, h)
+    except RuntimeError as exc:
+        if "CUBLAS_STATUS_NOT_SUPPORTED" not in str(exc) or "cublasCgemmStridedBatched" not in str(exc):
+            raise
+
+    # 部分 CUDA 环境不支持该复数批乘。逐批分块归约，限制广播乘积约为 16 MiB。
+    block = max(1, (16 << 20) // (h[0].numel() * h.element_size()))
+    return torch.stack([
+        torch.cat([(sample * filters).sum(dim=1) for filters in h.split(block)])
+        for sample in x
+    ])
+
+
 def fftconvolve(x: Tensor, h: Tensor, use_complex_fft: bool, mode="same") -> Tensor:
     """Convolution with FFT.
 
@@ -36,7 +52,7 @@ def fftconvolve(x: Tensor, h: Tensor, use_complex_fft: bool, mode="same") -> Ten
     H = fft(torch.nn.functional.pad(h, (0, L - L2)))
 
     # multiply in frequency domain and IFFT
-    Y = torch.einsum('bil,oil->bol', X, H)  # (b, o, l)
+    Y = spectral_product(X, H)
     y = ifft(Y, n=L)
 
     if mode == "full":

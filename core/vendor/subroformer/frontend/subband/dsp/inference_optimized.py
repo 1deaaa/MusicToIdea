@@ -7,7 +7,7 @@ import torch.nn.functional as F
 from einops import rearrange
 
 from .analytic import real_to_analytic
-from .convolve import fftconvolve
+from .convolve import fftconvolve, spectral_product
 from .subband_fast_triangle import SubbandFilter
 from .utils import shift_frequency
 
@@ -117,7 +117,7 @@ class InferenceSubbandFilter(SubbandFilter):
                     filter_spectrum = torch.fft.fft(F.pad(weights, (0, fft_samples - filter_samples)))
                     if self.level >= 3:
                         self._filter_spectra[("analysis", start)] = filter_spectrum
-                product = torch.einsum("bil,oil->bol", input_spectrum, filter_spectrum)
+                product = spectral_product(input_spectrum, filter_spectrum)
                 filtered = torch.fft.ifft(product, n=fft_samples)
             filtered = filtered[..., filter_samples // 2 - 1:filter_samples // 2 - 1 + samples]
             filtered = self._shift(
@@ -149,7 +149,7 @@ class InferenceSubbandFilter(SubbandFilter):
             chunk = rearrange(inputs[:, start:start + self.chunk_size], "b s l -> (b s) l")
             chunk = rearrange(chunk * self.factor, "b l -> b 1 l")
             spectrum = torch.fft.fft(F.pad(chunk, (0, fft_samples - chunk.shape[-1])))
-            product = torch.einsum("bil,oil->bol", spectrum, filter_spectrum)
+            product = spectral_product(spectrum, filter_spectrum)
             expanded = torch.fft.ifft(product, n=fft_samples)
             expanded = rearrange(expanded, "b t2 t1 -> b (t1 t2)")
             expanded = expanded[..., self.up.shape[-1] // 2:self.up.shape[-1] // 2 + samples]

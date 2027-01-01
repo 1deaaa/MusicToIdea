@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import requests
 
+from core.network_routes import probe_route_metrics as _probe_route_metrics
 from core.model_catalog import (
     ALL_ASSET_ORDER,
     ALL_MODEL_ORDER,
@@ -104,53 +105,6 @@ def get_part_file_path(model_id: str, models_dir: str | Path) -> Path:
     if spec.model_format == "zip_onnx":
         return root / "midi" / f"{spec.filename}.part"
     return get_model_target_dir(spec, root) / f"{spec.filename}.part"
-
-
-def _probe_route_metrics(url: str, timeout: float = 4.5, sample_bytes: int = 524_288) -> Dict[str, Any]:
-    """探测单个地址的连通性、首包耗时（TTFB）与小样本真实下行吞吐速率（剔除建连/跳转握手干扰）。"""
-    metrics: Dict[str, Any] = {
-        "reachable": False,
-        "ttfb_s": None,
-        "speed_bps": 0.0,
-        "sample_bytes": 0,
-    }
-    if not url:
-        return metrics
-
-    headers = {"User-Agent": _USER_AGENT}
-    if sample_bytes > 0:
-        headers["Range"] = f"bytes=0-{sample_bytes - 1}"
-
-    start = time.monotonic()
-    try:
-        with requests.get(
-            url,
-            headers=headers,
-            stream=True,
-            allow_redirects=True,
-            timeout=(timeout, timeout),
-        ) as resp:
-            if resp.status_code not in (200, 206):
-                return metrics
-
-            metrics["reachable"] = True
-            metrics["ttfb_s"] = time.monotonic() - start
-
-            if sample_bytes > 0:
-                downloaded = 0
-                transfer_start = time.monotonic()
-                for chunk in resp.iter_content(chunk_size=32_768):
-                    if not chunk:
-                        continue
-                    downloaded += len(chunk)
-                    elapsed = max(time.monotonic() - transfer_start, 0.005)
-                    metrics["sample_bytes"] = downloaded
-                    metrics["speed_bps"] = downloaded / elapsed
-                    if downloaded >= sample_bytes or elapsed >= timeout:
-                        break
-    except requests.RequestException:
-        pass
-    return metrics
 
 
 def _head_latency(url: str, timeout: float = 4.0) -> Optional[float]:

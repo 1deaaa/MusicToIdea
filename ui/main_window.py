@@ -190,6 +190,9 @@ class MainWindow(QMainWindow):
         self._sep_busy = False
         self._dl_busy = False
         self._checking_update = False
+        self._silent_update_check = False
+        self._pending_update = None
+        self._archive_install = not (self.base_dir / ".git").exists()
         self._editor_maximized = False
         self._pre_max_was_maximized = False
         self._app_prefs: AppPrefs = load_app_prefs(self.base_dir)
@@ -207,6 +210,8 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._fit_window_to_screen()
         self._refresh_header_model_badge()
+        if self._archive_install and self._app_prefs.auto_update:
+            QTimer.singleShot(1800, lambda: self._on_check_update_clicked(automatic=True))
 
     def _fit_window_to_screen(self) -> None:
         """结合当前屏幕可用区域与 DPI 缩放设置合适窗口大小并居中显示。"""
@@ -567,6 +572,9 @@ class MainWindow(QMainWindow):
         self._act_auto_update = QAction("启动时自动更新", menu)
         self._act_auto_update.setCheckable(True)
         self._act_auto_update.setToolTip("开启后每次启动自动检查 GitHub / Gitee 上游更新，依赖变更时自动升级")
+        if self._archive_install:
+            self._act_auto_update.setText("启动时自动检查更新")
+            self._act_auto_update.setToolTip("后台检查版本，按网络偏好选择下载线路，确认后安装并重启")
         self._act_auto_update.toggled.connect(self._on_toggle_auto_update)
         menu.addAction(self._act_auto_update)
 
@@ -575,10 +583,16 @@ class MainWindow(QMainWindow):
         menu.addAction(self._act_check_update)
 
         src_menu = menu.addMenu("更新源")
+        self._update_source_menu = src_menu
         src_group = QActionGroup(src_menu)
         src_group.setExclusive(True)
         self._src_actions = {}
-        for key, label in (("auto", "自动测速（GitHub / Gitee）"), ("github", "优先 GitHub"), ("gitee", "优先 Gitee")):
+        self._source_labels = {
+            "auto": "自动测速（官方 / 国内镜像）" if self._archive_install else "自动测速（GitHub / Gitee）",
+            "github": "优先 GitHub",
+            "gitee": "优先国内镜像" if self._archive_install else "优先 Gitee",
+        }
+        for key, label in self._source_labels.items():
             act = QAction(label, src_menu)
             act.setCheckable(True)
             act.triggered.connect(lambda checked, k=key: self._on_select_update_source(k) if checked else None)
@@ -609,6 +623,7 @@ class MainWindow(QMainWindow):
         self._act_lock_official.blockSignals(True)
         self._act_lock_official.setChecked(self._app_prefs.lock_official_source)
         self._act_lock_official.blockSignals(False)
+        self._update_source_menu.setEnabled(not (self._archive_install and self._app_prefs.lock_official_source))
 
         for key, act in self._src_actions.items():
             act.blockSignals(True)
@@ -622,19 +637,20 @@ class MainWindow(QMainWindow):
         self._app_prefs.auto_update = bool(checked)
         save_app_prefs(self.base_dir, self._app_prefs)
         state = "已开启（下次启动自动检测 GitHub / Gitee，依赖变更时自动升级）" if checked else "已关闭（启动时不再自动检查更新）"
+        if checked and self._archive_install:
+            state = "已开启（下次启动自动检查源码包）"
         self.workspace_page.append_log(f"[更新] 启动时自动更新{state}。")
 
     def _on_toggle_lock_official(self, checked: bool) -> None:
         self._app_prefs.lock_official_source = bool(checked)
         save_app_prefs(self.base_dir, self._app_prefs)
-        msg = "已锁定官方源（启动器与更新检测将优先直连官方源）" if checked else "已恢复自动测速选源"
+        msg = "已锁定官方源" if checked else f"已恢复选源设置：{self._source_labels[self._app_prefs.update_source]}"
         self.workspace_page.append_log(f"[网络] {msg}。")
 
     def _on_select_update_source(self, source_key: str) -> None:
         self._app_prefs.update_source = source_key
         save_app_prefs(self.base_dir, self._app_prefs)
-        labels = {"auto": "自动测速", "github": "优先 GitHub", "gitee": "优先 Gitee"}
-        self.workspace_page.append_log(f"[更新] 上游更新源已切换为：{labels.get(source_key, source_key)}。")
+        self.workspace_page.append_log(f"[更新] 上游更新源已切换为：{self._source_labels[source_key]}。")
 
     def _open_app_dir(self) -> None:
         try:
@@ -642,11 +658,13 @@ class MainWindow(QMainWindow):
         except OSError:
             pass
 
-    def _on_check_update_clicked(self) -> None:
+    def _on_check_update_clicked(self, *, automatic=False) -> None:
         if self._checking_update:
             return
         self._checking_update = True
-        self.workspace_page.append_log("[更新] 正在检查 GitHub / Gitee 上游更新...")
+        self._silent_update_check = automatic
+        source = "源码包" if self._archive_install else "GitHub / Gitee"
+        self.workspace_page.append_log(f"[更新] 正在检查 {source}...")
         prefs_snap = AppPrefs(
             auto_update=self._app_prefs.auto_update,
             update_source=self._app_prefs.update_source,
@@ -663,15 +681,17 @@ class MainWindow(QMainWindow):
         self._checking_update = False
         self.workspace_page.append_log(f"[更新] {result.message}")
 
-        if result.status == "up_to_date":
-            QMessageBox.information(self, "检查更新", result.message)
-            return
-
         if result.status != "update_available":
-            QMessageBox.information(self, "检查更新", result.message)
+            if not self._silent_update_check:
+                QMessageBox.information(self, "检查更新", result.message)
             return
 
         details = [f"来源：{result.remote_name}", f"新增提交：{result.behind_count} 个"]
+        if result.archive is not None:
+            details = [f"来源：{result.remote_name} · {result.current_branch}",
+                       f"有 {len(result.changed_files)} 个文件不同，包括可能的本地修改。",
+                       "退出后将备份并同步这些文件，然后自动重启。工程、模型权重和偏好设置会保留。",
+                       "备份位置：.music2idea/backups"]
         if result.latest_summary:
             details.append(f"最新说明：{result.latest_summary}")
         if result.needs_dep_sync:
@@ -689,13 +709,10 @@ class MainWindow(QMainWindow):
         if ans != QMessageBox.StandardButton.Yes:
             return
 
-        if result.needs_exe_replace or result.needs_dep_sync:
-            ok, msg = launch_deferred_update_and_restart(self.base_dir, result, pid=os.getpid())
-            if ok:
-                self.workspace_page.append_log(f"[更新] {msg}")
-                self.close()
-            else:
-                QMessageBox.warning(self, "更新失败", msg)
+        if result.archive is not None or result.needs_exe_replace or result.needs_dep_sync:
+            self._pending_update = result
+            self.close()
+            self._pending_update = None
             return
 
         ok, msg = apply_fast_forward_update(self.base_dir, result)
@@ -742,6 +759,13 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
 
+        # 等用户确认放弃未保存内容后再启动助手，取消退出时不留下后台更新。
+        if self._pending_update is not None:
+            ok, msg = launch_deferred_update_and_restart(self.base_dir, self._pending_update, pid=os.getpid())
+            if not ok:
+                QMessageBox.warning(self, "更新失败", msg)
+                event.ignore()
+                return
         self.workspace_page.shutdown()
         self.model_page.shutdown()
         self.midi_editor_page.shutdown()

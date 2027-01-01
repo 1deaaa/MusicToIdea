@@ -1,4 +1,4 @@
-"""基于 Git 双远端（GitHub / Gitee）的安全检查与自动更新模块。"""
+"""Git 双远端和 GitHub 源码包更新入口。"""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 
 from core.app_prefs import AppPrefs, load_app_prefs
+from core import archive_routes, archive_update
 
 _USER_AGENT = "Music2Idea-Updater/1.0"
 _DEP_FILES = ("config/runtime.json", "requirements.txt")
@@ -60,6 +61,7 @@ class UpdateCheckResult:
     needs_exe_replace: bool = False
     needs_dep_sync: bool = False
     latest_summary: str = ""
+    archive: bytes | None = field(default=None, repr=False)
 
 
 def _default_update_config() -> UpdateConfig:
@@ -72,14 +74,14 @@ def _default_update_config() -> UpdateConfig:
                 remote_id="origin",
                 name="GitHub 官方源",
                 region="global",
-                url="https://github.com/1deaaa/MusicToIdea.git",
+                url=archive_routes.REPO + ".git",
                 probe_url="https://github.com/1deaaa/MusicToIdea.git/info/refs?service=git-upload-pack",
             ),
             UpdateRemote(
                 remote_id="gitee",
                 name="Gitee 国内源",
                 region="cn",
-                url="https://gitee.com/aideaaa/audio-separation.git",
+                url=archive_routes.GITEE_REPO + ".git",
                 probe_url="https://gitee.com/aideaaa/audio-separation.git/info/refs?service=git-upload-pack",
             ),
         ),
@@ -203,22 +205,38 @@ def _find_local_git_remote_name(base_dir: Path, target: UpdateRemote) -> Optiona
 
 
 def check_for_updates(base_dir: str | Path, prefs: Optional[AppPrefs] = None) -> UpdateCheckResult:
-    """只读检查上游 GitHub/Gitee 是否存在可快进的新提交（绝不改动工作区）。"""
+    """检查上游更新。源码包首次核对一致后记录版本，不修改程序文件。"""
     root = Path(base_dir)
     cfg = load_update_config(root)
     if not cfg.enabled:
         return UpdateCheckResult(status="up_to_date", message="当前配置未启用自动更新。")
 
     if not (root / ".git").exists():
+        if not (root / "app.pyw").is_file() or not (root / _LAUNCHER_EXE).is_file():
+            return UpdateCheckResult(status="not_git", message="未找到完整的 Music2Idea 安装目录。")
+        upstreams = {r.url.rstrip("/").removesuffix(".git").lower() for r in cfg.remotes}
+        if archive_routes.REPO.lower() not in upstreams:
+            return UpdateCheckResult(status="error", message="源码包更新需要配置 GitHub 官方源。")
+        options = prefs if prefs is not None else load_app_prefs(root)
+        try:
+            revision, changed, package, source = archive_update.check(
+                root, cfg.branch, cfg.check_timeout_s, preference=options.update_source,
+                locked=options.lock_official_source, allow_gitee=archive_routes.GITEE_REPO.lower() in upstreams,
+            )
+        except Exception as exc:
+            return UpdateCheckResult(status="error", message=f"检查源码包失败：{exc}")
         return UpdateCheckResult(
-            status="not_git",
-            message="当前目录不是 Git 仓库（可能为压缩包部署版本），无法自动拉取更新；请前往项目发布页下载新版。",
+            status="update_available" if changed else "up_to_date",
+            message=(f"源码包 {revision[:8]} 有 {len(changed)} 个文件不同（来自 {source}）。"
+                     if changed else f"源码包已是最新版本（通过 {source} 核对）。"),
+            remote_name=source, current_branch=cfg.branch,
+            changed_files=changed, archive=package, latest_summary=revision[:8],
         )
 
     if shutil.which("git") is None:
         return UpdateCheckResult(
             status="no_git_cli",
-            message="未在系统中检测到 git 命令，无法自动检查或拉取更新。",
+            message="当前目录含 Git 版本记录，请安装 Git 后更新，或将官方 ZIP 解压到新目录独立使用。",
         )
 
     try:
@@ -340,6 +358,8 @@ def apply_fast_forward_update(base_dir: str | Path, info: UpdateCheckResult) -> 
     root = Path(base_dir)
     if info.status != "update_available":
         return False, info.message
+    if info.archive is not None:
+        return False, "源码包更新需先退出软件。"
     if info.needs_exe_replace:
         return False, "本次更新包含启动器 Music2Idea.exe，需退出后由辅助脚本拉取并重启。"
 
@@ -354,6 +374,12 @@ def launch_deferred_update_and_restart(base_dir: str | Path, info: UpdateCheckRe
     root = Path(base_dir).resolve()
     cfg = load_update_config(root)
     wait_pid = int(pid if pid is not None else os.getpid())
+    if info.archive is not None:
+        try:
+            archive_update.launch(root, info.archive, wait_pid)
+            return True, "退出后将安装已检查的源码包并重启。"
+        except OSError as exc:
+            return False, f"启动源码包更新助手失败：{exc}"
     fetch_target = info.remote_id or info.remote_url or "origin"
     branch = info.current_branch or cfg.branch
     exe_path = root / _LAUNCHER_EXE

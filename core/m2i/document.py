@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core.m2i.registry import CommandContext
 from core.m2i.session import LiveSessionClient, discover_live_session
-from core.midi.exporter import read_midi_score
+from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_score
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 
 
@@ -189,3 +189,42 @@ def resolve_track_indices(tracks: Sequence[CanonicalTrack], selector: Optional[s
                 if idx not in matched:
                     matched.append(idx)
     return matched
+
+
+def save_new_midi(tracks, destination, grid) -> Path:
+    return write_new_midi(destination, lambda temp: export_canonical_tracks_to_midi(tracks, temp, tempo_grid=grid))
+
+
+def write_new_midi(destination, write) -> Path:
+    """先生成完整的 MIDI，再发布到新路径，避免覆盖同名文件。"""
+    import os
+    from tempfile import TemporaryDirectory
+
+    path = Path(destination).expanduser().absolute()
+    if path.exists() or path.suffix.lower() not in {".mid", ".midi"}:
+        raise ValueError("请指定不存在的 MIDI 文件")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as folder:
+        temp = Path(folder) / "score.mid"
+        write(temp)
+        if os.name == "nt":
+            temp.rename(path)  # Windows 的 rename 在目标存在时失败。
+        else:
+            os.link(temp, path)
+    return path
+
+
+def reference_audio(score: LoadedScore, explicit: str | None) -> Path | None:
+    """仅自动探测允许缺失。用户指定的对照不能静默跳过。"""
+    from core.midi_editor_service import find_matching_reference_audio
+
+    if explicit is not None:
+        path = Path(explicit).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"找不到指定的对照音频：{path}")
+        return path
+    if score.live_client:
+        path = (score.live_client.get_bootstrap().get("audio") or {}).get("path")
+        if path and Path(path).is_file():
+            return Path(path)
+    return find_matching_reference_audio(score.file_path) if score.file_path else None

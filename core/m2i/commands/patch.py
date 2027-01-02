@@ -10,14 +10,13 @@ from typing import Any, Dict, Optional
 
 from core.m2i.acoustic_audit import audit_midi_against_audio
 from core.m2i.json_input import load_patch_spec as _load_patch_spec
-from core.m2i.document import load_score, parse_bar_range
+from core.m2i.document import load_score, reference_audio, parse_bar_range, write_new_midi
 from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import DELTA_OPS, apply_score_patch
 from core.m2i.phrases import wire_phrase, preview_selection
 from core.m2i.registry import CommandContext, CommandResult, register_command
 from core.midi.event_patch import prepare_note_edits
 from core.midi.exporter import export_canonical_tracks_to_midi
-from core.midi_editor_service import find_matching_reference_audio
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
@@ -111,8 +110,14 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                             selection=set(score.ui_context.get("selected_note_ids", [])), review=score.review)
 
     events = None
+    append_only = all(op.get("append_only") for op in operations)
     if score.source_mode == "file" and all(r.op in DELTA_OPS or r.op == "edit_notes" for r in res.op_results):
         events = prepare_note_edits(score.file_path, score.tracks, res.note_delta)
+    elif score.source_mode == "file" and append_only:
+        additions = {i: target.notes[len(source.notes):]
+                     for i, (source, target) in enumerate(zip(score.tracks, res.tracks, strict=True))
+                     if len(target.notes) > len(source.notes)}
+        events = prepare_note_edits(score.file_path, score.tracks, [], appended=additions)
 
     # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
     before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
@@ -124,19 +129,11 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
 
     # 3. 若具备关联原音频且未关闭审计，则自动执行精修前后代理听觉保真度对比
     audit_delta: Optional[Dict[str, Any]] = None
+    if args.no_audit and args.audio is not None:
+        raise ValueError("--no-audit 与 --audio 不能同时使用")
     if not args.no_audit:
-        audio_path: Optional[Path] = Path(args.audio).expanduser().resolve() if args.audio else None
-        if audio_path is None and score.live_client is not None:
-            boot = score.live_client.get_bootstrap()
-            a_meta = boot.get("audio") or {}
-            if a_meta.get("path"):
-                cand = Path(str(a_meta["path"]))
-                if cand.is_file():
-                    audio_path = cand
-        if audio_path is None and score.file_path is not None:
-            audio_path = find_matching_reference_audio(score.file_path)
-
-        if audio_path is not None and audio_path.is_file():
+        audio_path = reference_audio(score, args.audio)
+        if audio_path is not None:
             aud_b = audit_midi_against_audio(
                 before_active, score.tempo_grid, audio_path=audio_path, bar_start=bar_start, bar_end=bar_end
             )
@@ -177,7 +174,11 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             out_p = Path(args.out).expanduser().resolve()
             if score.file_path and out_p == score.file_path.resolve():
                 raise ValueError("请为精修版指定不同的输出文件名。")
-            if events is not None:
+            if append_only:
+                write_new_midi(out_p, events.save if events is not None else
+                               lambda path: export_canonical_tracks_to_midi(
+                                   res.tracks, path, tempo_grid=res.grid, review=res.review))
+            elif events is not None:
                 out_p.parent.mkdir(parents=True, exist_ok=True)
                 events.save(str(out_p))
             else:

@@ -1,7 +1,9 @@
 ---
 name: mc-style-jazz
-description: Jazz as a style layer (爵士风格层) - what is specific to jazz and what is merely general music theory wearing a jazz hat. Chord-scale theory and the avoid-note idea, melodic minor harmony and the interchangeability that makes altered dominants work, the diminished and whole-tone resources, comping and voicing conventions, the head-solos-head form, bebop phrasing and accent placement, what a jazz arrangement measurably does differently (smallest roster, fewest entry events in the corpus), and an explicit transfer table saying which of these survive outside jazz. Use when writing or arranging in a jazz idiom, when a progression needs jazz reharmonization, when comping, when adding a solo section, or when deciding whether a jazz device belongs in a pop track. 爵士、bebop、和弦音阶、变化属、二五一、swing、solo、comping。
+description: 爵士、bebop、和弦音阶、变化属、二五一、swing、solo、comping。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 爵士风格层（Jazz）
 

@@ -1,7 +1,9 @@
 ---
 name: mc-rhythm-section
-description: Rhythm section arranging and MIDI programming (节奏组与打ち込み) - drums, bass and harmony instruments as one unit, and how to make programmed parts sound played. Includes a style-by-style drum pattern and tempo lookup (rock, funk, R&B, hip hop, jazz, blues, Afro-Cuban, Brazilian, country, metal, techno); kick/snare/cymbal roles, tempo ranges, straight/swing/shuffle/half-time feel, signature fills and hi-hat handling; groove classification by feel and subdivision; the order in which to pick a pattern; partial and percentage quantization; push/pull with real magnitudes; linear drumming; ghost notes; the top/bottom/left/right map of a kit; and the three ways a bass sits against the kick (locked / answering / interlocking). Use when choosing a drum pattern or tempo for a style, when programmed drums sound mechanical, when deciding what to quantize, or when filling the tempo/groove/push_pull/fill_policy/bass_kick_relation fields of an ARR-SPEC. 节奏组、各风格鼓型、速度区间、groove 分类、贝司、打ち込み、量化、律动、幽灵音符、线性鼓、抢拍拖拍、过门。
+description: 节奏组、各风格鼓型、速度区间、groove 分类、贝司、打ち込み、量化、律动、幽灵音符、线性鼓、抢拍拖拍、过门。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 节奏组与打ち込み（Rhythm Section & Programming）
 
@@ -308,11 +310,11 @@ DAW 的 humanize/randomize 功能。**放在最后用，不是第一选择**—�
 
 ---
 
-### 7.4 贝斯跟大鼓的硬规则，与 §7.1 并排（图解编曲）
+### 7.4 强调明快节拍的齐奏练习，互答式见 §7.1（图解编曲）
 
 图解编曲给了一条比 §7.1 三形态更硬的规则（p0047–0051）：
-**大鼓响时贝斯必须跟着弹；大鼓不响时贝斯可以单独弹；声音数量必须贝斯 ≥ 大鼓。**
-切分同理：**大鼓切分而贝斯不切分可以，大鼓不切分而贝斯单独切分是错的。**
+**练习齐奏时让贝斯随大鼓起音；大鼓不响时贝斯可以单独弹；声音数量必须贝斯 ≥ 大鼓。**
+切分同理：**大鼓切分而贝斯不切分可以，贝斯单独切分则会改变这个练习的齐奏目标。**
 
 ★ **这与 §7.1 的"互答式"直接冲突**，两家并排：图解编曲讲的是**明快节拍**这一档的默认，要的是律动结实；
 互答式是有意让两件错开做对话，代价就是律动松。判据是这一段要不要"结实"，要就按图解编曲的规则，不要才用互答。

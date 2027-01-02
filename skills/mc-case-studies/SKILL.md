@@ -1,7 +1,9 @@
 ---
 name: mc-case-studies
-description: The corpus layer (语料层) - how real recordings are made to testify for or against the textbook rules. Covers the reverse ARR-SPEC as the unit of the corpus, the corroboration table that turns rules times corpus into hit rates and tiers them as strong rule / tendency / not a rule, the two honesty constraints that keep the table from being circular, why naturally sampled corpora beat curated ones, what this corpus can and cannot measure, and how to look up a worked example. Use when checking whether a rule actually holds in real music, when adding a rule, when a rule and the data disagree, when annotating a track, or when you need a real-world example of a technique. 语料、佐证、命中率、实测 ARR-SPEC、反向规格、案例拆解、规则验证。
+description: 语料、佐证、命中率、案例拆解、规则验证。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 语料层（Case Studies & Corroboration）
 
@@ -157,12 +159,12 @@ Forkupines_Semantics、MERCMusic_Knockout、MR1103_Flags、SimonLyn_Copper
 
 | 规则 | 命中 | 档 |
 |---|---|---|
-| 能量曲线必须有下降 | **62/62** | **强规则** |
-| 编制必须有乐器中途进场 | **59/59** | **强规则** |
+| 样本中能量曲线有下降 | **62/62** | **强规则** |
+| 样本中有乐器中途进场 | **59/59** | **强规则** |
 | 至少一件乐器提前退场 | **59/59** | **强规则** |
 | 不该全声部严格对齐网格 | **62/62** | **强规则** |
 | 开场不该把乐器一次铺满 | **54/59** | **强规则** |
-| 全曲至少一处明显减法 | 36/62 = **70%** | **倾向** |
+| 全曲至少一处明显减法 | 36/62 ≈ **58.1%**（按所列计数） | **倾向** |
 | 最高潮前应有能量回落 | 全量 22% ／ 人工真值 5/7 | ★ **矛盾，只当手法** |
 | 编制在最高潮最密 | 25/59 = 42% | **挂起** |
 
@@ -170,7 +172,7 @@ Forkupines_Semantics、MERCMusic_Knockout、MR1103_Flags、SimonLyn_Copper
 
 | 档 | 在 skill 里怎么写 | 进 lint 吗 |
 |---|---|---|
-| **强规则** | "必须" | ✅ 硬检查 |
+| **强规则** | 本组样本高频 | 仅作参考 |
 | **倾向** | "通常应该" | ❌，进"写完后必过"清单 |
 | **手法** | "可以这么做" | ❌，只在诊断路径里出现 |
 | **挂起** | **不写进 skill** | ❌，只在佐证表里列着，等更多数据 |
@@ -221,8 +223,7 @@ Forkupines_Semantics、MERCMusic_Knockout、MR1103_Flags、SimonLyn_Copper
 | **佐证表** | **人类一般会不会这么做** |
 | **20 条自查** | **不这么做会不会听起来像 AI** |
 
-★ **所以 70% 的命中率不会机械地把一条 lint 检查降级。**
-一件事可能只有 70% 的人做，但**不做的那 30% 恰好都听起来像机器**。
+频率本身不能给听感定性。先检查反例和任务要求。
 
 ---
 

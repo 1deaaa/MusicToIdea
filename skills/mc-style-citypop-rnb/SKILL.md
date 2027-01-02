@@ -1,7 +1,9 @@
 ---
 name: mc-style-citypop-rnb
-description: City pop and R&B as a style layer (都会流行与 R&B 风格层) - the sound built on borrowed jazz harmony, a pushed bass, and deliberate space. The harmonic vocabulary that defines it and where it comes from, the rhythm-section signature of a bass ahead of the grid against drums on it, the instrumentation roster with its register discipline, a measured spectrum budget, why R&B is the most subtractive style in the corpus, and the transfer table. Use when writing or arranging city pop, neo-soul, or R&B-adjacent pop, when a track needs that late-night urban sound, when a groove needs to lean forward, or when borrowing these devices elsewhere. 都会流行、city pop、R&B、neo-soul、丸サ进行、抢拍贝司、Rhodes。
+description: 都会流行、city pop、R&B、neo-soul、丸サ进行、抢拍贝司、Rhodes。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 都会流行与 R&B 风格层（City Pop / R&B）
 

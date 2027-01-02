@@ -1,7 +1,9 @@
 ---
 name: mc-style-jpop
-description: J-pop as a style layer (日式流行风格层) - the chorus-centred design discipline that distinguishes Japanese pop from Western pop. Why the sabi sounds like the sabi and the first-aid kit when it will not lift, the two maximization strategies (exposure and anticipation) and the boredom trade-off that governs them, the internal structure of a chorus and the two ways to build one, the role and the optional nature of the o-sabi, the B-melo as a genuinely Japanese invention, and the transfer table for what survives outside J-pop. Use when writing or arranging J-pop or anime-adjacent pop, when a chorus does not lift, when deciding whether to add a bridge, or when borrowing a J-pop device into another style. 日式流行、Jpop、サビ、副歌、B メロ、大サビ、落ちサビ、动漫歌。
+description: 日式流行、Jpop、サビ、副歌、B メロ、大サビ、落ちサビ、动漫歌。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 日式流行风格层（J-POP）
 

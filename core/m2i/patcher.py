@@ -223,6 +223,10 @@ def apply_score_patch(
 
     originals = [list(tr.notes) for tr in working]
     ids = note_id_map or {}
+    if any(isinstance(o, dict) and o.get("append_only") for o in operations):
+        if not all(isinstance(o, dict) and o.get("op") == "add_notes"
+                   and o.get("append_only") is True for o in operations):
+            raise ValueError("保护原谱的续写请单独提交，只能包含 append_only 的 add_notes")
     targets = {id(n) for i, tr in enumerate(working) for j, n in enumerate(tr.notes)
                if ids.get((i, j), f"t{i}_n{j}") in (selection or ())}
     for idx, raw_op in enumerate(operations):
@@ -676,13 +680,25 @@ def apply_score_patch(
             if not isinstance(raw_notes, list) or not raw_notes:
                 raise ValueError(f"第 {idx + 1} 条 `add_notes` 缺少非空 `notes` 数组。")
             tr = working[ti]
-            tr.notes.extend(parse_note(item, grid) for item in raw_notes)
+            additions = sorted((parse_note(item, grid) for item in raw_notes), key=lambda n: n.start)
+            append = raw_op.get("append_only", False)
+            if append:
+                last = max((n.end for n in tr.notes), default=0)
+                if additions[0].start < last-1e-7:
+                    raise ValueError(f"{tr.name} 的续写起点早于原轨末音结束 {last:.4f} 秒")
+                ends = {}
+                for note in additions:
+                    if note.start < ends.get(note.pitch, 0)-1e-7:
+                        raise ValueError(f"{tr.name} 续写同键重叠：{note.pitch}")
+                    ends[note.pitch] = note.end
+            tr.notes.extend(additions)
             added = len(raw_notes)
             tr.notes.sort(key=lambda x: (x.start, x.pitch))
             # 已经手工编辑的预览乐句必须保留原有碎音与重叠，只增加明确请求的音。
-            if not preserve_draft_notes:
+            if not append and not preserve_draft_notes:
                 dirty_indices.add(ti)
-            op_results.append(PatchOpResult(idx, op, f"向 {tr.name} 补全 {added} 个漏检音符", added, [tr.name]))
+            label = "续写" if append else "加入"
+            op_results.append(PatchOpResult(idx, op, f"向 {tr.name} {label} {added} 个音符", added, [tr.name]))
 
         elif op == "dedup_against_tracks":
             ti = _resolve_single_track(working, raw_op.get("track"))

@@ -1,7 +1,9 @@
 ---
 name: mc-style-edm
-description: EDM and club music as a style layer (电子舞曲风格层) - a form built on layer addition and subtraction rather than verses and choruses. Why club structure works on the floor and not at home, the long build and the drums-only section that exists for the DJ, layering as form when there is no melody to carry it, the one place where absolute quantization is correct and the one constraint that still applies, sound design as the primary compositional act in this style, and the transfer table. Use when writing or arranging EDM, house, techno or club-oriented tracks, when a build does not build, when a drop lands flat, or when borrowing club devices into song-form music. 电子舞曲、EDM、house、techno、四踩、drop、build、层叠、俱乐部。
+description: 电子舞曲、EDM、house、techno、四踩、drop、build、层叠、俱乐部。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 电子舞曲风格层（EDM / Club）
 
@@ -133,9 +135,9 @@ four-on-the-floor 底鼓起
 
 | 原因 | 解法 |
 |---|---|
-| **build 已经和 drop 一样满** | ★ 回到 `mc-arrangement-arch` §2：**能量曲线必须有下降**（62/62 强规则）。build 顶点应该**比 drop 低** |
+| **build 已经和 drop 一样满** | 考虑在 build 留出响度或密度空间，也可用骤减形成反差 |
 | **低频在 build 里没让出来** | build 里**切掉低频**，drop 时一起回来——这是"落差"的物理来源 |
-| **drop 没有新东西** | drop 必须带一个**前面没出现过的元素**（一个音色、一个 riff） |
+| **drop 没有新东西** | 可引入新音色或 riff，也可以撤掉铺底突出已有节奏 |
 
 ### 4.3 ★ 一条要小心的默认值
 
@@ -212,7 +214,7 @@ four-on-the-floor 底鼓起
 
 ### 6.1 如果确实要全部为 0
 
-判断本身在 §6 已经讲完，这里只定写法：**在 `checks.exemptions` 里写明理由**（例如"网格化是本风格的语言"），**豁免必须写理由，不许静默跳过**。
+上游规格可记录例外理由。Music2Idea 不要求填写豁免表。
 
 ### 6.2 鼓机美学
 
@@ -220,7 +222,7 @@ four-on-the-floor 底鼓起
 > **冷、平，而且以此为荣。**
 
 ★ 这是一个**正当的风格选择**，不是偷懒。
-但它和"忘了做力度"在规格上长得一样——**所以必须写进 exemptions 才区分得开。**
+用听感或样本层次区分有意固定力度与漏做力度。
 
 ---
 
@@ -230,7 +232,7 @@ four-on-the-floor 底鼓起
 
 → 所以 `mc-sound-design` 在这个风格里的权重远高于别处。
 
-**它的 [reference.md](../mc-sound-design/reference.md) 里直接相关的配方**：
+下表保留上游配方索引。本仓库的包络、滑音与分层对照见 [电子音色](../m2i-technique-study/instruments.md)。
 
 | 需要 | 技法 | 页 |
 |---|---|---|

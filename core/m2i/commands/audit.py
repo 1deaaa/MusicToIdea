@@ -3,13 +3,10 @@
 from __future__ import annotations
 
 import argparse
-from pathlib import Path
-from typing import List, Optional
 
 from core.m2i.acoustic_audit import audit_midi_against_audio
-from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
+from core.m2i.document import load_score, reference_audio, parse_bar_range, resolve_track_indices
 from core.m2i.registry import CommandContext, CommandResult, register_command
-from core.midi_editor_service import find_matching_reference_audio
 
 
 def _configure(parser: argparse.ArgumentParser) -> None:
@@ -48,19 +45,11 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             skipped_muted = len(tracks) - len(active_tracks)
             tracks = active_tracks
 
-    audio_path: Optional[Path] = None
-    if not args.no_audio:
-        audio_path = Path(args.audio).expanduser().resolve() if args.audio else None
-        if audio_path is None and score.live_client is not None:
-            boot = score.live_client.get_bootstrap()
-            a_meta = boot.get("audio") or {}
-            if a_meta.get("path"):
-                cand = Path(str(a_meta["path"]))
-                if cand.is_file():
-                    audio_path = cand
-        if audio_path is None and score.file_path is not None:
-            audio_path = find_matching_reference_audio(score.file_path)
-
+    if args.no_audio and args.audio is not None:
+        raise ValueError("--no-audio 与 --audio 不能同时使用")
+    if not tracks:
+        raise ValueError("找不到待审计的轨道")
+    audio_path = None if args.no_audio else reference_audio(score, args.audio)
     report = audit_midi_against_audio(
         tracks,
         score.tempo_grid,
@@ -69,6 +58,8 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
         bar_end=bar_end,
         compare_scope=args.scope,
     )
+    report["audio_source"] = ("disabled" if args.no_audio else "explicit" if args.audio
+                              else "detected" if audio_path else "not_found")
     report["file_name"] = score.file_name
     report["skipped_muted_tracks"] = skipped_muted
 
@@ -78,7 +69,7 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
             f"## 代理听觉体检（纯符号心理声学模式）— `{score.file_name}` ({report['bar_range']})",
             f"- **说明**：{report['notes']}"
             + (f"（已跳过 {skipped_muted} 条静音辅助轨）" if skipped_muted else ""),
-            f"- **平均粗糙度（Plomp-Levelt）**：`{ov['avg_roughness']}`（<0.25 清澈，>=0.35 易浑浊刺耳）",
+            f"- **平均粗糙度估计**：`{ov['avg_roughness']}`（用于定位复核，不能判定听感）",
         ]
         if report["worst_bars"]:
             lines.append("- **粗糙度偏高小节**：" + ", ".join(f"B{x['bar']}({x['roughness']})" for x in report["worst_bars"]))
@@ -91,7 +82,7 @@ def handle_audit(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
         "single_track_vs_full_mix": "单轨 MIDI vs 整曲混音（侧重 Precision 与色度覆盖）",
     }.get(report["compare_scope"], report["compare_scope"])
 
-    lines: List[str] = [
+    lines: list[str] = [
         f"## 代理听觉声学质检 — `{score.file_name}` vs `{report['audio_name']}` ({report['bar_range']})",
         f"- **对照模式**：{scope_label} · **估算调性**：{report['key']}"
         + (f" · 已跳过 {skipped_muted} 条静音辅助轨" if skipped_muted else ""),

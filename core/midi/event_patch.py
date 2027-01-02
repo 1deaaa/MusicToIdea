@@ -34,7 +34,26 @@ def _paired_events(track):
                 )
 
 
-def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile:
+def _check_append_channel(events, ti, anchor, channel):
+    """仅在能确定后续声音归属的独占端口和通道上追加。"""
+    port = 0
+    for i, (_, msg) in enumerate(events[ti]):
+        if msg.type == "midi_port":
+            if i > anchor and port != msg.port:
+                raise ValueError("末音后发生 MIDI 端口变化，请先确认续写位置")
+            port = msg.port
+    for index, row in enumerate(events):
+        if index == ti:
+            continue
+        other_port = 0
+        for _, msg in row:
+            if msg.type == "midi_port":
+                other_port = msg.port
+            if other_port == port and getattr(msg, "channel", None) == channel:
+                raise ValueError("其他物理轨共享续写通道，请先分配独立通道")
+
+
+def prepare_note_edits(source: Path, tracks, edits: list[dict], *, appended=None) -> mido.MidiFile:
     """在原谱时间轴上校验并应用修改，冲突或歧义时整批拒绝。"""
     midi = mido.MidiFile(str(source))
     timeline = pretty_midi.PrettyMIDI(str(source))
@@ -55,19 +74,8 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
         for key, j, i in _paired_events(row):
             locations[key].append((ti, j, i))
 
-    changed = set()
-    expected = defaultdict(dict)
-    for edit in edits:
-        before, after = edit["before"], edit["after"]
-        track = tracks[edit["track"]]
-        key = (
-            to_tick(before["start"]),
-            to_tick(before["end"]),
-            before["pitch"],
-            before["velocity"],
-            track.program,
-            track.is_drum,
-        )
+    def locate(track, start, end, pitch, velocity):
+        key = (to_tick(start), to_tick(end), pitch, velocity, track.program, track.is_drum)
         choices = locations.get(key, ())
         if len(choices) > 1:
             choices = [
@@ -79,7 +87,14 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
             raise ValueError(
                 "找不到唯一的原始 MIDI 音符对，请检查同键重叠或同名齐奏轨。"
             )
-        ti, j, i = choices[0]
+        return choices[0]
+
+    changed = set()
+    expected = defaultdict(dict)
+    for edit in edits:
+        before, after = edit["before"], edit["after"]
+        track = tracks[edit["track"]]
+        ti, j, i = locate(track, before["start"], before["end"], before["pitch"], before["velocity"])
         if (ti, j) in changed:
             raise ValueError("补丁重复修改同一原始事件。")
         changed.add((ti, j))
@@ -95,7 +110,26 @@ def prepare_note_edits(source: Path, tracks, edits: list[dict]) -> mido.MidiFile
         row[i] = end, off.copy(note=after["pitch"])
         expected[ti][id(row[j][1])] = (id(row[i][1]), track.program)
 
-    for ti in {index for index, _ in changed}:
+    for index, additions in (appended or {}).items():
+        track = tracks[index]
+        if not track.notes:
+            raise ValueError("原轨无音符，无法确认续写通道")
+        # 乐谱轨号不等于原文件的物理轨号。用末音定位，拒绝含糊的同名齐奏或换音色。
+        last_note = max(track.notes, key=lambda n: n.end)
+        ti, j, _ = locate(track, last_note.start, last_note.end, last_note.pitch, last_note.velocity)
+        row = events[ti]
+        channel = row[j][1].channel
+        _check_append_channel(events, ti, j, channel)
+        for n in additions:
+            begin, end = to_tick(n.start), to_tick(n.end)
+            if begin >= end:
+                raise ValueError("续写音长不足一个 MIDI tick")
+            on = mido.Message("note_on", channel=channel, note=n.pitch, velocity=n.velocity)
+            off = mido.Message("note_off", channel=channel, note=n.pitch, velocity=0)
+            row.extend([(begin, on), (end, off)])
+            expected[ti][id(on)] = (id(off), track.program)
+
+    for ti in {index for index, _ in changed} | expected.keys():
         row = events[ti]
         # 音符移动后重新计算差分时间，轨尾可延长，其余消息保持原位。
         ordered = sorted(

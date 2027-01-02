@@ -9,6 +9,10 @@ description: 为指定 MIDI 轨推荐两三种乐器、替换人声或整轨切�
 
 ## 先看怎么演奏
 
+要解释实际奏法先用 study --techniques 找例子，按 [分乐器表](../m2i-technique-study/instruments.md) 复核。音名和八度直接读 lowest、highest 的 name，首次位置读 at。各轨起音最多的完整段读 most_attacks，平均力度看分段 velocity。音区、密度与力度的顶点可能分别落在不同句子。用户希望改写声部或改变编制时转到 [重配与续写](../m2i-reorchestration/SKILL.md)。
+
+先对照要解释的两句。分段音域直接引用 register_names，first_attack 和 last_attack 只用来讲首尾衔接。讲“全曲最低音”时同时给出那条轨的音名和实测小节。需要说明整体音区偏低时比较常用音区，不能只凭单个极低音下结论。力度和起音数量也分别指出具体声部与比较对象。交付前逐条对照引用的位置和数据，只保留与用户问题有关的比较。
+
 1. 读 [配器](../mc-orchestration/SKILL.md)。用 `inspect --track N --view events --include-artifacts --json` 按 next_offset 翻页，看主要音区与极端音、同时发声数量、起音间距、延音、踏板和弯音。用同段不限定轨道的 vertical 视图核对邻轨。多层铺底再读 mc-texture-layering，低音与鼓读 mc-rhythm-section，指定曲风就从 [索引](../README.md) 加载对应 mc-style-*。
 2. 区分还原和改编。还原优先对照同时间轴原声分轨，核对起音、亮暗、持续和换气。人声转换已按音区和泛音匹配持续型音色，先查看实际 program，保留合适的现有选择。仅有 MIDI 时按演奏特征推荐，避免宣称识别出原唱音色。
 3. 从下面筛出两三种能覆盖实际音区的乐器，说明各自在哪个实测乐句有优势和代价。只根据已核实的音域和奏法解释，不凭 MIDI 猜测具体弦位、把位、弓法或换气点。单线吹奏要留换气，密集和弦避开独奏管乐，持续和弦换拨弦会提前衰减。不要为适应乐器擅自移调、改力度或拆声部。

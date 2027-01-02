@@ -1,7 +1,7 @@
 """乐句预览与主谱差量之间的转换，仅在主动采纳时修改主谱。"""
 
 import secrets
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 from core.midi.automation import wire_automation
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack
@@ -23,6 +23,53 @@ def wire_phrase(draft):
             for n in draft.notes
         ],
     }
+
+
+def deliver_arrangement(score, parts, name, out, preview):
+    """改编拥有独立声部，不继承原轨的混音、独奏和复核标记。"""
+    from .document import save_new_midi
+
+    if preview:
+        if not score.live_client or out:
+            raise ValueError("整谱试听需要钢琴窗。离线请单独使用 --out")
+        preview_id = secrets.token_hex(6)
+        score.live_client.send_ui_command("preview_score", dict(
+            preview_id=preview_id, document_version=score.document_version,
+            score_id=score.score_id, name=f"{name} · 采纳将替换整谱", review={},
+            tracks=[dict(wire_phrase(p), source_index=None) for p in parts],
+            summary=f"已采纳{name}，可用 Ctrl+Z 撤销"))
+        return dict(preview_id=preview_id)
+    if out:
+        return dict(saved_path=str(save_new_midi(parts, out, score.tempo_grid)))
+    return {}
+
+
+def proposal_lint_target(score, draft, preview):
+    """普通选区按 phrase_state.js 的首音锚点模拟替换。未能模拟时明确限定为单轨。"""
+    if not score.live_client:
+        return "standalone", [draft]
+    base = [t for t in score.tracks if not t.default_muted]
+    ui = score.ui_context
+    selected = set(map(str, ui.get("selected_note_ids", [])))
+    if not preview or not selected:
+        return "overlay", [*base, draft]
+    ti = ui.get("active_track_index")
+    if type(ti) is not int or not 0 <= ti < len(score.tracks):
+        raise ValueError("选区轨道已变化，请重新读取 context")
+    source = score.tracks[ti]
+    if source.is_drum != draft.is_drum:
+        return "overlay", [*base, draft]
+    if source.default_muted or draft.control_changes or draft.pitch_bends:
+        return "standalone", [draft]
+    kept, picked = [], []
+    for j, n in enumerate(source.notes):
+        (picked if score.note_id_map.get((ti, j)) in selected else kept).append(n)
+    if len(picked) != len(selected):
+        raise ValueError("选区已变化，请重新读取 context")
+    shift = min(n.start for n in picked) - min(n.start for n in draft.notes)
+    kept.extend(replace(n, start=n.start+shift, end=n.end+shift) for n in draft.notes)
+    updated = replace(source, notes=sorted(kept, key=lambda n: (n.start, n.pitch)))
+    return "replace_selection", [updated if t is source else t for t in base]
 
 
 def send_variants(score, tracks, **options):

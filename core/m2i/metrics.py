@@ -50,14 +50,17 @@ def _infer_role_key(track: CanonicalTrack) -> str:
     text = f"{track.role} {track.name}".lower()
     if track.is_drum or "drum" in text or "鼓" in text:
         return "drums"
-    if "vocal" in text or "人声" in text or "lead" in text:
+    if "vocal" in text or "人声" in text:
         return "vocal"
-    if "bass" in text or "贝斯" in text:
+    # lead 和 bass 也可以是声部名称。先看明确乐器与 GM 音色，再用泛称。
+    if "贝斯" in text or "electric bass" in text or track.role.lower() == "bass":
         return "bass"
     if "guitar" in text or "吉他" in text:
         return "guitar"
-    if "piano" in text or "钢琴" in text:
+    if "piano" in text or "钢琴" in text or 0 <= track.program <= 7:
         return "piano"
+    if "bass" in text or 32 <= track.program <= 39:
+        return "bass"
     return "other"
 
 
@@ -71,6 +74,8 @@ def lint_midi_project(
     """执行确定性 MIDI 工程体检，输出结构化问题列表与汇总统计。"""
     key = estimate_key(tracks)
     sem_notes = compile_semantic_notes(tracks, grid, key)
+    # 起音统计按小节筛选，碰撞还要计入从前面延续进来的低音（含踏板）。
+    sounding = sem_notes
     if bar_start is not None:
         sem_notes = [n for n in sem_notes if n.bar >= bar_start]
     if bar_end is not None:
@@ -153,7 +158,8 @@ def lint_midi_project(
             )
 
     # 2. 跨轨低频碰撞检查（两个以上非鼓轨在 C3=48 以下同时发声且音程为小二度/大二度）
-    low_notes = [n for n in sem_notes if not n.is_drum and n.pitch < 48 and not n.artifact_flags]
+    low_notes = [n for n in sounding if not n.is_drum and n.pitch < 48 and not n.artifact_flags
+                 and (bar_end is None or n.bar <= bar_end)]
     low_clashes: List[Tuple[str, str]] = []
     for i in range(len(low_notes)):
         a = low_notes[i]
@@ -161,6 +167,8 @@ def lint_midi_project(
             b = low_notes[j]
             if b.start_sec >= a.effective_end_sec:
                 break
+            if bar_start is not None and b.bar < bar_start:
+                continue
             if a.track_index == b.track_index:
                 continue
             iv = abs(a.pitch - b.pitch)

@@ -1,11 +1,11 @@
 ---
 name: m2i-idea-variation
-description: 基于现有真实音乐抽取技法 DNA，做合法启发、仿写与原创变奏草稿的完整工作流。每当用户希望“照这首歌的感觉写一段”“把选中的钢琴改成另一种风格”“续写一个桥段”时必须加载。
+description: 局部改写、和弦织体、声部分层、候选试听和用户改稿后的拼接。
 ---
 
 # 基于母本的启发与变奏工作流 (`music2idea`)
 
-`Music2Idea` 的创作哲学不是让大模型闭门造车，而是**站在真实好音乐的肩膀上，抽离抽象技法 DNA，派生出属于用户自己的新点子**。
+整曲钢琴改编读 [钢琴缩编](../m2i-piano-reduction/SKILL.md)。长段原创与续写读 [长段创作](../m2i-long-form/SKILL.md)。借鉴具体乐器的手法先读 [奏法学习](../m2i-technique-study/SKILL.md)，跨乐器改编或保留原轨追加读 [重配与续写](../m2i-reorchestration/SKILL.md)。
 
 ---
 
@@ -72,7 +72,7 @@ description: 基于现有真实音乐抽取技法 DNA，做合法启发、仿写
 ```bash
 .\m2i.bat propose-track --preview --name "AI灵感-CityPop电钢" --program 4 --notes-json drafts/idea_01.json --out "projects/<歌名>/drafts/idea_01.mid"
 ```
-- 该命令会**自动执行 `m2i lint` 体检**，候选在选区旁弹出。先试听，采纳后可按 `Ctrl+Z` 撤销。离线时只导出文件。
+- 先核对返回的 lint_scope，单轨导出不能代表替换后的合奏，候选在选区旁弹出。先试听，采纳后可按 `Ctrl+Z` 撤销。离线时只导出文件。
 - 若 `lint` 报告警告（如 `low_end_masking_clash` 低频打架、`register_out_of_range` 音域越界、`flat_velocity_ai_tell` 力度过于机械），结合用户目的复核。区分主谱已有提示与草稿新增问题，保留有意的音乐处理。
 
 ### 第 5 步：交付试听指南

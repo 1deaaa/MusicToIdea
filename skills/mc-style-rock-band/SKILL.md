@@ -1,7 +1,9 @@
 ---
 name: mc-style-rock-band
-description: Rock and band-format music as a style layer (乐队编制风格层) - what changes when five people in a room have to play it. The band roster as a hard constraint, why rock opens with fewer instruments than any other style, power chords and the harmony rules that stop applying, and riff as the primary hook carrier - Rooksby's 30 riff types (interval / scale / chord based), riff length and the 3+1 repetition pattern, riff vs vocal (alternate, end-of-line, or sustain), where riffs sit in the form, variation devices, riff-drum-bass dovetailing, twin-guitar roles, drop D / open G tuning, and the transfer table. Use when arranging for a band lineup, when a track needs a riff hook, when a riff sounds monotonous or fights the vocal, when a rock arrangement feels thin or muddy, or when borrowing band devices into produced music. 摇滚、乐队、band、riff 写作、riff 类型、power chord、失真吉他、双吉他、drop D、调弦、现场感。
+description: 摇滚、乐队、band、riff 写作、riff 类型、power chord、失真吉他、双吉他、drop D、调弦、现场感。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 乐队编制风格层（Rock / Band）
 

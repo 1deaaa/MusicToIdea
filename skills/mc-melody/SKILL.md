@@ -1,7 +1,9 @@
 ---
 name: mc-melody
-description: Melody writing (旋律法) - what a melodic line expresses and how to make it singable. Direction and interval width as expression, the hard limits on leaps and how to prepare and land them (windup, run-up, cushion, rebound), range setting against the human voice and the passaggio, long and short note values, cadence treatment and the eight degrees of closure, motive-phrase-section construction and the six causes of segmentation, and a checklist against predictable cliche. Use when writing or fixing a melody, when a line is unsingable or bland or too predictable, when deciding a key and range for a specific singer, when a melody gets buried by the accompaniment, or when filling melody_register in an ARR-SPEC. 旋律、曲调、跳进、音域、乐句、动机、唱不上去、太套路。
+description: 旋律、曲调、跳进、音域、乐句、动机、唱不上去、太套路。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 旋律法（Melody Writing）
 

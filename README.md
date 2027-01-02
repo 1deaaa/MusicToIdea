@@ -174,7 +174,12 @@ GitHub 接口暂时不可用时，软件会尝试从项目的 Gitee 仓库核对
 
 - **确定性命令行工具（`m2i.bat` / `core/m2i/`）**：提供 `context`（读取实时钢琴窗选区）、`inspect`（精确读谱）、`harmony`（踏板感知调性与罗马级数）、`audit`（原声 vs MIDI 声学对照）、`lint`（工程排雷）、`diff`（段落对比）、`focus`（反向高亮钢琴窗区域）、`patch`（可撤销外科修谱）、`propose-track --preview`（选区旁弹出可试听灵感草稿）等插件化子命令。
 - **混音台**：在钢琴窗点「混音台」或按 F3。分轨调整先读 [操作卡](skills/m2i-mixer/SKILL.md)，听感诊断读 [混音意图](skills/mc-mix-intent/SKILL.md)。用 `m2i mix status --json`、`m2i schema mix` 查状态与用法。试听后点「写入乐谱」并保存，合入音量和声像曲线。
-- **40 项音乐技能库（[`skills/README.md`](skills/README.md)）**：包含 17 项 Music2Idea 原生工作流/听觉质检/修谱/改编技能，以及 23 项涵盖和声、旋律、配器、曲式、织体与 9 大曲风的乐理百科（基于 MIT 协议引入自社区项目 `jtydhr88/music-composition-skills`）。
+- **学习一件乐器的写法** 用 `study --file input.mid --track 1,2 --bars 5-12 --techniques --brief --json` 查起音、连击、松键空档与表情变化。对照录音识别可能的演奏动作，见[分乐器听辨表](skills/m2i-technique-study/instruments.md)。
+- **重配编制与续写** 用 `revoice --file input.mid --parts 编制.json --json` 预演分部和八度配置。仅保留指定声部的音符，另存加 `--out trio.mid`。原轨末尾追加用 `patch` 的 `add_notes` 配合 `append_only`，见[映射与追加示例](skills/m2i-reorchestration/SKILL.md)。
+- **按段学习与批量改编** 用 `study --file input.mid --size 4 --json` 看乐句回归、移调和跨段延音。核实轨号后，`piano --file input.mid --melody 0 --bass 1 --harmony 2 --sparse 1-8 --full 17-24 --out piano.mid` 另存钢琴稿。去掉 --out 和路径只查取舍及跨度。只保留指定轨的音符，内声可删减或八度移位，不移植控制器与弯音。见[钢琴缩编](skills/m2i-piano-reduction/SKILL.md)。
+- **原创乐段** 用 `compose --bpm 92 --part a.json --part b.json --out idea.mid` 合并多份乐句的同名声部。支持只检查或另存为新 MIDI，见[长段创作与格式](skills/m2i-long-form/SKILL.md)。命令在项目根目录前加 `.\m2i.bat`。
+- **常用命令速查** 用 `schema --brief` 查看命令与补丁操作，`schema piano` 等可查详细示例。用 `study --file idea.mid --size 1 --brief --intervals 1,11` 查高频节奏型及需复核的音程重叠。详见[编曲实测与局限](docs/Agent编曲实测.md)。
+- **音乐技能库（[`skills/README.md`](skills/README.md)）**：包含 Music2Idea 原生工作流/听觉质检/修谱/改编技能，以及 23 项涵盖和声、旋律、配器、曲式、织体与 9 大曲风的乐理百科（基于 MIT 协议引入自社区项目 `jtydhr88/music-composition-skills`）。
 
 ---
 

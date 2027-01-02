@@ -1,7 +1,9 @@
 ---
 name: mc-style-cinematic
-description: Cinematic and hybrid orchestral music as a style layer (影视管弦与 hybrid 风格层) - the library's landing point for what "film grade" actually means. The three colour-configuration principles (pure-timbre layering, juxtaposition, and the mixed use of both), unison-that-is-not-unison and rhythmic heterophony as tension devices, why cinematic harmony is often non-functional and what replaces function, the orchestral-plus-electronic hybrid stack, the difference between scoring to picture and writing a song, and the transfer table. Use when writing orchestral or hybrid cues, when a track needs scale rather than volume, when an orchestral mockup sounds fake, or when borrowing cinematic devices into song-form music. 影视配乐、管弦、hybrid、氛围、电影级、trailer、齐奏不齐。
+description: 影视配乐、管弦、hybrid、氛围、电影级、trailer、齐奏不齐。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 影视管弦与 hybrid 风格层（Cinematic）
 

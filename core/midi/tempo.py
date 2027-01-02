@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
-import torch
 
 from core.midi.meter import five_beat_grid
 from core.midi.schema import MasterTempoGrid
@@ -34,6 +33,9 @@ _PREFERRED_BPM_MAX = 176.0
 
 def _has_local_beat_this_ckpt(models_dir: str | Path) -> Optional[Path]:
     """查找本地已下载的 beat_this-final0.ckpt，未找到则返回 None。"""
+    # 读谱与乐句编辑同样会导入本模块，只有访问节拍模型才需加载推理引擎。
+    import torch
+
     local_ckpt = Path(models_dir) / "midi" / "beat_this-final0.ckpt"
     hub_ckpt = Path(torch.hub.get_dir()) / "checkpoints" / "beat_this-final0.ckpt"
     for cand in (local_ckpt, hub_ckpt):
@@ -46,6 +48,7 @@ def _has_local_beat_this_ckpt(models_dir: str | Path) -> Optional[Path]:
 def _local_beat_this_guard(models_dir: str | Path, log_cb: Optional[LogFn] = None):
     """拦截 beat_this 的海外网盘默认自动拉取，强制本地缓存优先、离线秒退不卡死。"""
     import beat_this.inference as bt_inf
+    import torch
     from muscriptor.utils.beats import BeatDetectionError
 
     orig_load_ckpt = bt_inf.load_checkpoint
@@ -505,6 +508,8 @@ def estimate_master_tempo(
         return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
 
     if device is None:
+        import torch
+
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
     try:

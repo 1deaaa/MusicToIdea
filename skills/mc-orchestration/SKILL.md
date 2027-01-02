@@ -1,7 +1,9 @@
 ---
 name: mc-orchestration
-description: Orchestration (配器) at the decision level - which instruments carry which line, pure vs mixed timbre, blending (unison, octave coupling, separate registers), balance, technique's effect on blend, register-dependent character, MIDI orchestration, and Chinese folk orchestra scoring - four sections, pairing/clash, melody/bass/harmony assignment, arranging/transplanting. Use when picking an instrument, adding a layer, muddy or vanishing woodwinds, fake MIDI mockups, erhu/pipa/dizi/suona/sheng/guzheng, or ARR-SPEC roster fields. 配器、乐器法、混合音色、八度叠合、乐器平衡、音区性格、MIDI 配器、民族管弦乐、民乐配器、二胡、琵琶、笛子、唢呐、笙、古筝、扬琴、总谱写法、移调乐器。 Tables in reference.md.
+description: 配器、乐器法、混合音色、八度叠合、乐器平衡、音区性格、MIDI 配器、民族管弦乐、民乐配器、二胡、琵琶、笛子、唢呐、笙、古筝、扬琴、总谱写法、移调乐器。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 配器（Orchestration）
 

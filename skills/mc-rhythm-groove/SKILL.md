@@ -1,7 +1,9 @@
 ---
 name: mc-rhythm-groove
-description: Rhythm and groove as musical material (节奏与律动) - what a rhythm is before anyone plays it. Beat feel versus tempo as independent variables, the weight structure of the bar, syncopation and anticipation and the precondition both require, the three ingredients of groove, onbeat versus offbeat feel and bounce, the melody's three possible relationships with the backbeat, and the ways a rhythmic figure can be repeated, displaced, deformed and contrasted. Use when choosing a beat feel or tempo, when a groove is stiff or foursquare, when the melody and the rhythm pattern are fighting, when deciding where accents fall, or when a section needs rhythmic contrast. 节奏、律动、拍子、切分、先现、八beat、十六beat、shuffle、正拍反拍、hemiola。
+description: 节奏、律动、拍子、切分、先现、八beat、十六beat、shuffle、正拍反拍、hemiola。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 节奏与律动（Rhythm & Groove）
 

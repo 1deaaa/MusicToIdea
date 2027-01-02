@@ -31,7 +31,6 @@ from core.midi.exporter import (
 from core.midi.phrase_store import check_drafts, load_drafts, save_drafts
 from core.midi.schema import CanonicalCC, CanonicalNote, CanonicalTrack, MasterTempoGrid
 from core.model_catalog import discover_soundfonts
-from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
 
 
 # 补充现代前端模块与音频/音源 MIME 类型，防止 Windows 注册表缺失导致 ES Module 或 AudioWorklet 加载失败
@@ -605,6 +604,8 @@ class MidiEditorSessionState:
 
         ref_path: Optional[Path] = None
         if reference_audio is not None:
+            from core.pipeline import SUPPORTED_AUDIO_EXTENSIONS
+
             cand = Path(reference_audio).resolve()
             if cand.is_file() and cand.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS:
                 ref_path = cand

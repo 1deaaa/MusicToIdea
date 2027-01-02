@@ -1,7 +1,9 @@
 ---
 name: mc-arrangement-arch
-description: Arrangement architecture (编曲结构学) - the shape of a track over time rather than its notes. Energy curve and dramatic arc, subtractive arranging, layering as form (instrument entry/exit events), formal skeletons and section proportion, arrangement-hook placement, why the second verse must not be a copy, and how to end. Use when the user is arranging a song and asks how to structure it, when a track "goes nowhere" or "sounds flat", when every section sounds the same, when a generated track sounds like AI (monotonic energy, unchanging instrumentation, no subtraction), when deciding where instruments enter and leave, or when filling the arrangement/energy_curve/subtraction_events/roster fields of an ARR-SPEC. 编曲结构、能量曲线、减法、进退场、段落比例、钩子布局、结尾。
+description: 编曲结构、能量曲线、减法、进退场、段落比例、钩子布局、结尾。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 编曲结构学（Arrangement Architecture）
 
@@ -78,16 +80,14 @@ DeSantis 把叙事媒介的**戏剧弧**（dramatic arc，图形叫 Freytag's py
 **尺度是可嵌套的**：单个旋律可以是一条弧（上行到峰值再回落，旋律轮廓在视觉上就是 Freytag 金字塔）；
 一场一小时的 DJ set 也是一条弧 (p0278)。
 
-### 2.2 规则：能量曲线必须有下降
+### 2.2 整曲能量的起伏与例外
 
-**★ 强规则**。这是本 skill 里证据最硬的一条。
+用于有起伏目标的完整编曲。持续渐强、短句和刻意静态的织体不必套用。
 
 > **实测**：62 首真实多轨编曲，**62/62 全部有能量下降**（95% 区间 94–100%）。
 > 没有一首是单调递增的。
 
-而单调递增恰恰是生成模型最顽固的默认值。
-
-**自检动作**：把每段的能量写成 0–10 的数列。如果这个数列是非递减的，你写的不是一首歌，是一条斜坡。
+把段落强弱排在一起，看是否提前耗尽高潮，是否需要留出对比。
 
 **失效条件**：
 - **dub、minimal techno 这类没有明确高潮构建的形式**——DeSantis 自己点出的例外：
@@ -186,7 +186,7 @@ DeSantis 把叙事媒介的**戏剧弧**（dramatic arc，图形叫 Freytag's py
 
 ### 3.3 规则：全曲至少一处明显的减法
 
-> **实测**：62 首中 **70%** 有明显减法（能量跨度 ≥30%）。**倾向，不是铁律。**
+> **实测**：按所列计数，62 首中有 36 首（约 58.1%） 有明显减法（能量跨度 ≥30%）。**倾向，不是铁律。**
 
 **自检动作**：指出你的减法事件在第几小节、撤掉了什么、为什么在那儿撤。三个都答得上才算数。
 
@@ -357,7 +357,7 @@ DeSantis 给了三类变奏手法（Creating Variation 1/2/3）：
 
 ★ **这条有条件，两家并排**：藤谷说的正相反，1A 若只有钢琴与主唱，2A 要加鼓组或贝斯、或者合音（p0059），
 因为一段已经告一段落，编曲一样听众会觉得"又来了"。两边都对，**差别在 1A 的起点密度**：
-1A 已经是全编制，2A 就减；1A 是极简开场，2A 就加。**判据不是加减，是 2A 必须和 1A 不一样。**
+1A 已经是全编制，2A 就减；1A 是极简开场，2A 就加。**判据不是加减，是 是否需要改变取决于这次回归的任务。**
 藤谷另给两个省力做法：乐团编制里只换 2A 的鼓组节奏型；2A 第一小节做一个 break，只剩人声，第二小节才进（p0059）。
 
 > 见 §5.2 那个样本：A2（第二段主歌）在实测里是**弦乐与半数吉他退出**，比 A1 更薄。
@@ -464,9 +464,9 @@ DeSantis 给了三类变奏手法（Creating Variation 1/2/3）：
 
 | 字段 | 本 skill 的哪一节 | lint |
 |---|---|---|
-| `arrangement.energy_curve` | §2 | #5 必须有下降 |
+| `arrangement.energy_curve` | §2 | #5 观察是否有下降 |
 | `arrangement.subtraction_events` | §3 | #6 至少一个 |
-| `arrangement.roster[].entry/exit` | §5 | #7 必须有进有退 |
+| `arrangement.roster[].entry/exit` | §5 | #7 观察进退场 |
 | `arrangement.hooks.arrangement_hook` | §7 | #8 必填 |
 | `form[].bars` 的非对称设计 | §4.2 | #3 不许全是 8 的倍数 |
 | `form[].events` | §5.2 | — |
@@ -503,8 +503,8 @@ DeSantis 给了三类变奏手法（Creating Variation 1/2/3）：
 
 | 档 | 含义 | 本 skill 里的 |
 |---|---|---|
-| **强规则** | 62 首真实编曲实测，命中率下界 ≥80% | 能量必须有下降、必须有乐器中途进场、至少一件提前退场、开场不该铺满 |
-| **倾向** | 命中率 50–80% | 至少一处明显减法（70%） |
+| **强规则** | 62 首真实编曲实测，命中率下界 ≥80% | 能量有下降、乐器中途进场、至少一件提前退场、开场不该铺满 |
+| **倾向** | 命中率 50–80% | 至少一处明显减法（36/62） |
 | **手法** | 教材主张，但实测不支持当规则 | 最高潮前的回落（§2.3） |
 
 实测语料：Cambridge-MT 多轨 60 首（2,906 条独立乐器轨）＋ 2 首华语流行成品，共 62 首，逐首反推成 ARR-SPEC 后统计命中。

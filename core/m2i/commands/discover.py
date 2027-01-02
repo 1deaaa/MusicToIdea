@@ -67,7 +67,9 @@ EXAMPLES = [
 
 
 def configure(parser):
-    parser.add_argument("topic", nargs="?", default="patch")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("topic", nargs="?", default="patch")
+    mode.add_argument("--brief", action="store_true", help="只列命令和补丁名称，再按名称查字段与示例")
 
 
 @register_command(
@@ -77,6 +79,10 @@ def configure(parser):
     configure_parser=configure,
 )
 def handle(ctx, args):
+    if args.brief:
+        data = dict(commands=[s.name for s in REGISTRY.all_specs()], operations=list(FIELDS),
+                    usage="schema 名称 查具体语法。operations 是 patch --patch 的 JSON 操作，不是命令行开关。")
+        return CommandResult(data=data, text=json.dumps(data, ensure_ascii=False))
     if args.topic != "patch" and args.topic not in FIELDS:
         spec = next(
             (
@@ -172,6 +178,10 @@ def handle(ctx, args):
     if args.topic in ("shift_notes", "shift_score"):
         data["usage"] = ("milliseconds 与 beats_delta 二选一。正值推迟，拍数以四分音符计，越过零秒则拒绝。"
                          "shift_score 包括静音轨、控制器、弯音和暂存音。shift_notes 仅移动筛选的音符。")
+    if args.topic == "add_notes":
+        data["usage"] = ("notes 支持音符对象或 [小节,拍位,音高,四分音符时值,可选力度]。"
+                         "续写用 append_only:true，起音须在该轨末音结束后或同刻。"
+                         "本批只能含这种操作，保留原音。检查轨尾控制器的延续效果。")
     if args.topic == "align_grid":
         data["usage"] = ("首小节在零秒。anchors 为递增的 [小节号, 原声秒数]，从第 2 小节起。"
                          "替换锚点区间内的速度变化，保留音符时刻。指定 tail_bpm 将后续改为恒速。")
@@ -198,4 +208,6 @@ def handle(ctx, args):
     if args.topic in FIELDS:
         data["operations"] = {args.topic: FIELDS[args.topic].split()}
         data["examples"] = [e for e in EXAMPLES if e["op"] == args.topic]
+        if args.topic == "add_notes":
+            data["examples"].append(dict(op="add_notes", track=1, append_only=True, notes=[[13, 1, 67, .5, 78]]))
     return CommandResult(data=data, text=json.dumps(data, ensure_ascii=False, indent=2))

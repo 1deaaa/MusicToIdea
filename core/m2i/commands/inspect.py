@@ -36,7 +36,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 )
 def handle_inspect(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     score = load_score(ctx, snapshot_id=args.snapshot)
-    key = estimate_key(score.tracks)
+    key = estimate_key([t for t in score.tracks if not t.default_muted])
     all_notes = compile_semantic_notes(score.tracks, score.tempo_grid, key, note_id_map=score.note_id_map)
 
     use_sel = bool(args.selection or args.snapshot)

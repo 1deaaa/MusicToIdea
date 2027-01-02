@@ -194,7 +194,8 @@ def pitch_to_degree(pitch: int, key: KeyEstimate) -> str:
 def _normalized_tempo_segments(grid: MasterTempoGrid) -> List[Tuple[float, float]]:
     """构造单调递增的 [(time_sec, bpm), ...] 分段速度表。"""
     default_bpm = max(20.0, min(300.0, float(grid.bpm or 120.0)))
-    if grid.steady or not grid.tempo_changes:
+    # 恒速 MIDI 也有精确速度事件。展示用的两位小数 BPM 会让远处的小节线漂移。
+    if not grid.tempo_changes:
         return [(0.0, default_bpm)]
     pts = sorted(
         [(max(0.0, float(t)), max(20.0, min(300.0, float(b)))) for t, b in grid.tempo_changes],
@@ -375,7 +376,7 @@ def estimate_key(tracks: Sequence[CanonicalTrack]) -> KeyEstimate:
             total_w += w
 
     if total_w <= 1e-6:
-        return KeyEstimate(0, "major", "C major", False, 0.0, (("C major", 0.0),))
+        return KeyEstimate(0, "major", "无音高证据", False, 0.0, ())
 
     scored: List[Tuple[float, int, str]] = []
     for tonic in range(12):

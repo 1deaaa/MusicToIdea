@@ -1,7 +1,9 @@
 ---
 name: mc-harmony
-description: Functional and colour harmony (和声：功能与色彩) - choosing chords for a melody and then upgrading them without over-cooking. The three functions and three cadence types, the measure-by-measure harmonization procedure, substitution rules, seventh chords, and the colour techniques (slash chords, secondary dominants, two-fives, tritone substitution, subdominant minor, modal flavours, sus4, tensions, cliche lines, passing diminished, pedal point, blue notes) organised as a nine-step reharmonization checklist with an explicit stop rule. Use when harmonizing a melody, when a progression is bland or too busy, when a section needs a specific colour (wistful, jazzy, driving, chromatic bass), or when filling the harmony fields of an ARR-SPEC. 和声、和弦、配和声、终止式、重配和声、副属、二五、代理、张力音。
+description: 和声、和弦、配和声、终止式、重配和声、副属、二五、代理、张力音。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 和声：功能与色彩（Harmony）
 

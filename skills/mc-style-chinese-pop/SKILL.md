@@ -1,7 +1,9 @@
 ---
 name: mc-style-chinese-pop
-description: Mandarin and Cantonese pop as a style layer (华语流行风格层). What is actually specific to Chinese-language pop rather than borrowed wholesale from J-pop and Anglo-American pop, the transfer table for what may and may not be carried in or out, the tone-melody constraint that shapes Mandarin and Cantonese melody writing and why judging it belongs to the lyricist, what the corpus can currently support and what it cannot, and the declared gaps. Use when writing or arranging Mandarin or Cantonese pop, when deciding whether a J-pop or Western device fits, when a melody fights the words, or when choosing references. 华语流行、中文流行、国语、粤语、倒字、协音、华语编曲。
+description: 华语流行、中文流行、国语、粤语、倒字、协音、华语编曲。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 华语流行风格层（Chinese Pop）
 

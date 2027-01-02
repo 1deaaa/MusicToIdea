@@ -152,7 +152,7 @@ def _match_onsets(
     *,
     tolerance_sec: float = 0.055,
 ) -> Tuple[float, float, float, Optional[float], int]:
-    """贪心一对一匹配起音事件（参考 mir_eval.onset 容差 ±55ms），返回 (Precision, Recall, F1, median_offset_ms, matched)。"""
+    """贪心一对一匹配起音事件，项目默认容差 ±55ms，返回精确率、召回率、F1、中位偏移及配对。"""
     if not ref_onsets and not est_onsets:
         return 1.0, 1.0, 1.0, 0.0, 0
     if not ref_onsets or not est_onsets:

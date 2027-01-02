@@ -6,7 +6,7 @@ import argparse
 import secrets
 from pathlib import Path
 
-from core.m2i.phrases import send_variants, wire_phrase
+from core.m2i.phrases import proposal_lint_target, send_variants, wire_phrase
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
@@ -189,13 +189,15 @@ def handle_propose_track(
             raise ValueError(f"第 {i} 份方案，{exc}") from exc
     results = []
     for draft in drafts:
-        report = lint_midi_project([*score.tracks, draft], score.tempo_grid)
+        scope, target = proposal_lint_target(score, draft, args.preview)
+        report = lint_midi_project(target, score.tempo_grid)
         results.append(
             {
                 "track_name": draft.name,
                 "note_count": len(draft.notes),
                 "pitch_bends": len(draft.pitch_bends),
                 "control_changes": len(draft.control_changes),
+                "lint_scope": scope,
                 "lint_warnings": report["warnings"],
                 "lint_issues": report["issues"],
             }
@@ -239,7 +241,7 @@ def handle_propose_track(
         lines.append(f"草稿已导出至 {path}")
     for row in results:
         lines.append(
-            f"{row['track_name']} · {row['note_count']} 音 · {row.get('preview_id', '')}"
+            f"{row['track_name']} · {row['note_count']} 音 · 体检范围 {row['lint_scope']} · {row.get('preview_id', '')}"
         )
         for issue in row["lint_issues"][:4]:
             lines.append(

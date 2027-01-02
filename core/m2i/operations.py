@@ -36,7 +36,7 @@ FIELDS = {
     "move_notes": "from_track to_track view keys bars pitches min_pitch max_pitch avoid_overlap dedup_tol_sec",
     "merge_tracks": "from_track to_track remove_source dedup_tol_sec",
     "legato_stitch": "track bars max_gap_sec",
-    "add_notes": "track notes",
+    "add_notes": "track notes append_only",
     "dedup_against_tracks": "track bars reference_tracks onset_tol_sec inside_sustain max_velocity",
     "adjust_durations": FILTER
     + " scale min_duration_sec max_duration_sec legato_fill_gap_sec",
@@ -66,6 +66,10 @@ def parse_note(item, grid, default_velocity=80):
     from core.midi.schema import CanonicalNote
     from .theory import bar_beat_to_time, time_to_beats, beats_to_time
 
+    if isinstance(item, list):
+        if len(item) not in (4, 5):
+            raise ValueError("每行应为 [小节,拍位,音高,时值,可选力度]")
+        item = dict(zip(("bar", "beat", "pitch", "duration_beats", "velocity"), item))
     if not isinstance(item, dict) or "pitch" not in item:
         raise ValueError("每个音符需要 pitch")
     fields = set(item) - {"pitch", "velocity"}
@@ -95,7 +99,7 @@ def parse_note(item, grid, default_velocity=80):
         end = beats_to_time(
             time_to_beats(start, grid) + item.get("duration_beats", 1), grid
         )
-    if start < 0 or end - start < 0.01:
+    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end - start < 0.01:
         raise ValueError("起点不能为负，音长至少 10 毫秒")
     return CanonicalNote(pitch_number(item["pitch"]), start, end, vel)
 
@@ -131,6 +135,7 @@ def validate(op):
             raise ValueError("pitches 须为数组")
         op["pitches"] = [pitch_number(p) for p in op["pitches"]]
     for key in (
+        "append_only",
         "selection",
         "only_artifacts",
         "remove_source",

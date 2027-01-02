@@ -30,7 +30,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 )
 def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     score = load_score(ctx, snapshot_id=args.snapshot)
-    key = estimate_key(score.tracks)
+    key = estimate_key([t for t in score.tracks if not t.default_muted])
     ui = score.ui_context or {}
 
     track_rows: List[Dict[str, Any]] = []
@@ -83,6 +83,8 @@ def handle_context(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
 
     data = {
         "source_mode": score.source_mode,
+        "score_id": score.score_id,
+        "document_version": score.document_version,
         "file_name": score.file_name,
         "file_path": str(score.file_path) if score.file_path else "",
         "bpm": score.tempo_grid.bpm,

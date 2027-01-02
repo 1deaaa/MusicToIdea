@@ -1,7 +1,9 @@
 ---
 name: mc-style-latin
-description: Latin as a style layer (拉丁风格层) - three families that must never be blended into one "Latin" setting; Afro-Cuban, Brazilian and Caribbean. The clave system as the grammar that decides son or rumba and 2-3 or 3-2, the division of labour between conga tumbao, bass tumbao, piano montuno and timbale cascara and which of them actually holds the grid, where the lightness of bossa comes from and why samba never settles, the percussion roster with its register discipline, and a transfer table. Use when writing or arranging salsa, mambo, cha cha, songo, samba, bossa nova, baiao, batucada, reggae, ska or latin rock, when a pop track needs a Latin percussion layer, or when deciding whether a clave-based device belongs in another style. 拉丁、clave、Afro-Cuban、salsa、mambo、cha cha、songo、samba、bossa nova、baiao、reggae、tumbao、montuno、cascara。
+description: 拉丁、clave、Afro-Cuban、salsa、mambo、cha cha、songo、samba、bossa nova、baiao、reggae、tumbao、montuno、cascara。
 ---
+
+> 在 Music2Idea 中按曲风和目标选用下文建议。ARR-SPEC 和编号检查属于原资料，仅供参考。
 
 # 拉丁风格层（Latin）
 

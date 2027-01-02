@@ -1,8 +1,8 @@
 # Music2Idea 音乐智能体技能库 (`skills/`)
 
-本目录共内置 **40 项可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
+本目录共内置 **可直接被 Claude Code / OpenAI Codex / Cursor / Antigravity 按需加载的音乐技能**，分为两层互补体系：
 
-1. **核心工作流、代理听觉与读谱教学层（17 项 `m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 大模型乐理外科精修 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷与外科精修、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
+1. **核心工作流、代理听觉与读谱教学层（`m2i-*` 原生技能）**：专为 Music2Idea 的「真实音频反编译 → 代理听觉声学质检 → 大模型乐理外科精修 → 确定性 CLI 读谱 → 零基础小白讲谱 → 启发变奏草稿」闭环打造，解决通用乐理库普遍缺失的 **文本模型“无听力”痛点、AI 扒谱鬼音排雷与外科精修、确定性防幻觉、`m2i` 钢琴窗实时联动与去 AI 味教学**。
 2. **权威乐理、编曲与风格百科层（23 项 `mc-*` 社区技能，MIT 协议引入）**：精选引入自开源项目 [`jtydhr88/music-composition-skills`](https://github.com/jtydhr88/music-composition-skills)（Copyright © 2026 Terry Jia，完整保留原仓库 [`LICENSE`](THIRD_PARTY_LICENSES/music-composition-skills/LICENSE) 与 [`NOTICE`](THIRD_PARTY_LICENSES/music-composition-skills/NOTICE)），为中小型/经济型高推理模型补足 50 本权威教材 + 62 首多轨实测语料的知识厚度。
 
 > **选型说明（为什么引入 `music-composition-skills` 而不直接引入 `owoevan-dev/music-skill`）**：
@@ -11,11 +11,15 @@
 
 ---
 
-## 一、核心层：Music2Idea 原生技能（17 项，音乐对话必先按需加载）
+## 一、核心层：Music2Idea 原生技能（按任务选择）
 
-| 技能目录 | 核心职责 | 何时必须先读 |
+| 技能目录 | 核心职责 | 适用场景 |
 | :--- | :--- | :--- |
-| [`m2i-workspace-workflow`](m2i-workspace-workflow/SKILL.md) | 零基础创作者引导、自动建工程、`m2i` 命令总纲与防幻觉铁律 | **所有音乐学习/创作对话的第一站** |
+| [`m2i-workspace-workflow`](m2i-workspace-workflow/SKILL.md) | 定位任务、按需读谱、操作边界 | **所有音乐学习/创作对话的第一站** |
+| [m2i-piano-reduction](m2i-piano-reduction/SKILL.md) | 旋律保护、内声取舍、双手跨度复核 | 整曲改编成钢琴稿 |
+| [m2i-technique-study](m2i-technique-study/SKILL.md) | 对照起音、音尾、力度、控制器与录音，查[分乐器写法](m2i-technique-study/instruments.md) | 这首歌用了什么技巧、如何学会并迁移 |
+| [m2i-reorchestration](m2i-reorchestration/SKILL.md) | 分谱、八度配置、单线连接与受保护追加 | 重配编制、声部接力、沿原轨续写 |
+| [m2i-long-form](m2i-long-form/SKILL.md) | 全曲规划、按句写作、接缝检查与多轨组装 | 长段创作、续写、减少机械重复 |
 | [m2i-score-workbench](m2i-score-workbench/SKILL.md) | 跨轨关系、拆分归并、整谱 A/B | 声部跳变、多轨修谱和试听对照 |
 | [m2i-grid-alignment](m2i-grid-alignment/SKILL.md) | 网格偏差和小节重拍校正 | 全曲平移、节奏漂移、选择性量化 |
 | [m2i-mixer](m2i-mixer/SKILL.md) | 实时混音、批量校验和双版本试听 | 音量、声像、静音、独奏和听感调整 |
@@ -31,11 +35,15 @@
 | [`m2i-harmony-catalog`](m2i-harmony-catalog/SKILL.md) | 流行/J-Pop/华语/City Pop/R&B 实战和声手法与 Voicing 快速查表 | 拆解和弦进行、解释听感、做和声变奏时 |
 | [`m2i-arrangement-groove`](m2i-arrangement-groove/SKILL.md) | 钢琴织体、鼓组律动、贝斯咬合、段落演进与低频避让快速查表 | 分析伴奏织体、鼓贝配合或 `m2i diff` 对比段落时 |
 | [`m2i-music-tutor`](m2i-music-tutor/SKILL.md) | 面向编曲小白的四步人话讲谱法 + AI 味空话黑名单 + 钢琴窗高亮联动 | 讲解乐理、拆解选区手法、写学习笔记时 |
-| [`m2i-idea-variation`](m2i-idea-variation/SKILL.md) | 抽离原曲技法 DNA 做合法仿写与变奏 + 写入草稿轨前强制 `m2i lint` 体检 | 生成灵感变奏/续写草稿轨时 |
+| [`m2i-idea-variation`](m2i-idea-variation/SKILL.md) | 抽离原曲技法 DNA 做合法仿写与变奏与候选复核 | 生成灵感变奏/续写草稿轨时 |
 
 ---
 
 ## 二、深度百科层：社区权威乐理与风格技能（23 项 `mc-*`，MIT）
+
+以下资料中的风格要求只适用于对应的技法与目标。ARR-SPEC、编号 lint 与豁免表来自上游，不是本项目接口。用 `schema` 查真实参数。
+
+正文中引用的 mc-workflow、mc-sound-design、mc-vocal-direction、mc-symbolic-score、mc-ai-tell-audit 未随项目分发。需要相关能力时按任务查 [工作流](m2i-workspace-workflow/SKILL.md)、[音色与人声](m2i-technique-study/instruments.md)、[读谱](m2i-midi-reading-artifacts/SKILL.md) 或 [重复与返修](m2i-long-form/SKILL.md)。
 
 当 `m2i-*` 速查表之外需要更深的乐理、配器、复调或特定曲风知识时，直接按主题加载对应 `mc-*` 技能：
 

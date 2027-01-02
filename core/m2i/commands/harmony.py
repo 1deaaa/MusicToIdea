@@ -48,7 +48,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 
 @register_command(
     "harmony",
-    summary="确定性调性与和弦级数分析（合并 CC64 踏板与低音转位，诚实标注候选二义性与外音）",
+    summary="估计调性、和弦级数与备选解释。选区限定所在小节，分析未默认静音的合奏",
     category="02_analysis",
     configure_parser=_configure,
 )
@@ -68,9 +68,10 @@ def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
             score.tracks, score.tempo_grid, note_id_map=score.note_id_map
         )
         hit = [n for n in sem if n.note_id in sel_ids]
-        if hit:
-            bar_start = min(n.bar for n in hit)
-            bar_end = max(n.bar for n in hit)
+        if {n.note_id for n in hit} != sel_ids:
+            raise ValueError("选区与当前谱面不一致，请重新框选")
+        bar_start = min(n.bar for n in hit)
+        bar_end = max(n.bar for n in hit)
 
     from dataclasses import replace
     from core.m2i.theory import time_to_bar_beat
@@ -108,6 +109,9 @@ def handle_harmony(ctx: CommandContext, args: argparse.Namespace) -> CommandResu
         return format_bar_beat(*quarter_position(q, score.tempo_grid))
 
     data = {
+        "scope": dict(bars=[bar_start, bar_end], selection_sets_bar_range=bool(args.selection or args.snapshot),
+                      tracks=[i for i, t in enumerate(score.tracks) if not t.default_muted],
+                      key_scope="bars" if args.local else "score"),
         "bass_guide": (
             "bass 是整窗和声估计。low_register 按时间列出 C4 以下音符，同行才同时发声，含踏板。"
             if show_bass

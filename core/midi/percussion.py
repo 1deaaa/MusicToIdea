@@ -8,9 +8,9 @@ from pathlib import Path
 from typing import Callable
 
 import numpy as np
-import torch
 
 from .cymbals import balance_cymbals, balance_kit_dynamics, refine_cymbals
+from .dettato_runtime import dettato_device, engines
 from .schema import CanonicalNote, CanonicalTrack
 from .tom_fills import refine_tom_fills
 
@@ -220,7 +220,6 @@ def detect_percussion(
     kit_detector: Callable[[np.ndarray], CanonicalTrack] | None = None,
 ) -> list[CanonicalTrack]:
     """读取项目权重，不调用在线模型加载接口。长录音用重叠上下文限制注意力内存。"""
-    from dettato.drums import DrumTranscriber
     from dettato.drums.features import SR, features
     from dettato.drums.infer import FPS, KEYS
     from safetensors.torch import load_file
@@ -229,9 +228,10 @@ def detect_percussion(
     tuned = CanonicalTrack("Timpani", program=47, role="drums", source_engine="dettato")
     if len(wave) < SR // 10 or np.max(np.abs(wave)) < 1e-5:
         return [kit]
-    device = "cuda" if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else "cpu"
+    device = dettato_device()
     cfg = json.loads(weights.with_name("config.json").read_text(encoding="utf-8"))
-    model = DrumTranscriber(cfg, load_file(str(weights)), device)
+    _, _, Drums = engines(device)
+    model = Drums(cfg, load_file(str(weights)), device)
     step = SR * 300
     kit_indices = []
     for start in range(0, len(wave), step):

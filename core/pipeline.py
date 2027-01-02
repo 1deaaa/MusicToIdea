@@ -17,6 +17,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from core.cuda_policy import architecture, cuda_precision, cuda_ready
 from core.midi.instrumentation import Palette, apply_palette, score_directory
 from core.midi.tempo import TEMPO_MODE_FOLLOW, TEMPO_MODE_STEADY
 from core.midi_pipeline import (
@@ -266,23 +267,6 @@ def configure_ffmpeg_env(base_dir: str | Path) -> Optional[Path]:
     return ffmpeg_exe
 
 
-def _classify_cuda_arch(major: int, minor: int) -> Tuple[str, bool, bool]:
-    """根据 CUDA Compute Capability 判断显卡架构代际与 BF16/FP16 原生张量核心能力。"""
-    if major >= 10:
-        return "Blackwell", True, True
-    if major == 8 and minor == 9:
-        return "Ada", True, True
-    if major == 8:
-        return "Ampere", True, True
-    if major == 7 and minor >= 5:
-        return "Turing", False, True
-    if major == 7:
-        return "Volta", False, True
-    if major == 6:
-        return "Pascal", False, False
-    return f"SM{major}.{minor}", False, False
-
-
 def _detect_ort_cuda_ready() -> bool:
     """无噪检测 onnxruntime CUDAExecutionProvider 所需的 CUDA/cuDNN 运行库是否已就绪。"""
     try:
@@ -302,21 +286,15 @@ def detect_hardware_info() -> HardwareInfo:
     try:
         import torch
 
-        if torch.cuda.is_available():
-            props = torch.cuda.get_device_properties(0)
+        if cuda_ready():
+            props = torch.cuda.get_device_properties(torch.cuda.current_device())
             gpu_name = props.name
             vram_gb = props.total_memory / (1024 ** 3)
             major, minor = int(props.major), int(props.minor)
-            arch_name, arch_bf16, arch_fp16 = _classify_cuda_arch(major, minor)
-            supports_bf16 = bool(arch_bf16 and torch.cuda.is_bf16_supported())
-            supports_fp16 = bool(arch_fp16)
-
-            if supports_bf16:
-                rec_precision = "BF16"
-            elif supports_fp16:
-                rec_precision = "FP16"
-            else:
-                rec_precision = "FP32"
+            arch_name = architecture(major, minor)
+            rec_precision = cuda_precision()
+            supports_bf16 = rec_precision == "BF16"
+            supports_fp16 = rec_precision != "FP32"
 
             low_vram = vram_gb < 5.5
             if vram_gb >= 9.5:
@@ -508,7 +486,7 @@ def estimate_peak_vram(
             targets = midi_targets
         if "piano" in targets:
             midi_peak = max(midi_peak, cuda_ctx_gb + 1.15)
-        if ("dettato" in targets or (is_auto_sota_pipe and direct_midi_profile == "fusion")) and hw_info.supports_bf16:
+        if ("dettato" in targets or (is_auto_sota_pipe and direct_midi_profile == "fusion")) and hw_info.cuda_available:
             midi_peak = max(midi_peak, cuda_ctx_gb + 2.0)
         if "drums" in targets:
             midi_peak = max(midi_peak, 0.35 if hw_info.onnx_cuda_available else 0.15)
@@ -839,9 +817,7 @@ def _wiener_project_core(
     # GPU 仅保留当前块的频谱，整曲输出拼接在系统内存。
     if n_samples >= 65536:
         try:
-            import torch
-
-            if torch.cuda.is_available():
+            if cuda_ready():
                 return _wiener_project_torch(
                     other, s_raw, w_raw, has_s=has_s, has_w=has_w, power=p,
                     nperseg=nperseg, hop=hop, device="cuda",
@@ -1264,6 +1240,8 @@ class SeparationRunner:
             self._check_cancelled()
             spec = MODEL_SPECS["leap_xe"]
 
+        gpu = cuda_ready()
+        use_autocast = use_autocast and gpu and cuda_precision("FP16") == "FP16"
         # 上游会清理自定义文件名。使用稳定的临时文件名识别音轨，再按原歌名交付。
         engine_names = {stem: f"stem-{index}" for index, stem in enumerate(custom_output_names, start=1)}
         nonfinite = False
@@ -1299,7 +1277,8 @@ class SeparationRunner:
                 return code
 
             engine_dir = Path(temp_dir)
-            log_cb(f"    启动模型：{spec.short_name} ({spec.filename})")
+            mode = "CUDA FP16 混合精度" if use_autocast else ("CUDA FP32" if gpu else "CPU FP32")
+            log_cb(f"    启动模型：{spec.short_name} ({spec.filename}) · {mode}")
             return_code = run(engine_dir, use_autocast)
             if return_code and use_autocast and nonfinite:
                 # 首次失败可能已有部分分轨落盘，重试只认独立目录中的文件。
@@ -1339,6 +1318,8 @@ class SeparationRunner:
         env["PYTHONUNBUFFERED"] = "1"
         env.pop("PYTHONPATH", None)
         env.pop("PYTHONHOME", None)
+        if not cuda_ready():
+            env["CUDA_VISIBLE_DEVICES"] = "-1"
 
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(

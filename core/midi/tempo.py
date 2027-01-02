@@ -508,9 +508,9 @@ def estimate_master_tempo(
         return MasterTempoGrid(bpm=120.0, beats_per_bar=4, first_downbeat=0.0, steady=True, source="fallback")
 
     if device is None:
-        import torch
+        from core.cuda_policy import cuda_ready
 
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = "cuda" if cuda_ready() else "cpu"
 
     try:
         from beat_this.inference import Audio2Beats

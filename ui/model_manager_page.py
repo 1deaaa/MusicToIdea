@@ -703,6 +703,11 @@ class ModelManagerPage(QWidget):
         self.plan_hint.setWordWrap(True)
         self.plan_hint.setObjectName("MutedHint")
         intro.addWidget(self.plan_hint, 1)
+        btn_open_nd = QPushButton("前往网盘下载（中国大陆）")
+        btn_open_nd.setObjectName("SecondaryButton")
+        btn_open_nd.setToolTip("使用默认浏览器打开网盘。下载后请在「全部模型」中刷新装载。")
+        btn_open_nd.clicked.connect(self._open_netdisk)
+        intro.addWidget(btn_open_nd)
         outer.addLayout(intro)
 
         self.queue_panel = QFrame()
@@ -773,21 +778,16 @@ class ModelManagerPage(QWidget):
         nd_layout.setSpacing(8)
 
         nd_text = QLabel(
-            "<b>自行下载提示：</b>若在线下载失败，可对照下方卡片的<b>原始文件名</b>自行到网盘下载，"
-            "<b>请勿更改文件名</b>，直接放入 <code>models</code> 目录后点击右侧<b>「刷新装载」</b>即可自动识别启用。"
+            "<b>网盘下载：</b>对照下方卡片选择文件，保留原文件名，"
+            "放入 <code>models</code> 目录后点击<b>「刷新装载」</b>。"
         )
         nd_text.setObjectName("MutedHint")
         nd_text.setFont(resolve_serif_font(8.8))
         nd_text.setWordWrap(True)
-        nd_text.setToolTip(f"123 网盘分流地址：{NETDISK_URL}")
+        nd_text.setToolTip(f"网盘下载地址：{NETDISK_URL}")
         nd_layout.addWidget(nd_text, stretch=1)
 
-        btn_open_nd = QPushButton("前往网盘")
-        btn_open_nd.setObjectName("SecondaryButton")
-        btn_open_nd.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(NETDISK_URL)))
-        nd_layout.addWidget(btn_open_nd)
-
-        btn_copy_nd = QPushButton("复制链接")
+        btn_copy_nd = QPushButton("复制网盘链接")
         btn_copy_nd.setObjectName("SecondaryButton")
         btn_copy_nd.clicked.connect(self._copy_netdisk_link)
         nd_layout.addWidget(btn_copy_nd)
@@ -912,11 +912,18 @@ class ModelManagerPage(QWidget):
         self.models_dir.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.models_dir)))
 
+    def _open_netdisk(self) -> None:
+        if not QDesktopServices.openUrl(QUrl(NETDISK_URL)):
+            QMessageBox.warning(
+                self, "无法打开默认浏览器",
+                f"请复制以下链接并在浏览器中打开：\n{NETDISK_URL}",
+            )
+
     def _copy_netdisk_link(self) -> None:
         clipboard = QGuiApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(NETDISK_URL)
-        QMessageBox.information(self, "已复制", f"123 网盘地址已复制到剪贴板：\n{NETDISK_URL}")
+        QMessageBox.information(self, "已复制", f"网盘地址已复制到剪贴板：\n{NETDISK_URL}")
 
     def is_downloading(self) -> bool:
         """返回后台是否仍有正在进行的模型下载任务。"""
@@ -1245,8 +1252,9 @@ class ModelManagerPage(QWidget):
             QMessageBox.warning(
                 self,
                 "模型下载未完全成功",
-                f"{summary}\n\n提示：国内用户可尝试切换“国内镜像”或前往全部模型中的 123 网盘下载，"
-                "放入 models 目录后点击「刷新装载」；海外/全局代理用户可切换“海外官方”。",
+                f"{summary}\n\n可在「全部模型」切换到「国内镜像」，海外或使用全局代理的用户可选择「海外官方」。"
+                "\n也可以点击顶部的「前往网盘下载（中国大陆）」。将下载的文件放入 models 目录后，"
+                "在「全部模型」点击「刷新装载」。",
             )
             return
         if batch.cancelled:

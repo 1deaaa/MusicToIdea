@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import Callable, Iterator, NamedTuple
 
 import numpy as np
-import torch
 
+from .dettato_runtime import dettato_device, load_notes
 from .schema import CanonicalNote
 
 
@@ -21,19 +21,14 @@ class Candidate(NamedTuple):
 
 def load_detector(weights: Path):
     """检测器由单次转谱任务持有，跨声道共享，任务结束后即可释放。"""
-    from dettato.transcriber import Transcriber
     from dettato.transcriber.model import LaneNet
     from safetensors.torch import load_file
 
     cfg = json.loads(weights.with_name("config.json").read_text(encoding="utf-8"))
     network = LaneNet(**cfg["model"])
     network.load_state_dict(load_file(str(weights)))
-    device = (
-        "cuda"
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported()
-        else "cpu"
-    )
-    return Transcriber(network, cfg["thresholds"], device)
+    device = dettato_device()
+    return load_notes(network, cfg["thresholds"], device)
 
 
 def detect_candidates(

@@ -11,11 +11,16 @@ import soxr
 import torch
 from scipy.signal import get_window
 
+from core.cuda_policy import cuda_precision, cuda_ready, lower_precision_mode, precision_failure
 from core.midi_pipeline import load_audio_resampled
 
 
 class SubRoformerWriteError(OSError):
     """分离音轨写入失败（路径长度、磁盘空间或目录权限问题），不应触发模型回退重跑。"""
+
+
+class _NonfinitePrediction(ValueError):
+    """允许关闭混合精度后重新推理。"""
 
 
 def _vocals(model, audio, overlap, device, dtype, check, log):
@@ -39,7 +44,7 @@ def _vocals(model, audio, overlap, device, dtype, check, log):
                 vocals = model(torch.as_tensor(batch, device=device))[0, 0]
             block = vocals.float().cpu().numpy()[:, :length].T
             if not np.isfinite(block).all():
-                raise ValueError("人声预测出现非有限采样值")
+                raise _NonfinitePrediction("人声预测出现非有限采样值")
             result[start:stop] += block * window[:length, None]
             weights[start:stop] += window[:length]
             if i % 20 == 0 or i + 1 == count:
@@ -63,9 +68,8 @@ def separate(input_file, base_dir, weights, directory, names, overlap, autocast,
     config = json.loads(spec.companion_files[0][3])
     if not isinstance(overlap, int) or not 1 <= overlap <= 32:
         raise ValueError("重叠倍数超出范围")
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    dtype = torch.bfloat16 if device == "cuda" and autocast and torch.cuda.is_bf16_supported() else None
-    log(f"    启动模型：SubRoformer Base · {device} · {dtype or 'FP32'}")
+    device = "cuda" if cuda_ready() else "cpu"
+    precision = cuda_precision() if device == "cuda" and autocast else "FP32"
     model = SBRoformer(**config)
     model.load_state_dict(load_file(str(weights)), strict=True)
     model.to(device).eval()
@@ -74,7 +78,18 @@ def separate(input_file, base_dir, weights, directory, names, overlap, autocast,
         raise ValueError("需要非空的单声道或立体声录音")
     if mix.shape[1] == 1:
         mix = np.repeat(mix, 2, axis=1)
-    pred = _vocals(model, soxr.resample(mix, 44100, 48000), overlap, device, dtype, check, log)
+    audio = soxr.resample(mix, 44100, 48000)
+    while True:
+        dtype = {"BF16": torch.bfloat16, "FP16": torch.float16}.get(precision)
+        log(f"    启动模型：SubRoformer Base · {device} · {precision}")
+        try:
+            pred = _vocals(model, audio, overlap, device, dtype, check, log)
+            break
+        except (_NonfinitePrediction, RuntimeError) as exc:
+            if dtype is None or (isinstance(exc, RuntimeError) and not precision_failure(exc)):
+                raise
+            precision = lower_precision_mode(precision)
+            log(f"    [SubRoformer] {exc}，改用 CUDA {precision} 重试。")
     vocals = soxr.resample(pred, 48000, 44100)[: len(mix)]
     if len(vocals) != len(mix):
         raise ValueError("重采样后人声与原声长度不一致")

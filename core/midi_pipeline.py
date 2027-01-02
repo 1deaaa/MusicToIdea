@@ -45,6 +45,8 @@ from core.midi import (
     repair_premature_offsets_from_audio,
     sanitize_track_notes,
 )
+from core.cuda_policy import cuda_precision, cuda_ready, lower_precision_mode, precision_failure
+from core.midi.dettato_runtime import dettato_device
 from core.midi.guitar import boundary_attacks, stabilize_guitar_tracks
 from core.midi.guitar_dynamics import balance_guitar_velocities
 from core.model_catalog import (
@@ -277,7 +279,7 @@ def _create_ort_session(onnx_path: str | Path, *, force_cpu: bool = False):
     if not force_cpu:
         ensure_ort_cuda_dlls()
         avail = ort.get_available_providers()
-        use_cuda = ("CUDAExecutionProvider" in avail) and _has_ort_cuda_runtime()
+        use_cuda = "CUDAExecutionProvider" in avail and cuda_ready() and _has_ort_cuda_runtime()
     providers: List[str] = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
 
     opts = ort.SessionOptions()
@@ -439,7 +441,7 @@ def transcribe_piano_transkun(
     weight_path = st.ckpt_path
 
     if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
+        device = "cuda" if cuda_ready() else "cpu"
 
     if log_cb:
         pedal_label = "通用饱满时值(踏板融合)" if piano_pedal_mode == PIANO_PEDAL_BAKE else "专业分离(保留CC64)"
@@ -681,7 +683,7 @@ def _estimate_velocity(waveform: np.ndarray, sr: int, onset_s: float, strength: 
     return int(round(48 + loudness_norm * 74))
 
 
-def _detect_adtof(wave: np.ndarray, weights: Path, thresholds=ADTOF_DEFAULT_THRESHOLDS) -> CanonicalTrack:
+def _detect_adtof(wave: np.ndarray, weights: Path, thresholds=ADTOF_DEFAULT_THRESHOLDS, *, log_cb=None) -> CanonicalTrack:
     """常规架子鼓的五类高精度起音检测，保留原始声学力度标定。"""
     peak_amp = float(np.max(np.abs(wave))) if wave.size else 0.0
     if peak_amp < 1e-5:
@@ -690,6 +692,8 @@ def _detect_adtof(wave: np.ndarray, weights: Path, thresholds=ADTOF_DEFAULT_THRE
         wave = wave / peak_amp
 
     sess = _create_ort_session(weights)
+    if log_cb:
+        log_cb(f"    [ADTOF ONNX] 首选执行器 · {sess.get_providers()[0]}")
     acts = sess.run(None, {"waveform": wave[None, :].astype(np.float32)})[0]
     hits = pick_adtof_drum_hits(acts, thresholds=thresholds, labels=ADTOF_DRUM_LABELS, fps=100)
 
@@ -740,7 +744,7 @@ def transcribe_drums_adtof(
         log_cb("    [ADTOF ONNX] 正在识别底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲瞬态...")
 
     wave = load_audio_resampled(audio_path, target_sr=44100, mono=True, base_dir=base_dir)
-    drum_track = _detect_adtof(wave, st.ckpt_path, thresholds)
+    drum_track = _detect_adtof(wave, st.ckpt_path, thresholds, log_cb=log_cb)
     grid = tempo_grid
     if grid is None and _has_local_beat_this_ckpt(models_dir) is not None:
         wave_16k = soxr.resample(wave.astype(np.float32), 44100, 16000)
@@ -886,7 +890,7 @@ def transcribe_vocals_game(
     log_cb: Optional[LogFn] = None,
 ) -> Path:
     """使用 OpenVPI GAME v1.0.3 ONNX 将人声干声转写为高精人声 MIDI。"""
-    if torch.cuda.is_available():
+    if cuda_ready():
         # ONNX Runtime 无法使用 PyTorch 分配器保留的空闲缓存。
         torch.cuda.empty_cache()
         free_gb, total_gb = _cuda_memory_gb(0)
@@ -927,6 +931,9 @@ def transcribe_vocals_game(
     enc = _create_ort_session(game_dir / "encoder.onnx", force_cpu=force_cpu)
     seg = _create_ort_session(game_dir / "segmenter.onnx", force_cpu=force_cpu)
     est = _create_ort_session(game_dir / "estimator.onnx", force_cpu=force_cpu)
+    if log_cb:
+        providers = " / ".join(session.get_providers()[0] for session in (enc, seg, est))
+        log_cb(f"    [GAME ONNX] 编码、切分、估计首选执行器 · {providers}")
     # dur2bd / bd2dur 为 <10KB 纯索引换算辅助图，含动态 0 维 ReduceSum（CUDA EP 不支持），固定单线程 CPU 仅耗时 <0.1ms
     dur2bd = _create_ort_session(game_dir / "dur2bd.onnx", force_cpu=True)
     bd2dur = _create_ort_session(game_dir / "bd2dur.onnx", force_cpu=True)
@@ -1337,6 +1344,8 @@ def _iter_muscriptor_events_guarded(
                 else:
                     chunk_tokens.update(zip(indices, tokens))
                     offset += len(indices)
+                    if log_cb:
+                        log_cb(f"    [MuScriptor] 解码 {offset}/{len(active_indices)} 个有效窗口")
                     continue
                 torch.cuda.empty_cache()
                 if log_cb:
@@ -1353,6 +1362,8 @@ def _iter_muscriptor_events_guarded(
         prev_clean = True
         for i in range(num_chunks):
             next_seek = (i + 1) * seg_dur if (i + 1) < num_chunks else None
+            if log_cb and active_flags[i]:
+                log_cb(f"    [MuScriptor] 正在解码第 {i + 1}/{num_chunks} 窗")
             bnd = ChunkBoundary(i * seg_dur, next_seek)
 
             if not active_flags[i]:
@@ -1419,16 +1430,10 @@ def _iter_muscriptor_events_guarded(
 
 def _resolve_muscriptor_dtype(precision: str, device: str) -> torch.dtype:
     """根据计算设备与精度选择 MuScriptor 最优权重类型。"""
-    if device == "cpu":
+    if torch.device(device).type != "cuda":
         return torch.float32
-    p = (precision or "FP16").upper()
-    if p == "BF16":
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            return torch.bfloat16
-        return torch.float16
-    if p == "FP16":
-        return torch.float16
-    return torch.float32
+    actual = cuda_precision((precision or "BF16").upper(), device)
+    return {"BF16": torch.bfloat16, "FP16": torch.float16, "FP32": torch.float32}[actual]
 
 
 def _load_muscriptor_model(weights_path: Path, device: str, dtype: torch.dtype):
@@ -1470,6 +1475,40 @@ def _discard_padded_onsets(grouped: Dict[Tuple[int, bool], CanonicalTrack], dura
             del grouped[key]
 
 
+def _retry_muscriptor(infer):
+    """每次重新构建独立的解码状态。写出前的单窗显存不足才重启 CPU 推理。"""
+    from functools import wraps
+
+    @wraps(infer)
+    def run(audio_path, out_midi_path, **options):
+        device = options.get("device")
+        if device is None:
+            device = "cuda" if cuda_ready() else "cpu"
+        if torch.device(device).type != "cuda":
+            options["device"] = device
+            return infer(audio_path, out_midi_path, **options)
+        log = options.get("log_cb") or (lambda _: None)
+        precision = cuda_precision((options.get("precision") or "BF16").upper(), device)
+        while True:
+            options.update(device=device, precision=precision)
+            try:
+                return infer(audio_path, out_midi_path, **options)
+            except torch.cuda.OutOfMemoryError:
+                if device == "cpu":
+                    raise
+                log("    [MuScriptor] CUDA 加载或单窗解码显存不足，使用 CPU 重新转写。")
+                device, precision = "cpu", "FP32"
+            except RuntimeError as exc:
+                if precision == "FP32" or not precision_failure(exc):
+                    raise
+                precision = lower_precision_mode(precision)
+                log(f"    [MuScriptor] {exc}，改用 CUDA {precision} 重试。")
+            gc.collect()
+            torch.cuda.empty_cache()
+    return run
+
+
+@_retry_muscriptor
 def transcribe_muscriptor(
     audio_path: str | Path,
     out_midi_path: str | Path,
@@ -1496,16 +1535,13 @@ def transcribe_muscriptor(
     from muscriptor.events import NoteEndEvent, NoteStartEvent, ProgressEvent
     from muscriptor.models.lm import TorchAutocast
 
-    if device is None:
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-
     dtype = _resolve_muscriptor_dtype(precision, device)
     is_cuda = torch.device(device).type == "cuda"
     free_gb, total_gb = _cuda_memory_gb(device) if is_cuda else (None, None)
     capacity = total_gb or 0.0
     if free_gb is not None:
         capacity = min(capacity, free_gb + 1.0)
-    recommended = recommend_muscriptor_variant(capacity, (precision or "FP16").upper())
+    recommended = recommend_muscriptor_variant(capacity, "FP32" if dtype == torch.float32 else "FP16")
     st = get_best_available_muscriptor_model(
         models_dir, preferred_variant=preferred_variant, recommended_variant=recommended,
     )
@@ -1548,6 +1584,7 @@ def transcribe_muscriptor(
     total_dur_s = len(wave_16k) / 16000.0
     register_plans = []
     model = None
+    tight_memory = False
     bias_hook = None
     try:
         if is_cuda:
@@ -1557,23 +1594,11 @@ def transcribe_muscriptor(
             # Large 用单批次预算判断能否启动，界面仍展示高并发保守峰值。
             half_gb, fp32_gb = (5.0, 9.0) if variant == "large" else MUSCRIPTOR_VRAM_GB[variant]
             single_batch_gb = fp32_gb if dtype == torch.float32 else half_gb
-            if free_gb is not None and free_gb < single_batch_gb + 0.5:
-                if log_cb:
-                    log_cb(f"    [MuScriptor] 当前空闲显存 {free_gb:.1f} GB，改用 CPU。")
-                device, dtype, is_cuda = "cpu", torch.float32, False
+            tight_memory = free_gb is not None and free_gb < single_batch_gb + 0.5
+            if tight_memory and log_cb:
+                log_cb(f"    [MuScriptor] 当前空闲显存 {free_gb:.1f} GB，优先尝试 CUDA 单窗推理。")
 
-        try:
-            model = _load_muscriptor_model(st.ckpt_path, device, dtype)
-        except torch.cuda.OutOfMemoryError:
-            if not is_cuda:
-                raise
-        if model is None:
-            torch.cuda.empty_cache()
-            if log_cb:
-                log_cb("    [MuScriptor] CUDA 加载显存不足，改用 CPU。")
-            device, dtype, is_cuda = "cpu", torch.float32, False
-            model = _load_muscriptor_model(st.ckpt_path, device, dtype)
-
+        model = _load_muscriptor_model(st.ckpt_path, device, dtype)
         if log_cb:
             log_cb(f"    [MuScriptor] 使用 {st.spec.short_name}（{device.upper()} · {str(dtype).split('.')[-1]}）")
         # 严格对齐 LMModel.autocast 与权重 dtype，避免 BF16 权重在 CUDA 上被误设为 FP16 autocast
@@ -1605,7 +1630,7 @@ def transcribe_muscriptor(
         # 弹拨/残余轨启用高速并发 batch + 静音跳过 + 5s 边界缝合，兼顾质量与 3~5 倍推理速度。
         use_pf = prof_key in ("wind", "strings", "vocals", "lead_vocals", "backing_vocals", "auto", "full_mix")
         fast_batch = 1
-        if not use_pf and is_cuda:
+        if not use_pf and is_cuda and not tight_memory:
             free_after_load, _ = _cuda_memory_gb(device)
             fast_batch = _muscriptor_batch_size(free_after_load, dtype)
 
@@ -1761,7 +1786,7 @@ def transcribe_muscriptor(
             log_cb(f"    [MuScriptor] 错位复听调整了 {moved} 个管乐音符的归属")
 
     # 拨弦分轨在归轨与去重完成后再校准释放时间，避免旧的延音规则二次覆盖。
-    if prof_low in ("guitar", "bass") and cleaned_tracks and is_cuda and torch.cuda.is_bf16_supported():
+    if prof_low in ("guitar", "bass") and cleaned_tracks and is_cuda and dettato_device() == "cuda":
         from core.midi.mix_evidence import detect_candidates
         from core.midi.plucked import align_offsets, join_bass_ties, restore_bass_gaps, restore_guitar_repeats
 

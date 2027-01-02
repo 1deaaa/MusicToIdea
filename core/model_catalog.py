@@ -12,8 +12,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 
-# 123 网盘分流地址（兼容国内小白一键手动导入）
-NETDISK_URL = "https://www.123865.com/s/fuDMjv-gp05d"
+# 中国大陆用户手动下载模型与音源的网盘地址
+NETDISK_URL = "https://yun.139.com/shareweb/#/w/i/2zZhw4xwMTHib"
 
 # 模型大类标识
 CATEGORY_SEPARATION = "separation"
@@ -229,7 +229,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_ram_gb": 4.0,
         "audio_requirements": "单声道或立体声，导出 44.1 kHz，模型内部使用 48 kHz。",
         "config_tips": "固定双声道、单窗口推理，分段大小设置仅作用于其他分离器。",
-        "recommended_precision": "优先 CUDA BF16，其他设备使用 FP32",
+        "recommended_precision": "CUDA 优先 BF16，其次 FP16，不支持时用 FP32",
         "segment_tip": "固定 2 秒窗口，默认重叠 4 倍。",
     },
     "leap_xe": {
@@ -240,7 +240,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 4.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
-        "recommended_precision": "BF16 / FP16（20 系以上优先 BF16，10 系/旧卡用 FP16 或 FP32）",
+        "recommended_precision": "CUDA 混合精度（GTX 16 系及 RTX 使用 FP16，GTX 10 系及更早用 FP32）",
         "segment_tip": "默认原生大窗（dim_t=1876）；≤6 GB 显存可设 segment_size=512（半精度可降至约 1.5 GB）；默认 overlap=2。",
         "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式（由 FFmpeg/soundfile 自动解码）。",
         "dependencies": "audio-separator==0.48.0 + bs_roformer_leap_xe_voc_config.yaml",
@@ -254,7 +254,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 4.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
-        "recommended_precision": "BF16 / FP16（无 CUDA 时自动回退 CPU FP32）",
+        "recommended_precision": "CUDA 混合精度 FP16，或 FP32",
         "segment_tip": "默认原生窗（dim_t=1101）；≤6 GB 显存可设 segment_size=512（半精度约 2.0 GB）；默认 overlap=4。",
         "audio_requirements": "支持 WAV / FLAC / MP3 / M4A / OGG 等主流格式，可搭配独立人声模型。",
         "dependencies": "audio-separator==0.48.0 + BS-Rofo-SW-Fixed-roformer.yaml",
@@ -268,7 +268,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 4.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
-        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "recommended_precision": "CUDA 混合精度 FP16，或 FP32",
         "segment_tip": "默认原生窗（dim_t=1251）；默认 overlap=4；显存紧张可设 segment_size=512。",
         "audio_requirements": "输入既可为完整歌曲（先提取人声），也可为已分离的纯人声（可勾选跳过伴奏提取）。",
         "dependencies": "audio-separator==0.48.0 + karaoke_bs_roformer_anvuew_config.yaml",
@@ -282,7 +282,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 4.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
-        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "recommended_precision": "CUDA 混合精度 FP16，或 FP32",
         "segment_tip": "默认原生窗（dim_t=1251），默认 overlap=4；可按需开启 TTA 测试时增强。",
         "audio_requirements": "配合「细拆 Other 轨」功能在无损中间音轨上执行，配合复数谱 Wiener 投影避免与吉他/钢琴串音。",
         "dependencies": "audio-separator==0.48.0 + gilliaan_bsroformer_bowedstrings_v2.yaml",
@@ -296,7 +296,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 3.0,
         "min_ram_gb": 4.0,
         "supports_cpu": True,
-        "recommended_precision": "BF16 / FP16（CPU 可跑 FP32）",
+        "recommended_precision": "CUDA 混合精度 FP16，或 FP32",
         "segment_tip": "默认原生窗（dim_t=1101），默认 overlap=4；可按需开启 TTA 测试时增强。",
         "audio_requirements": "配合 Bowed Strings V2 与复数谱防撕裂投影门控使用，避免在无管乐流行曲中误窃弦乐中低频。",
         "dependencies": "audio-separator==0.48.0 + bs_roformer_mega_53stem_wind_mvsep_config.yaml",
@@ -338,7 +338,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 1.0,
         "min_ram_gb": 2.0,
         "supports_cpu": True,
-        "recommended_precision": "支持 BF16 CUDA 自动加速，否则安全回退 CPU",
+        "recommended_precision": "CUDA 优先原生 BF16，旧卡用 FP16 混合精度或 FP32，支持 CPU",
         "segment_tip": "自动以 300s 分段（4s 重叠）流式推理，极低内存占用。",
         "audio_requirements": "建议使用 44.1 kHz 及以上音源（低采样率丢失的高频镲片瞬态无法恢复）。",
         "dependencies": "dettato==2.0.1 + safetensors + config.json",
@@ -352,7 +352,7 @@ MODEL_CAPABILITY_PROFILES: Dict[str, Dict[str, Any]] = {
         "min_vram_gb": 1.0,
         "min_ram_gb": 2.0,
         "supports_cpu": True,
-        "recommended_precision": "支持 BF16 CUDA 自动加速，否则安全回退 CPU",
+        "recommended_precision": "CUDA 优先原生 BF16，旧卡用 FP16 混合精度或 FP32，支持 CPU",
         "segment_tip": "内部按 60s 分段（8s 重叠）在 16 kHz 单声道上推理。",
         "audio_requirements": "输入音频与分轨需保持时间轴一致（内部自动重采样至 16 kHz）。",
         "dependencies": "dettato==2.0.1 + safetensors + config.json",
@@ -506,7 +506,7 @@ for _stage in ("dettato_evidence", "dettato_grouper"):
         "effect_summary": "整曲速写专用，配合音符与鼓组模型使用。",
         "supports_cpu": True, "dependencies": "dettato==2.0.1 + safetensors",
         "config_tips": "长曲会将中间特征转存到系统内存。显存不足时回退 CPU。",
-        "recommended_precision": "支持 BF16 的 CUDA 设备或 CPU",
+        "recommended_precision": "CUDA 优先原生 BF16，旧卡用 FP16 混合精度或 FP32，支持 CPU",
     }
 
 

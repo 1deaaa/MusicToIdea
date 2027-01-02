@@ -86,7 +86,9 @@ class ScorePipelineTest(unittest.TestCase):
             note.pitch = 60
         self.assertEqual(velocity(), 62)
 
-    def test_nonfinite_separator_retry_is_isolated_and_bounded(self):
+    @patch("core.pipeline.cuda_ready", return_value=True)
+    @patch("core.pipeline.cuda_precision", return_value="FP16")
+    def test_nonfinite_separator_retry_is_isolated_and_bounded(self, *_):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             runner = SeparationRunner(root, root)

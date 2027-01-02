@@ -44,8 +44,8 @@ class FastScoreTests(unittest.TestCase):
                 [(0, False, 91), (27, False, 91), (0, True, 91)],
             )
 
-    @patch("torch.cuda.is_available", return_value=True)
-    @patch("torch.cuda.is_bf16_supported", return_value=True)
+    @patch("core.midi.dettato.cuda_precision", return_value="BF16")
+    @patch("core.midi.dettato.dettato_device", return_value="cuda")
     @patch("core.midi.dettato._load_pipeline")
     def test_oom_retries_cpu_and_low_rate(self, load, *_):
         model = unittest.mock.Mock()
@@ -53,10 +53,11 @@ class FastScoreTests(unittest.TestCase):
             tracks=[],
             info={"drums": "skipped", "notes": {"transcribed": 0, "inserted": 0, "dropped": 0, "grouped": 0}},
         )
-        load.side_effect = [torch.cuda.OutOfMemoryError(), model]
+        load.side_effect = [torch.cuda.OutOfMemoryError(), torch.cuda.OutOfMemoryError(), model]
         logs = []
         self.assertEqual(transcribe_mix("a.wav", "models", logs.append), [])
-        self.assertEqual([c.args[1] for c in load.call_args_list], ["cuda", "cpu"])
+        self.assertEqual([c.args[1] for c in load.call_args_list], ["cuda", "cuda", "cpu"])
+        self.assertEqual([c.kwargs["batch_limit"] for c in load.call_args_list[:2]], [2, 1])
         self.assertTrue(any("跳过鼓组" in line for line in logs))
 
     def test_cli_protects_output(self):

@@ -31,3 +31,4 @@ launcher/
 /models/*.onnx
 docs/promo
 docs/研发优先级.md
+OfflineModels/

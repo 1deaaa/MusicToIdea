@@ -18,6 +18,7 @@ from typing import Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 
+from core.cuda_policy import cuda_ready
 from core.midi.choir import VOCAL_ROLES, vocal_bleed_anchors
 from core.midi.guitar import limit_chord_extension
 from core.midi.instrumentation import Palette
@@ -858,7 +859,7 @@ def _compute_stft_mag_fast(
         try:
             import torch
 
-            if torch.cuda.is_available():
+            if cuda_ready():
                 dev = torch.device("cuda")
                 with torch.no_grad():
                     w_t = torch.from_numpy(np.ascontiguousarray(wave, dtype=np.float32)).to(dev)
@@ -891,7 +892,7 @@ def _compute_onset_flux_fast(
         try:
             import torch
 
-            if torch.cuda.is_available():
+            if cuda_ready():
                 dev = torch.device("cuda")
                 with torch.no_grad():
                     w_t = torch.from_numpy(np.ascontiguousarray(wave, dtype=np.float32)).to(dev)

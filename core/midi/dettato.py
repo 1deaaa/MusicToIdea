@@ -4,19 +4,19 @@ import json
 
 import torch
 
+from core.cuda_policy import cuda_precision, lower_precision_mode, precision_failure
 from core.model_catalog import get_model_status
 
+from .dettato_runtime import dettato_device, engines, load_notes
 from .instrument_bias import guide_dettato
 from .instrumentation import Palette, resolve_groups
 from .schema import CanonicalNote, CanonicalTrack
 
 
-def _load_pipeline(models_dir, device, palette=Palette()):
+def _load_pipeline(models_dir, device, palette=Palette(), *, precision=None, log=None, batch_limit=2):
     from dettato import Dettato
-    from dettato.drums import DrumTranscriber
     from dettato.evidence.repair import EvidenceRepairer, Repairer
-    from dettato.grouper.core import INSTRUMENTS, Grouper, NoteNet
-    from dettato.transcriber import Transcriber
+    from dettato.grouper.core import INSTRUMENTS, NoteNet
     from dettato.transcriber.model import LaneNet
     from safetensors.torch import load_file
 
@@ -33,7 +33,8 @@ def _load_pipeline(models_dir, device, palette=Palette()):
         return cfg, model
 
     cfg, net = load("notes", LaneNet)
-    notes = Transcriber(net, cfg["thresholds"], device)
+    _, Grouper, Drums = engines(device, precision)
+    notes = load_notes(net, cfg["thresholds"], device, precision, log, batch_limit)
     cfg, net = load("evidence", Repairer)
     repair = EvidenceRepairer(net, cfg["keep_th"], cfg["insert_th"], device)
     cfg, net = load("grouper", NoteNet)
@@ -41,7 +42,7 @@ def _load_pipeline(models_dir, device, palette=Palette()):
         raise ValueError("Dettato 乐器表与运行环境不匹配，请检查分组模型配置。")
     grouper = Grouper(net, cfg, device)
     guide_dettato(grouper, palette)
-    drums = DrumTranscriber(*load("drums"), device)
+    drums = Drums(*load("drums"), device)
     return Dettato(notes, repair, grouper, drums, device)
 
 
@@ -71,16 +72,31 @@ def _canonical_tracks(result):
 def transcribe_mix(audio_path, models_dir, log, *, palette=Palette()):
     """保留分组器给出的齐奏和音色，避免再次执行分轨去重。"""
 
-    def infer(device):
-        log(f"    [Dettato] 整曲音符修复与声部归属 · {device}")
-        return _load_pipeline(models_dir, device, palette).transcribe(str(audio_path))
+    def infer(device, precision="FP32", batch=2):
+        log(f"    [Dettato] 整曲音符修复与声部归属 · {device} · {precision} · 批量 {batch}")
+        pipeline = _load_pipeline(models_dir, device, palette, precision=precision, log=log, batch_limit=batch)
+        return pipeline.transcribe(str(audio_path))
 
     result = None
-    if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-        try:
-            result = infer("cuda")
-        except torch.cuda.OutOfMemoryError:
-            log("    [Dettato] 显存不足，将使用 CPU 重新转写。")
+    if dettato_device() == "cuda":
+        precision = cuda_precision()
+        batch = 2
+        while True:
+            try:
+                result = infer("cuda", precision, batch)
+                break
+            except torch.cuda.OutOfMemoryError:
+                log("    [Dettato] 显存不足，缩至单窗重试。" if batch == 2 else
+                    "    [Dettato] 单窗仍超出显存，改用 CPU。")
+                if batch == 1:
+                    break
+                batch = 1
+            except RuntimeError as exc:
+                if precision == "FP32" or not precision_failure(exc):
+                    raise
+                precision = lower_precision_mode(precision)
+                log(f"    [Dettato] {exc}，改用 CUDA {precision} 重试。")
+            torch.cuda.empty_cache()
     if result is None:
         result = infer("cpu")
     if isinstance(result.info.get("drums"), str):

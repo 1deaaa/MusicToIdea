@@ -13,9 +13,34 @@
 | 重配或续写 | [声部重配](../skills/m2i-reorchestration/SKILL.md) | revoice 只取列出的声部，不复制曲线。patch 的 append_only 在目标轨末音后追加，离线复用原文件事件，遇到共用通道、配对歧义或输出已存在会拒绝 |
 | 钢琴缩编 | [钢琴卡](../skills/m2i-piano-reduction/SKILL.md) | 旋律与低音保留，内声取原音或八度移位。默认只分析，另存拒绝覆盖。实时整谱试听在采纳时会替换所有原轨 |
 | 组装分段创作 | [长段卡](../skills/m2i-long-form/SKILL.md) | 每份 JSON 独立修订，按全局拍位合并同名轨。文件顺序不平移时间。--file 仅借节拍图，不含原谱音符 |
-| 确认检查对象 | `propose-track` 返回 lint_scope，`audit` 返回 audio_source | 区分单轨、叠加、按选区模拟替换；区分显式原声、自动探测、禁用与未找到。带自动化的选区替换仅报告单轨体检 |
+| 确认检查对象 | `propose-track --lint` 返回 lint_scope，`audit` 返回 audio_source | 区分单轨、叠加、按选区模拟替换、显式原声、自动探测、禁用与未找到。带自动化的选区替换仅报告单轨体检 |
 
 `study` 默认按从查询首小节起算的非重叠等长块比较，节奏按拍位与四分音符时值分别量化到 1/12 单位，忽略力度。音程轮廓只检验至少三音且没有同时按键的单线。尾部残块不参与等长比较。移动起点可以查错位回归。该方法会漏检加花、自由速度或音符数量变化，不用它推断曲式名称。段首 carry 表示实际发声跨界的音，parts 统计起音。
+
+## 钢琴窗推送与按需检查
+
+旧版的谱面提示不参与是否允许提交的判断，但计算在入队前发生。propose-track 对每份候选做一次检查，patch 对改动前后各检查一次，还会自动寻找原声。重复模式分析一直由 study 主动查询。新版本把推送与音乐分析分开。格式、选区、版本、控制器作用范围和文件保护仍生效。整谱试听的采纳会替换整谱。离线 compose 组装时仍返回检查报告，piano 的跨度判断仍服务于该缩编算法。
+
+| 原有用法 | 新用法与返回结果 |
+|---|---|
+| 依赖提案的 lint_scope、lint_warnings、lint_issues | 传 --lint。未运行时三个字段均为 null，不能解释为零问题 |
+| 想在手改后复核某条候选 | `draft 编号 --lint --json` 只读当前整条候选，返回版本和单轨报告。主谱上的 lint 不含该候选 |
+| 依赖 patch 前后警告数 | 加 --lint。未运行时两项计数为 null。非 --brief 模式还提供 lint_before 与 lint_after 的详细位置 |
+| 原来自动对照原声 | 加 --audit 或指定 --audio 路径。需要两种检查就同时加 --lint。audit_status 区分 skipped、unavailable、completed。显式路径无效仍在写入前报错。旧 --no-audit 可继续使用 |
+| --verify-bars | 只缩小所选检查范围。未指定检查时单独传入会启用谱面提示。补丁的作用域仍由 JSON 决定 |
+| 依赖范围换轨或整轨合并的 60 毫秒去重 | 显式加 `"dedup_tol_sec":0.06`。默认仅比较目标原有的同音高、同起点。迁入音之间不会互相去重。可用 `"avoid_overlap":false` 保留重合。独立声部建议分轨，避免同键同通道开关音歧义。短编号换轨仍拒绝与目标同键重叠 |
+
+补丁不再套用自动转谱的整轨清洗。以前只在第 3 小节添加或复制乐句，也会合并第 1 小节相距 11 毫秒的同键连击，修改邻接音尾。新增回归覆盖此反例。需要消除串音、拼接长音或调整时值时，显式选择相应操作。实际推送用最短 10 毫秒的音测试了候选事件与保存重开，未覆盖所有音源的播放响应。
+
+本机用 6 条各 1,024 音的合成轨、三份单音候选，在同一 Python 进程预热后交替跑 3 次。模拟已加载的实时工程及发送端，run_cli 默认路径中位数 45.2 毫秒，附加 --lint 为 489.6 毫秒。这个比较只衡量本例跳过分析节省的时间，不含进程启动、HTTP、音源与界面延迟。
+
+### 音乐判断的依据
+
+- [ISMIR 2026 复调动机发现](https://ismir2026program.ismir.net/poster_246.html) 在贝多芬奏鸣曲数据上显示固定相似度搜索可能多报。动机定位与听觉疲劳是不同问题。[SmartLooper](https://ismir2026program.ismir.net/poster_458.html) 则把循环用作即兴协作的组织方式。
+- [ISMIR 2026 段落边界研究](https://ismir2026program.ismir.net/poster_56.html) 结合织体、边界前减薄、鼓的提示和旋律形状。分析副歌作用时也要看它前面发生了什么。
+- [2026 年 8 月钢琴演奏与空间声学研究](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2026.1909431/full) 记录演奏者如何适应不同声学条件。单看踏板时长无法判断实际清晰度。
+- [Margulis 的陌生音乐重复听评](https://journals.sagepub.com/doi/10.2190/EM.31.1.c) 在特定曲例中观察到增加重复可以提升喜爱程度。[Witek 等人的律动研究](https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0094446) 发现实验鼓段中的中等切分更受欢迎。二者都不能推导任意曲风的最佳次数或复杂度。
+- [McAdams 等人的配器与听觉分组研究](https://mtosmt.org/issues/mto.22.28.3/mto.22.28.3.mcadams.html) 解释了同起音声部如何融合和分层。[非和弦音的进入与离开](https://intmus.github.io/inttheory18-19/09-non-chord-tones/a1-nonchordtones.html) 给出了挂留等传统写法的辨认办法。应用例见[音乐反例与对照实验](../skills/m2i-workspace-workflow/musical-review.md)。
 
 ## 实测过程
 

@@ -16,6 +16,7 @@
 | 技能目录 | 核心职责 | 适用场景 |
 | :--- | :--- | :--- |
 | [`m2i-workspace-workflow`](m2i-workspace-workflow/SKILL.md) | 定位任务、按需读谱、操作边界 | **所有音乐学习/创作对话的第一站** |
+| [按需复核与音乐反例](m2i-workspace-workflow/musical-review.md) | 判断何时直接试听、何时取证 | 重复、齐奏、张力、低音、长踏板与力度 |
 | [m2i-piano-reduction](m2i-piano-reduction/SKILL.md) | 旋律保护、内声取舍、双手跨度复核 | 整曲改编成钢琴稿 |
 | [m2i-technique-study](m2i-technique-study/SKILL.md) | 对照起音、音尾、力度、控制器与录音，查[分乐器写法](m2i-technique-study/instruments.md) | 这首歌用了什么技巧、如何学会并迁移 |
 | [m2i-reorchestration](m2i-reorchestration/SKILL.md) | 分谱、八度配置、单线连接与受保护追加 | 重配编制、声部接力、沿原轨续写 |

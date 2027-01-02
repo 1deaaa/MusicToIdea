@@ -1,8 +1,7 @@
 """确定性音乐工程体检（Linter）、织体/律动指标与段落对比分析引擎。
 
 用途：
-1. `lint_midi_project`: 帮助小白与 Agent 在解读前排除扒谱伪影，也在生成 AI 变奏草稿后自动校验
-   音域越界、低频打架、机械等力度（AI 味）、重叠同音与踏板过长糊音；
+1. `lint_midi_project` 提供可复核的谱面线索，无法判定演奏意图或实际听感。
 2. `summarize_track_texture`: 计算每轨音域、密度、切分率、力度动态与常见织体特征提示；
 3. `diff_bar_ranges`: 对比同一首歌的两个段落（如主歌 1 vs 主歌 2、副歌 1 vs 副歌 2）的乐器进退场、
    密度变化、音域抬升与和弦走向差异。
@@ -18,11 +17,13 @@ from core.m2i.theory import (
     KeyEstimate,
     SemanticNote,
     analyze_harmony,
+    bar_beat_to_time,
     compile_semantic_notes,
     compute_pedal_intervals,
     estimate_key,
     format_bar_beat,
     pitch_to_name,
+    time_to_bar_beat,
 )
 from core.midi.schema import CanonicalTrack, MasterTempoGrid
 
@@ -81,6 +82,8 @@ def lint_midi_project(
     if bar_end is not None:
         sem_notes = [n for n in sem_notes if n.bar <= bar_end]
 
+    left = bar_beat_to_time(bar_start, 1, grid) if bar_start else 0
+    right = bar_beat_to_time(bar_end+1, 1, grid) if bar_end else float("inf")
     issues: List[LintIssue] = []
 
     # 1. 按轨检查：扒谱鬼音、音域越界、机械等力度、过长延音踏板
@@ -106,7 +109,7 @@ def lint_midi_project(
                     code="transcription_artifacts",
                     track_name=tr.name,
                     location=sample_locs,
-                    message=f"发现 {len(artifacts)} 个疑似扒谱鬼音/串音（极短或极低力度），分析或混音时请勿误读为刻意和声。",
+                    message=f"{len(artifacts)} 个音符合短音、弱音或疑似泛音条件。先对照装饰音、幽灵音和有意加倍。",
                 )
             )
 
@@ -126,7 +129,7 @@ def lint_midi_project(
                     )
                 )
 
-        # 1c. 机械等力度（AI 味/未人性化检查）
+        # 保留旧的机器可读代码，力度分布不能判断创作来源。
         if len(notes) >= 12:
             vels = [n.velocity for n in notes]
             vel_std = statistics.pstdev(vels)
@@ -137,23 +140,23 @@ def lint_midi_project(
                         code="flat_velocity_ai_tell",
                         track_name=tr.name,
                         location="全段",
-                        message=f"音符力度标准差仅 {vel_std:.1f}（几乎恒定在 {round(statistics.mean(vels))}），听感易显得机械平直。",
+                        message=f"触键力度均值 {statistics.mean(vels):.1f}，标准差 {vel_std:.1f}。固定采样、循环或控制器塑形可有意保持等力度。",
                     )
                 )
 
-        # 1d. 延音踏板过长糊音检查
+        # 仅报告实测的踩下和松开。悬空踏板的估算尾长不能当作实测时值。
         pedal_ivs = compute_pedal_intervals(tr.control_changes)
-        long_pedals = [(s, e) for s, e in pedal_ivs if (e - s) >= 3.2]
+        releases = {c.time for c in tr.control_changes if c.number == 64 and c.value < 64}
+        long_pedals = [(s, e) for s, e in pedal_ivs if e in releases and e-s >= 3.2 and s < right and e > left]
         if long_pedals:
-            from core.m2i.theory import time_to_bar_beat
             b0, bt0 = time_to_bar_beat(long_pedals[0][0], grid)
             issues.append(
                 LintIssue(
-                    severity="warning",
+                    severity="info",
                     code="muddy_long_pedal",
                     track_name=tr.name,
                     location=format_bar_beat(b0, bt0),
-                    message=f"检测到 {len(long_pedals)} 处超过 3.2 秒未抬起的 CC64 延音踏板，容易导致换和弦糊音。",
+                    message=f"{len(long_pedals)} 段 CC64 持续至少 3.2 秒，与查询范围相交。复核换和声时的余响，长踏板也可用于共鸣。",
                 )
             )
 
@@ -167,13 +170,13 @@ def lint_midi_project(
             b = low_notes[j]
             if b.start_sec >= a.effective_end_sec:
                 break
-            if bar_start is not None and b.bar < bar_start:
+            if min(a.effective_end_sec, b.effective_end_sec) <= left:
                 continue
             if a.track_index == b.track_index:
                 continue
             iv = abs(a.pitch - b.pitch)
             if iv in (1, 2):
-                loc = format_bar_beat(max(a.bar, b.bar), b.beat)
+                loc = format_bar_beat(*time_to_bar_beat(max(left, b.start_sec), grid))
                 low_clashes.append((loc, f"{a.track_name}({a.pitch_name}) × {b.track_name}({b.pitch_name})"))
                 if len(low_clashes) >= 5:
                     break
@@ -188,11 +191,11 @@ def lint_midi_project(
                 code="low_end_masking_clash",
                 track_name="多轨低频",
                 location=low_clashes[0][0],
-                message=f"低音区（C3 以下）出现跨轨二度碰撞，易浑浊：{sample}",
+                message=f"C3 以下跨轨二度重叠。结合音色、重音和后续走向判断是否保留。{sample}",
             )
         )
 
-    # 3. 跨轨残余重复叠影检查（识别 Synth_Misc / 副轨与核心主轨存在大量同音高同起音重复，指导 AI 用 dedup_against_tracks 净化）
+    # 3. 跨轨近同步同音只表明声部重合，无法区分刻意加倍和转谱串音。
     non_drum_indices = [i for i, tr in enumerate(tracks) if not tr.is_drum and len(by_track.get(i, [])) >= 20]
     if len(non_drum_indices) >= 3:
         # 仅将主力轨（非 synth_misc/other 或音符数排前）纳入参照集
@@ -247,13 +250,13 @@ def lint_midi_project(
             if dup_hits >= 15 and dup_ratio >= 0.30:
                 issues.append(
                     LintIssue(
-                        severity="warning" if dup_ratio >= 0.45 else "info",
+                    severity="info",
                         code="cross_track_bleed_duplicates",
                         track_name=tr.name,
                         location="全段",
                         message=(
-                            f"有 {dup_hits}/{len(t_notes)} 音（{dup_ratio * 100:.0f}%）与其他核心轨同音同起音重合，"
-                            "疑似分轨残余二次重复识别（可用 `m2i patch` `dedup_against_tracks` 按段净化）。"
+                            f"{dup_hits}/{len(t_notes)} 音（{dup_ratio * 100:.0f}%）与其他轨同音高且起音相差不超过 110 毫秒。"
+                            "可能是齐奏、音色加倍或转谱串音。比较撤掉一层前后的音头与主体厚度。"
                         ),
                     )
                 )
@@ -277,7 +280,7 @@ def lint_midi_project(
                     location=format_bar_beat(clipped[0].bar, clipped[0].beat),
                     message=(
                         f"有 {len(clipped)}/{len(t_notes)} 音（{clip_ratio * 100:.0f}%）时值短于 80ms，"
-                        "请结合原声确认是真实跳弓/吐音还是转谱截断（可用 `adjust_durations` 或 `legato_stitch` 修复）。"
+                        "对照邻句的断奏、跳弓、吐音与音源实际释放。"
                     ),
                 )
             )

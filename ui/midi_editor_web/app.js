@@ -2285,13 +2285,17 @@ class ScoreEditorApp {
 
     if (action === "add_draft_track" && params.preview) return showPhrase(this, params);
     if (action === "add_draft_track") {
-      const snap = this._captureSnapshot();
       const rawNotes = Array.isArray(params.notes) ? params.notes : [];
+      if (!rawNotes.length || rawNotes.some(n => !Number.isFinite(n?.start) || n.start < 0 ||
+          !Number.isFinite(n.end) || n.end <= n.start)) {
+        return this.showToast("草稿起止时间无效，请核对后重试。");
+      }
+      const snap = this._captureSnapshot();
       const newNotes = rawNotes.map((rn) => ({
         id: ++this.nextNoteId,
         pitch: Math.max(0, Math.min(127, Math.round(Number(rn.pitch ?? 60)))),
-        start: Math.max(0, Number(rn.start || 0)),
-        end: Math.max(0.03, Number(rn.end || Number(rn.start || 0) + 0.25)),
+        start: rn.start,
+        end: rn.end,
         velocity: Math.max(1, Math.min(127, Math.round(Number(rn.velocity || 82)))),
       })).sort((a,b) => a.start - b.start || a.pitch - b.pitch);
       const idx = this.doc.tracks.length;

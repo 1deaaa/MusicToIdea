@@ -4,11 +4,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from core.m2i.cli import run_cli
 from core.midi.exporter import export_canonical_tracks_to_midi, read_midi_score
 from core.midi.schema import CanonicalNote, CanonicalTrack, MasterTempoGrid
-from core.midi_editor_service import MidiEditorHttpServer, MidiEditorSessionState
+from core.midi_editor_service import MidiEditorHttpServer, MidiEditorSessionState, load_midi_document, save_midi_document
 
 
 class DraftWorkflowTest(unittest.TestCase):
@@ -48,6 +49,66 @@ class DraftWorkflowTest(unittest.TestCase):
         result = run_cli(argv, repo_root=self.root)
         self.assertEqual(ok, result.ok, result.error)
         return result.data
+
+    def test_read_only_draft_lint_uses_actual_version(self):
+        self.row["notes"][1]["end"] = .515
+        self.state.update_ui_context(dict(drafts=[self.row]))
+        data = self.cli("draft", "idea", "--view", "v3", "--lint", "--limit", "1")
+        self.assertEqual((data["lint_scope"], data["view"]), ("standalone", "v3"))
+        self.assertEqual(data["lint"]["issues"][0]["track"], self.row["name"])
+        self.cli("draft", "idea", "--view", "old", "--lint", ok=False)
+        self.assertFalse(self.state.poll_ui_events()["events"])
+
+    def test_short_repeated_attacks_survive_preview_save_reopen(self):
+        item = dict(name="连击", notes=[dict(pitch=60, start=t, end=t+.01) for t in (0, .011, 4)])
+        self.cli("propose-track", "--preview", "--notes-json", json.dumps(item))
+        msg = self.state.poll_ui_events()["events"][-1]["params"]
+        doc = self.boot["document"]
+        doc["tracks"][0]["notes"] = msg["notes"]
+        out = self.root / "连击.mid"
+        save_midi_document(doc, out)
+        notes = load_midi_document(out)["tracks"][0]["notes"]
+        self.assertEqual(len(notes), 3)
+        for n in notes:
+            self.assertAlmostEqual(n["end"]-n["start"], .01, delta=.0011)
+
+    def test_patch_preview_only_runs_requested_checks(self):
+        op = json.dumps([dict(op="set_program", track=0, program=34)])
+        args = ["patch", "--patch", op, "--preview-score"]
+        with patch("core.m2i.commands.patch.reference_audio", return_value=None) as audio:
+            with patch("core.m2i.commands.patch.lint_midi_project") as lint:
+                result = self.cli(*args)
+                self.assertEqual(result["audit_status"], "skipped")
+                self.assertIsNone(result["lint_warnings_before"])
+                lint.assert_not_called()
+                audio.assert_not_called()
+            checked = self.cli(*args, "--lint")
+            self.assertIsInstance(checked["lint_warnings_after"], int)
+            self.assertEqual(checked["lint_after"]["warnings"], checked["lint_warnings_after"])
+            audio.assert_not_called()
+            missing = self.cli(*args, "--audit")
+            self.assertEqual(missing["audit_status"], "unavailable")
+            self.assertIsNone(missing["lint_warnings_after"])
+            audio.assert_called_once()
+            self.cli(*args, "--audit", "--no-audit", ok=False)
+        events = self.state.poll_ui_events()["events"]
+        self.assertEqual(len(events), 3)
+        self.assertTrue(all(e["params"]["tracks"] == events[0]["params"]["tracks"] for e in events))
+
+    def test_explicit_audio_runs_comparison_independently(self):
+        import numpy as np
+        import soundfile as sf
+
+        ref = self.root / "对照.wav"
+        sf.write(ref, .2*np.sin(2*np.pi*110*np.arange(44100)/22050), 22050)
+        op = json.dumps([dict(op="set_program", track=0, program=34)])
+        args = ["patch", "--patch", op, "--dry-run", "--audio", str(ref), "--verify-bars", "1"]
+        report = self.cli(*args)
+        self.assertEqual(report["audit_status"], "completed")
+        self.assertEqual(report["audit_delta"]["audio_name"], ref.name)
+        self.assertIsNone(report["lint_warnings_after"])
+        self.cli(*args, "--no-audit", ok=False)
+        self.assertFalse(self.state.poll_ui_events()["events"])
 
     def test_expression_in_preview_and_export(self):
         item = self.cli("schema", "propose-track")["variants"][0]

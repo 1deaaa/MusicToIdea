@@ -23,9 +23,7 @@ description: 对照原声核查转谱和起音，区分纯符号分析、分轨�
 5. **Plomp-Levelt 心理声学粗糙度（Roughness）**。
 
 ### 第 2 层：纯符号心理声学与工程体检（`m2i lint` + 无原声 `m2i audit`）
-当你在写**原创变奏草稿轨**（没有原曲录音可对照）时：
-- 用 `m2i lint` 抓音域越界、低频跨轨二度碰撞、机械等力度（AI 味）、踏板过长糊音；
-- 明确用 `audit --no-audio` 做符号检查。粗糙度只用于定位需要复核的片段。
+原创、换编制与变奏允许直接试听。需要筛查谱面时用 lint 看参考音域、跨轨二度、力度分布或踏板。怀疑局部音响过密时可用 `audit --no-audio` 看符号粗糙度。两者都不衡量创作水平。参见 [按需复核](../m2i-workspace-workflow/musical-review.md)。
 
 ### 第 3 层 按疑点试听
 
@@ -69,7 +67,7 @@ energy_correlation 反映相对起伏，受混音响度、乐器密度、奏法�
 按任务选择整谱或相应分轨。只有实际传入同时间轴的对应分轨时才用 --scope matched_stem。用 audit 与 lint 定位，再检验用户关心的旋律、低音或节奏。整体评分不能背书局部音符。
 
 ### 场景 B：生成 AI 灵感变奏草稿后的「盲写自检（Diagnose, Then Refine）」
-1. 主谱、候选、实际替换后的乐谱分别判断。`propose-track` 的 lint_scope 说明本次检查范围。草稿未采纳前，直接跑 audit 或 lint 查到的是主谱。
+1. 主谱、候选、实际替换后的乐谱分别判断。`propose-track --lint` 的 lint_scope 说明本次检查范围。未选检查时为 null。草稿未采纳前，直接跑 audit 或 lint 查到的是主谱，`draft 编号 --lint` 可单查已编辑的候选。
 2. 对另存的目标谱用 `lint --file 文件.mid`、`audit --file 文件.mid --no-audio`。lint_scope 的 standalone 表示仅草稿，overlay 表示叠加，replace_selection 表示按当前选区首音模拟替换。带表情的替换候选仅查单轨，需另听控制器和合奏。等力度、低音冲突是复核线索，保留有意的固定力度和张力。
 
 ## 修谱时的证据边界

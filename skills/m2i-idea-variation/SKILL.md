@@ -21,7 +21,7 @@ description: 局部改写、和弦织体、声部分层、候选试听和用户�
 
 ---
 
-## 二、标准五步变奏生成流程
+## 二、按目标选用的变奏方法
 
 ### 第 1 步：读清母本上下文
 运行 `m2i context`、`m2i inspect --selection`（或 `--bars`）与 `m2i harmony`，锁定：
@@ -72,8 +72,8 @@ description: 局部改写、和弦织体、声部分层、候选试听和用户�
 ```bash
 .\m2i.bat propose-track --preview --name "AI灵感-CityPop电钢" --program 4 --notes-json drafts/idea_01.json --out "projects/<歌名>/drafts/idea_01.mid"
 ```
-- 先核对返回的 lint_scope，单轨导出不能代表替换后的合奏，候选在选区旁弹出。先试听，采纳后可按 `Ctrl+Z` 撤销。离线时只导出文件。
-- 若 `lint` 报告警告（如 `low_end_masking_clash` 低频打架、`register_out_of_range` 音域越界、`flat_velocity_ai_tell` 力度过于机械），结合用户目的复核。区分主谱已有提示与草稿新增问题，保留有意的音乐处理。
+- 可以直接试听，采纳后可按 `Ctrl+Z` 撤销。选用 --lint 时才看 lint_scope，区分主谱已有提示与草稿新增现象。未检查时值为 null。
+- 需要时查 [按需复核与音乐反例](../m2i-workspace-workflow/musical-review.md)。相同节奏可能维持律动，齐奏可能塑造音色，力度标准差无法认定创作来源。只改用户关心的效果。
 
 ### 第 5 步：交付试听指南
 告诉用户：

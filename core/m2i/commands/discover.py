@@ -189,6 +189,10 @@ def handle(ctx, args):
         data["usage"] = "subdivision 为每四分音符等分数，4 即十六分音符。strength 从 0 到 1，保持音长。"
     if args.topic == "split_track":
         data["usage"] = "指定部分音符与新轨名称 name，新轨沿用原轨音色和控制器。"
+    if args.topic in ("move_notes", "merge_tracks"):
+        data["usage"] = ("按范围移动或归并时，默认只去掉与目标原有音同音高、同一时刻起音的音。"
+                         "avoid_overlap:false 保留齐奏，独立声部宜分轨。转谱排重可显式给 dedup_tol_sec。"
+                         "短编号换轨独立提交，同键重叠拒绝。")
     if args.topic == "strum":
         data["usage"] = ("spread_ms 为整组首尾起音差，正值低到高，负值高到低，0 收齐。"
                          "strength 为 0–1，默认 1。保留音尾，跳过不完整或有碰撞的组。")

@@ -9,7 +9,7 @@ description: 区分全曲偏移、小节线错位、局部抢拍与速度漂移�
 
 1. `./m2i.bat grid --drum kick --window 8 --json`，再对照 `grid --track 1 --subdivision 2`，核对开头、中间、尾段。median_ms 为起音相对最近网格的中位偏差，正值偏晚。mad_ms 衡量离散程度。偏移超过半格会折回。弱起、切分、摇摆、预拍和稀疏底鼓都可能误导，不能把首音自动当强拍。
 2. 用 inspect、texture、harmony 和原声确认强拍落点。若声音和原声吻合但小节线错位，优先修网格。若是预览线与声音不同步，先排查播放时钟，不改 MIDI。
-3. 按证据选择一类操作，先 `patch --patch 文件 --dry-run --brief --no-audit --json`。对照原声和鼓、贝斯的配合，必要时限定 --verify-bars 做声学审计。
+3. 按证据选择一类操作，先 `patch --patch 文件 --dry-run --brief --json`。对照原声和鼓、贝斯的配合，必要时加 --audit 并用 --verify-bars 限定声学检查范围。
 
 | 目标 | 示例 |
 |---|---|

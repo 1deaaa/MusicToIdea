@@ -4,7 +4,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
@@ -18,6 +18,34 @@ _PROGRESS = re.compile(
     r"\[\d+:\d{2}(?::\d{2})?<(?P<eta>\?|\d+:\d{2}(?::\d{2})?)(?=,|\])"
 )
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+WAIT_SECONDS = 120
+
+
+def error_advice(error: str) -> str:
+    """只依据实际错误提供建议，不以显卡型号推断故障。"""
+    text = error.lower()
+    if "out of memory" in text and ("cuda" in text or "gpu" in text):
+        return "显存不足。请关闭其他占用显存的软件，选择「省显存」后重试。"
+    if "no kernel image" in text or "not compatible with the current pytorch" in text:
+        return "当前计算组件可能与显卡架构不匹配。请记录显卡型号、驱动版本和完整报错。"
+    if "driver version is insufficient" in text or "driver on your system is too old" in text:
+        return "驱动版本可能过旧。请检查显卡厂商提供的驱动更新，重启后再试。"
+    return ""
+
+
+def load_guide(cuda_available: bool) -> str:
+    gpu = ("在「性能」中点选实际使用的独立显卡。点击图表标题旁的小箭头，"
+           "选 CUDA 或 Compute（计算）图表，看看曲线和专用 GPU 内存是否有变化。"
+           "只看 3D 图表可能看不到计算负载。没有这些选项时，先看 CPU 和日志。"
+           if cuda_available else
+           "本次启动没有检测到可用的 CUDA。使用 CPU 处理时，显卡空闲很正常，耗时可能更长。")
+    return ("首次加载模型、读取大文件和准备音频都可能需要一些时间。任务仍在运行。\n\n"
+            "1. 按 Ctrl + Shift + Esc 打开任务管理器。若只看到应用列表，先点「详细信息」。"
+            "在「进程」中找到 Python 或 Music2Idea，观察 CPU、磁盘占用约 30 秒。\n\n"
+            f"2. {gpu}\n\n"
+            "3. 如果仍有活动或日志在更新，请再等一会儿。若负载持续很低且日志也停了，"
+            "点「运行日志」→「复制日志」，再点「停止」。重试时可先用一段短音频。"
+            "仍然卡住时，请附上日志、显卡型号和所选模式。")
 
 
 @dataclass(frozen=True)
@@ -77,6 +105,8 @@ class RunStatusLabel(QLabel):
 class RunDetails(QWidget):
     """在主进度槽下共用一行，左侧为本轮，右侧始终按整批计时。"""
 
+    wait_changed = Signal(bool)
+
     def __init__(self) -> None:
         super().__init__()
         self.setFont(resolve_serif_font(9))
@@ -88,10 +118,17 @@ class RunDetails(QWidget):
         self._timer.timeout.connect(self._tick)
         self.elapsed = "00:00"
         self.step: StepProgress | None = None
+        self._stage = None
+        self._idle_since: float | None = None
+        self._zero_overall = True
+        self.waiting = False
         self.hide()
 
     def begin(self) -> None:
         self._start = time.monotonic()
+        self._idle_since = self._start
+        self._stage = None
+        self._zero_overall = True
         self.step = None
         self._tick()
         self._timer.start()
@@ -99,18 +136,60 @@ class RunDetails(QWidget):
 
     def finish(self) -> None:
         if self._start is not None:
+            self.stop_watching()
             self._timer.stop()
             self._tick()
             self._start = None
-            self.set_step(None)
+            self.step = None
+            self._refresh()
 
     def _tick(self) -> None:
         if self._start is not None:
-            self.elapsed = elapsed_text(time.monotonic() - self._start)
+            now = time.monotonic()
+            self.elapsed = elapsed_text(now - self._start)
+            if self._idle_since is not None and now - self._idle_since >= WAIT_SECONDS:
+                self._set_waiting(True)
             self._refresh()
+
+    def _set_waiting(self, waiting: bool) -> None:
+        if self.waiting != waiting:
+            self.waiting = waiting
+            self.wait_changed.emit(waiting)
+
+    def stop_watching(self) -> None:
+        self._idle_since = None
+        self._set_waiting(False)
+
+    def set_stage(self, progress) -> bool:
+        """同一阶段重复上报 0% 不延后提醒。阶段切换即使仍是 0% 也重新计时。"""
+        stage = (progress.track_index, progress.step_index, progress.stage_title, progress.overall_percent)
+        changed = stage != self._stage
+        self._stage = stage
+        self._zero_overall = round(progress.overall_percent) == 0
+        if changed:
+            self.restart_watch()
+        elif self.step and self.step.done:
+            self.step = None
+            self._refresh()
+        return changed
+
+    def restart_watch(self) -> None:
+        self._set_waiting(False)
+        self._idle_since = time.monotonic() if self._zero_overall else None
+        self.step = None
+        self._refresh()
 
     def set_step(self, step: StepProgress | None) -> None:
         if self.step != step:
+            if step is None:
+                self.restart_watch()
+                return
+            if step.done > 0 and (not self.step or self.step.done != step.done):
+                self.stop_watching()
+                if self._zero_overall:
+                    self._idle_since = time.monotonic()
+            elif step.done == 0 and self._idle_since is None:
+                self._idle_since = time.monotonic()
             self.step = step
             self._refresh()
 

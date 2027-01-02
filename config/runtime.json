@@ -22,7 +22,8 @@
     "officialLockHint": "已启用代理或身处海外时，锁定官方源通常更快更稳"
   },
   "update": {
-    "enabled": true,
+    "enabled": false,
+    "inAppEnabled": true,
     "branch": "main",
     "checkTimeoutMs": 8000,
     "remotes": [
@@ -32,13 +33,6 @@
         "region": "global",
         "url": "https://github.com/1deaaa/MusicToIdea.git",
         "probeUrl": "https://github.com/1deaaa/MusicToIdea.git/info/refs?service=git-upload-pack"
-      },
-      {
-        "id": "gitee",
-        "name": "Gitee 国内源",
-        "region": "cn",
-        "url": "https://gitee.com/aideaaa/audio-separation.git",
-        "probeUrl": "https://gitee.com/aideaaa/audio-separation.git/info/refs?service=git-upload-pack"
       }
     ]
   },

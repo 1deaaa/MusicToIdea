@@ -6,7 +6,7 @@ import argparse
 import secrets
 from pathlib import Path
 
-from core.m2i.phrases import proposal_lint_target, send_variants, wire_phrase
+from core.m2i.phrases import proposal_lint_target, send_variants, validate_preview_selection, wire_phrase
 from core.m2i.document import load_score, parse_bar_range, resolve_track_indices
 from core.m2i.json_input import read_json_input
 from core.m2i.metrics import lint_midi_project
@@ -81,6 +81,7 @@ def handle_focus(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
 
 
 def _configure_propose(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--lint", action="store_true", help="按候选模拟检查谱面，提示不影响推送。默认只验证输入和绑定")
     parser.add_argument(
         "--name", default=None, help="新增草稿轨名称，例如 `AI变奏-钢琴CityPop`"
     )
@@ -187,21 +188,19 @@ def handle_propose_track(
             drafts.append(_draft(item, args, score.tempo_grid))
         except ValueError as exc:
             raise ValueError(f"第 {i} 份方案，{exc}") from exc
+    preview = bool(score.live_client and args.preview)
+    if preview:
+        validate_preview_selection(score)
     results = []
     for draft in drafts:
-        scope, target = proposal_lint_target(score, draft, args.preview)
-        report = lint_midi_project(target, score.tempo_grid)
-        results.append(
-            {
-                "track_name": draft.name,
-                "note_count": len(draft.notes),
-                "pitch_bends": len(draft.pitch_bends),
-                "control_changes": len(draft.control_changes),
-                "lint_scope": scope,
-                "lint_warnings": report["warnings"],
-                "lint_issues": report["issues"],
-            }
-        )
+        row = dict(track_name=draft.name, note_count=len(draft.notes),
+                   pitch_bends=len(draft.pitch_bends), control_changes=len(draft.control_changes),
+                   lint_scope=None, lint_warnings=None, lint_issues=None)
+        if args.lint:
+            scope, target = proposal_lint_target(score, draft, preview)
+            report = lint_midi_project(target, score.tempo_grid)
+            row.update(lint_scope=scope, lint_warnings=report["warnings"], lint_issues=report["issues"])
+        results.append(row)
     path = ""
     if args.out:
         out = Path(args.out).expanduser().resolve()
@@ -209,7 +208,6 @@ def handle_propose_track(
             raise ValueError("草稿不能覆盖当前主谱，请使用新文件名")
         export_canonical_tracks_to_midi(drafts, out, tempo_grid=score.tempo_grid)
         path = str(out)
-    preview = bool(score.live_client and args.preview)
     if score.live_client:
         payload = {
             "document_version": score.document_version,
@@ -240,10 +238,11 @@ def handle_propose_track(
     if path:
         lines.append(f"草稿已导出至 {path}")
     for row in results:
-        lines.append(
-            f"{row['track_name']} · {row['note_count']} 音 · 体检范围 {row['lint_scope']} · {row.get('preview_id', '')}"
-        )
-        for issue in row["lint_issues"][:4]:
+        detail = f" · 体检范围 {row['lint_scope']}" if args.lint else ""
+        if row.get("preview_id"):
+            detail += f" · {row['preview_id']}"
+        lines.append(f"{row['track_name']} · {row['note_count']} 音{detail}")
+        for issue in (row["lint_issues"] or [])[:4]:
             lines.append(
                 f"  [{issue['code']}] {issue['track']} @ {issue['location']} {issue['message']}"
             )

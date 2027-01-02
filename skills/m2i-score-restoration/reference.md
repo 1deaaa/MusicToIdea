@@ -1,6 +1,6 @@
 # 乐理级 MIDI 音轨精修查表手册 (`m2i-score-restoration/reference.md`)
 
-本手册汇集 MIR 自动转谱误差分类学、管弦配器音域约束、五大曲风防误伤边界及 `m2i patch` 原子配方，供精修闭环 S1–S6 快速查证。
+本表仅辅助还原转谱。先核实录音和乐器，再决定是否修复。阈值用于找候选，不能证明错音，也不适用于原创或有意重配。需要解释重复、同度、张力与延音时，查 [按需复核](../m2i-workspace-workflow/musical-review.md)。
 
 ---
 
@@ -23,9 +23,9 @@
 | **3. 跨轨旋律乱跳（Track Hopping）** | 同子家族两轨在相邻小节交替发声，单轨音符稀碎 | 两段旋律接缝处音程平滑（≤大六度）且完全落在主载轨舒适音域内 | 严禁跨声学家族合并（如铜管并入木管、人声并入弦乐） | 局部用 `move_notes(from_track, to_track, bars)`；碎片副轨用 `merge_tracks` |
 | **4. 泛音鬼音（Overtone Ghost）** | `lint` 报 `transcription_artifacts` 或 `audit` 报 `midi_only_pcs` | 恰好位于强低音上方 `+12 / +19 / +24` 半音，弱力度、无独立乐句延续 | 确认该音级不是当前和弦真实三音/七音/九音 | `prune_notes(track, bars, pitches/pitch_classes, max_velocity)` |
 | **5. 孤立八度错位（Octave Error）** | `lint` 报 `register_out_of_range` 或局部频段分布失衡 | 音级（Pitch Class）符合和声，但单音突兀跳离上下文 ±12 半音并破坏声部进行 | 确认不是真实八度大跳乐句（如贝斯 Disco 八度跳、钢琴左手八度伴奏） | `transpose_notes(track, bars, pitches, semitones=±12)` |
-| **6. 低频二度打架（< C3 Masking）** | `lint` 报 `low_end_masking_clash` 且 `audit` 粗糙度 `>= 0.35` | `mc-texture-layering`：C3(48) 以下小/大二度落入临界频带严重掩蔽；核对和弦真实低音根音 | 现代电子重低音滑音/交响定音鼓滚奏慎动 | 保留真贝斯根音；将副轨误检低音 `prune_notes` 或 `transpose_notes(+12)` |
+| **6. 低音区二度重叠** | `lint` 的 `low_end_masking_clash` 提供位置 | 听同一处低音、内声与合奏，核对旧音延续、进入和离开 | 挂留、滑音、簇音与持续低音可能有意相撞 | 有原声证据再局部改动，优先只动误识别的音 |
 | **7. 断裂长音 / 个别音符时值过短 / 漏音** | `lint` 报 `clipped_sustained_durations`；或 `dropout_bars` 报 `audio_only_pcs` | `mc-counterpoint` / `m2i diff` 对照同类段落确认该处应连奏或存在旋律主音 | 严禁把真实跳弓（Spiccato）误拉长成糊音 | 断裂同音用 `legato_stitch(max_gap_sec=0.14)`；截断短音按段用 `adjust_durations`；漏音用 `add_notes` |
-| **8. `Synth_Misc` 残余轨二次重复叠加** | `lint` 报 `cross_track_bleed_duplicates`（重合率 >= 30%） | `Synth_Misc` 在高潮期承接了分离漏出的管乐/弦乐余韵，被二次转谱为假竖琴/风琴 | 严禁误删前奏/间奏的真实钢片琴、竖琴或电子主音 | 用 `dedup_against_tracks(track, reference_tracks, bars)` 仅在稠密段落精准剥离重复 |
+| **8. 跨轨同音** | `cross_track_bleed_duplicates` 提示近同步起音 | 对照各分轨是否有独立音头与衰减，比较关掉一层的效果 | 不凭重合比例或轨名判串音 | 只有确认重复转谱后，再限定 `reference_tracks` 和 `bars` 预演 `dedup_against_tracks` |
 
 ---
 
@@ -37,7 +37,7 @@
 | :--- | :--- | :--- | :--- |
 | **交响 / 影视管弦** | `mc-style-cinematic`, `mc-orchestration`, `mc-counterpoint`, `mc-texture-layering` | 消灭弦乐/木管/铜管跨轨乱跳；整合重复低音（电贝斯误检 vs 低音提琴）；区分独奏 `40` vs 弦乐群 `48`；清理残余电子铺底 | 禁止强行把 Rubato 量化对齐网格；禁止删掉弦乐震音/颤音快速短音；禁止压平高潮全奏（Tutti）动态 |
 | **流行 / 华语 / J-pop** | `mc-style-jpop`, `mc-style-chinese-pop`, `mc-harmony`, `mc-arrangement-arch` | 严格剔除 `Wind` 轨中来自副歌弦乐/合成器的串音污染；保留真实副歌弦乐与钢琴分解；校准人声 `52` 与吉他清晰度 | 禁止误删大调里的借用和弦音（`iv` / `bVI` / `bVII`）及王道/丸サ进行副属七音（`III7` / `I7`） |
-| **电子流行 / EDM** | `mc-style-edm`, `mc-sound-design`, `mc-mix-intent` | 抢救前奏/Drop 中的真实短铜管齐奏（`keep_bars` + `unmute_track`）；核查被误标为竖琴/定音鼓的合成拨弦与 Sub 撞击；清理高频混响碎音 | 禁止把电子恒定力度（`flat_velocity_ai_tell`）强行改成古典揉弦起伏；禁止删除 Sidechain 呼吸空隙 |
+| **电子流行 / EDM** | `mc-style-edm`, [电子音色](../m2i-technique-study/instruments.md), `mc-mix-intent` | 抢救前奏/Drop 中的真实短铜管齐奏（`keep_bars` + `unmute_track`）；核查被误标为竖琴/定音鼓的合成拨弦与 Sub 撞击；清理高频混响碎音 | 禁止把电子恒定力度（`flat_velocity_ai_tell`）强行改成古典揉弦起伏；禁止删除 Sidechain 呼吸空隙 |
 | **City Pop / R&B / 爵士** | `mc-style-citypop-rnb`, `mc-style-jazz`, `mc-rhythm-section` | 守住电钢/吉他密集七九十一和弦 Voicing；核对贝斯抢拍律动与底鼓咬合；清理人声气声误检的杂散碎音 | 绝对禁止把 `maj7 / m9 / 13 / #9 / b13 / alt` 色彩张力音当成“和声错音”删除！ |
 | **摇滚 / 乐队编制** | `mc-style-rock-band`, `mc-rhythm-groove`, `mc-rhythm-section` | 清理失真吉他泛音激发出的伪管乐/伪弦乐串音；解决双吉他 + 贝斯在 `E2–E3` 的低频混浊 | 禁止把失真吉他的纯五度强力和弦（Power Chord）和推弦半音微调当错音修掉 |
 

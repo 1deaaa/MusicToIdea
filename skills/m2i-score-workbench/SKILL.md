@@ -18,10 +18,10 @@ description: 检查全曲被拆散的乐器和反复换轨，按乐句合并、�
 
 先查 `schema 操作名`。以下示例相互独立，轨号从 0 开始。只采用有证据的改动。
 
-- 整轨归并并保留原轨备查，用 `[{"op":"merge_tracks","from_track":4,"to_track":3,"remove_source":false},{"op":"mute_track","track":4}]`。默认的 remove_source 为 true 会移除空源轨。默认去重窗口为 60 毫秒，密集重拨应缩小 dedup_tol_sec。不要整轨静音仍含其他独立声部的源轨。
+- 整轨归并并保留原轨备查，用 `[{"op":"merge_tracks","from_track":4,"to_track":3,"remove_source":false},{"op":"mute_track","track":4}]`。默认的 remove_source 为 true 会移除空源轨。范围换轨与合并默认只对目标原有的同音高、同起点去重。显式给 dedup_tol_sec 才放宽窗口。avoid_overlap 为 false 时保留重合音，独立齐奏最好分轨，避免同通道同键的松键歧义。
 - 片段归并用 `[{"op":"move_notes","from_track":4,"to_track":3,"bars":"9-12"}]`。零散错轨使用同一个紧凑视图的 view 和 keys，独立提交。
 - 拆出低声部用 `[{"op":"split_track","track":3,"bars":"9-12","max_pitch":48,"name":"低声部"}]`。新轨追加到末尾，继承原轨控制曲线。仅分离部分音符。
-- PowerShell 用单引号包裹数组，管道送入 `./m2i.bat patch --patch - --dry-run --brief --no-audit --json`。核对影响轨、音数和警告。需要声学复核时移除 --no-audit，给出 --audio 与 --verify-bars。
+- PowerShell 用单引号包裹数组，管道送入 `./m2i.bat patch --patch - --dry-run --brief --json`。核对影响轨、音数和去重数量。需要谱面提示时加 --lint，需要原声复核时加 --audit 或指定 --audio。--verify-bars 仅限检查范围。
 
 ## 交付
 

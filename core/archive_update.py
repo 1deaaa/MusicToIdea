@@ -138,13 +138,13 @@ def _download(url: str, timeout: float) -> bytes:
     return bytes(data)
 
 
-def check(root: Path, branch: str, timeout: float, *, preference: str, locked: bool,
-          allow_gitee: bool) -> tuple[str, tuple[str, ...], bytes | None, str]:
+def check(root: Path, branch: str, timeout: float, *, preference: str,
+          locked: bool) -> tuple[str, tuple[str, ...], bytes | None, str]:
     from core import archive_routes as routes
 
     root = root.resolve()
     state = _manifest(root)
-    version = routes.latest(branch, timeout, allow_gitee=allow_gitee and not locked, current=state.get("revision", ""))
+    version = routes.latest(branch, timeout)
     if version and version.revision == state.get("revision"):
         return version.revision, (), None, routes.OFFICIAL
 

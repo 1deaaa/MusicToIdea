@@ -106,7 +106,7 @@ class ArchiveUpdateTests(unittest.TestCase):
                   patch.object(routes, "probe_route_metrics", return_value=dict(
                       reachable=True, ttfb_s=.1, speed_bps=900000, sample_bytes=131072)),
                   patch.object(archive, "_download", side_effect=[bad, archive.requests.Timeout(), package()]) as download):
-                result = check_for_updates(self.root, AppPrefs(update_source="gitee"))
+                result = check_for_updates(self.root, AppPrefs(update_source="mirror"))
                 self.assertEqual(result.remote_name, routes.OFFICIAL, result.message)
                 self.assertEqual(download.call_count, 3)
                 self.assertEqual(archive.unpack(result.archive)[1]["Music2Idea.exe"], b"new")
@@ -115,17 +115,17 @@ class ArchiveUpdateTests(unittest.TestCase):
         with (patch.object(routes, "latest", return_value=routes.Version("a" * 40, "b" * 40)) as latest,
               patch.object(routes, "probe_route_metrics") as probe,
               patch.object(archive, "_download", return_value=package()) as download):
-            result = check_for_updates(self.root, AppPrefs(update_source="gitee", lock_official_source=True))
+            result = check_for_updates(self.root, AppPrefs(update_source="mirror", lock_official_source=True))
             self.assertEqual(result.remote_name, routes.OFFICIAL)
-            self.assertFalse(latest.call_args.kwargs["allow_gitee"])
+            latest.assert_called_once_with("main", 8.0)
             probe.assert_not_called()
             self.assertTrue(download.call_args.args[0].startswith("https://codeload.github.com/"))
 
-    def test_stale_gitee_cannot_change_target(self):
+    def test_feed_without_tree_only_uses_official_download(self):
         atom = MagicMock()
         atom.__enter__.return_value.status_code = 200
         atom.__enter__.return_value.text = "<id>tag:github.com,2008:Grit::Commit/" + "a" * 40 + "</id>"
-        with (patch.object(routes, "_commit", side_effect=[None, routes.Version("b" * 40, "c" * 40)]),
+        with (patch.object(routes, "_commit", return_value=None),
               patch.object(routes.requests, "get", return_value=atom),
               patch.object(routes, "probe_route_metrics") as probe,
               patch.object(archive, "_download", return_value=package()) as download):
@@ -134,18 +134,12 @@ class ArchiveUpdateTests(unittest.TestCase):
             self.assertTrue(download.call_args.args[0].endswith("a" * 40))
             probe.assert_not_called()
 
-    def test_github_unavailable_requires_forward_history(self):
-        history = [{"sha": "c" * 40, "commit": {"tree": {"sha": "d" * 40}}}, {"sha": "b" * 40}]
-        response = MagicMock()
-        response.__enter__.return_value.status_code = 200
-        response.__enter__.return_value.json.return_value = history
+    def test_no_third_party_fallback_for_version(self):
         with (patch.object(routes, "_commit", return_value=None),
               patch.object(routes, "_feed_head", return_value=None),
-              patch.object(routes.requests, "get", return_value=response)):
-            self.assertEqual(routes.latest("main", 5, allow_gitee=True, current="b" * 40),
-                             routes.Version("c" * 40, "d" * 40))
-            self.assertIsNone(routes.latest("main", 5, allow_gitee=True, current="e" * 40))
-            self.assertIsNone(routes.latest("main", 5, allow_gitee=True, current=""))
+              patch.object(routes.requests, "get") as get):
+            self.assertIsNone(routes.latest("main", 5))
+            get.assert_not_called()
 
     def test_html_does_not_win_a_probe(self):
         response = MagicMock()

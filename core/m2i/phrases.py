@@ -44,6 +44,19 @@ def deliver_arrangement(score, parts, name, out, preview):
     return {}
 
 
+def validate_preview_selection(score):
+    """独立于可选的音乐分析，确保预览绑定的选区仍属于当前轨。"""
+    ui = score.ui_context
+    selected = set(map(str, ui.get("selected_note_ids", [])))
+    if not selected:
+        return
+    ti = ui.get("active_track_index")
+    if type(ti) is not int or not 0 <= ti < len(score.tracks):
+        raise ValueError("选区轨道已变化，请重新读取 context")
+    if not selected.issubset(score.note_id_map.get((ti, j)) for j in range(len(score.tracks[ti].notes))):
+        raise ValueError("选区已变化，请重新读取 context")
+
+
 def proposal_lint_target(score, draft, preview):
     """普通选区按 phrase_state.js 的首音锚点模拟替换。未能模拟时明确限定为单轨。"""
     if not score.live_client:
@@ -53,9 +66,7 @@ def proposal_lint_target(score, draft, preview):
     selected = set(map(str, ui.get("selected_note_ids", [])))
     if not preview or not selected:
         return "overlay", [*base, draft]
-    ti = ui.get("active_track_index")
-    if type(ti) is not int or not 0 <= ti < len(score.tracks):
-        raise ValueError("选区轨道已变化，请重新读取 context")
+    ti = ui["active_track_index"]
     source = score.tracks[ti]
     if source.is_drum != draft.is_drum:
         return "overlay", [*base, draft]
@@ -64,8 +75,6 @@ def proposal_lint_target(score, draft, preview):
     kept, picked = [], []
     for j, n in enumerate(source.notes):
         (picked if score.note_id_map.get((ti, j)) in selected else kept).append(n)
-    if len(picked) != len(selected):
-        raise ValueError("选区已变化，请重新读取 context")
     shift = min(n.start for n in picked) - min(n.start for n in draft.notes)
     kept.extend(replace(n, start=n.start+shift, end=n.end+shift) for n in draft.notes)
     updated = replace(source, notes=sorted(kept, key=lambda n: (n.start, n.pitch)))

@@ -28,6 +28,8 @@ description: Music2Idea 创作者入口。识别谱面范围、选择批量工�
 
 ## 执行与恢复
 
+只想听候选时可以直接预览。按用户目标选择能改变决定的检查，允许不做音乐性体检。推送不会自动跑 lint、原声对照或重复分析。担心合奏时用 propose-track --preview --lint，想事后看用户改过的单条候选用 draft 编号 --lint。修谱前后按需给 patch 加 --lint 或 --audit。遇到重复、摩擦、加倍、等力度等争议，查 [按需复核与音乐反例](musical-review.md)。
+
 明确要求修改时用 `patch --patch 文件 --dry-run --json` 核对差异，限定轨和范围。选区操作加 selection，短编号带原 view，过期就读回重做。批量操作合并到同一个补丁，避免逐音往返。核对目标仍相同后，实时用 --apply-live，离线用 --file 和 --out 另存。只试听用 --preview 或 --preview-score。PowerShell 下 JSON 可通过管道传入 --patch -。
 
 替换乐句优先 `propose-track --preview`，不加 --preview 会在实时会话请求新增轨。按 preview_id 查 context 的 previews，入队不表示生效。用户改过草稿后用 draft 编号读取当前音符、picked 和 view，派生保留旧稿。主谱和草稿分开检查，未采纳时不把主谱检查结果算给候选。交付前读回目标文件或谱面，只陈述已验证的变化。

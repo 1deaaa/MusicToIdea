@@ -263,7 +263,7 @@ def load_midi_document(midi_path: str | Path) -> Dict[str, Any]:
         sorted_notes = sorted(tr.notes, key=lambda n: (n.start, n.pitch))
         for n in sorted_notes:
             start_s = round(max(0.0, float(n.start)), 4)
-            end_s = round(max(start_s + 0.015, float(n.end)), 4)
+            end_s = round(max(start_s + 0.01, float(n.end)), 4)
             if end_s > max_time:
                 max_time = end_s
             notes_out.append(

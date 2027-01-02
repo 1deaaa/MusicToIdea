@@ -56,12 +56,13 @@ from core.pipeline import (
     SUPPORTED_AUDIO_EXTENSIONS,
     collect_audio_files,
     estimate_peak_vram,
+    model_error_line,
     resolve_preset_parameters,
 )
 from ui.icons import SvgIconLabel, svg_icon
 from core.midi.instrumentation import GM_NAMES, Palette
 from ui.instrumentation import PaletteDialog
-from ui.run_progress import RunDetails, RunStatusLabel, parse_step_progress
+from ui.run_progress import RunDetails, RunStatusLabel, WAIT_SECONDS, error_advice, load_guide, parse_step_progress
 from ui.theme import PALETTE, resolve_serif_font
 from ui.widgets import (
     AudioDropListWidget,
@@ -107,7 +108,9 @@ def _log_worker_error(log_cb: Callable[[str], None], exc: Exception) -> str:
     log_cb(f"[异常详情]\n{detail}")
     message = str(exc).partition("\n")[0].strip()
     name = type(exc).__name__
-    return f"{name}: {message}" if message else name
+    summary = f"{name}: {message}" if message else name
+    advice = error_advice(summary)
+    return f"{summary}\n\n{advice}" if advice else summary
 
 
 class _SeparationWorker(QObject):
@@ -331,6 +334,7 @@ class WorkspacePage(QWidget):
         self._thread: Optional[QThread] = None
         self._worker: Optional[QObject] = None
         self._is_running = False
+        self._stage_error = ""
         self._stopping = False
 
         self._build_ui()
@@ -954,6 +958,20 @@ class WorkspacePage(QWidget):
         rc_layout.addWidget(self.progress_bar)
         self.run_details = RunDetails()
         rc_layout.addWidget(self.run_details)
+        self.wait_panel = QWidget()
+        wait_row = QHBoxLayout(self.wait_panel)
+        wait_row.setContentsMargins(0, 0, 0, 0)
+        self.wait_label = RunStatusLabel("")
+        self.wait_label.setStyleSheet(f"color: {PALETTE['brass_note']};")
+        wait_row.addWidget(self.wait_label, 1)
+        self.wait_help = QPushButton("如何检查负载")
+        self.wait_help.setObjectName("SecondaryButton")
+        self.wait_help.setStyleSheet("padding: 3px 9px; font-size: 12px;")
+        self.wait_help.clicked.connect(self._show_wait_help)
+        wait_row.addWidget(self.wait_help)
+        self.wait_panel.hide()
+        rc_layout.addWidget(self.wait_panel)
+        self.run_details.wait_changed.connect(self._on_wait_changed)
 
         col.addWidget(run_card)
 
@@ -1812,6 +1830,7 @@ class WorkspacePage(QWidget):
     def _set_running_state(self, running: bool) -> None:
         self._stopping = False
         if running and not self._is_running:
+            self._stage_error = ""
             self.run_details.begin()
         elif not running:
             self.run_details.finish()
@@ -1997,13 +2016,15 @@ class WorkspacePage(QWidget):
             self.append_log("[停止] 正在中止当前任务，未完成曲目保留在曲单中...")
             self.status_label.setText("正在停止当前任务...")
             self.run_details.set_step(None)
+            self.run_details.stop_watching()
             self.btn_stop.setEnabled(False)
             self._runner.cancel()
 
     def _on_progress_changed(self, prog: BatchProgress) -> None:
         if self._stopping or not self._is_running:
             return
-        self.run_details.set_step(None)
+        if self.run_details.set_stage(prog):
+            self._stage_error = ""
         self.progress_bar.setAnimatedPercent(prog.overall_percent)
         self.status_pct_label.setText(f"总进度  {round(prog.overall_percent)}%")
         self.status_label.setText(
@@ -2023,6 +2044,37 @@ class WorkspacePage(QWidget):
         if not self.quick_preview_banner.isVisible():
             self.quick_preview_banner.setVisible(True)
             fade_in_widget(self.quick_preview_banner, duration=200)
+
+    def _on_wait_changed(self, waiting: bool) -> None:
+        self.wait_panel.setVisible(waiting)
+        if not waiting:
+            return
+        if self._stage_error:
+            message = f"日志报错 · {self._stage_error}"
+            self.wait_help.setText("查看错误")
+        else:
+            step = self.run_details.step
+            scope = "本轮" if step and not step.done else "总"
+            message = f"{scope}进度仍为 0%，已有 {WAIT_SECONDS // 60} 分钟未推进"
+            self.wait_help.setText("如何检查负载")
+        self.wait_label.setText(message)
+        self.log_console.appendPlainText(f"[进度提醒] {message}。任务未自动停止。")
+
+    def _show_wait_help(self) -> None:
+        if self._stage_error:
+            self.right_bottom_tabs.set_current_value("logs", emit=True, animate=True)
+            detail = error_advice(self._stage_error) or "可在「运行日志」查看上下文并复制日志。"
+            text = f"{self._stage_error}\n\n{detail}\n任务仍在运行，模型可能正在重试。"
+        else:
+            text = load_guide(self.hw_info.cuda_available)
+        box = QMessageBox(self)
+        box.setWindowTitle("查看运行情况")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(text)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        box.button(QMessageBox.StandardButton.Ok).setText("知道了")
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.open()
 
     def _record_batch_outputs(
         self,
@@ -2123,8 +2175,18 @@ class WorkspacePage(QWidget):
         if self._is_running and not self._stopping:
             step = parse_step_progress(text)
             previous = self.run_details.step
-            if step or (previous and previous.done == previous.total) or text.lstrip().startswith("启动模型："):
+            if text.lstrip().startswith("启动模型：") or "关闭混合精度重试" in text:
+                self._stage_error = ""
+                self.run_details.restart_watch()
+            elif step or (previous and previous.done == previous.total):
+                if step and step.done and (not previous or step.done != previous.done):
+                    self._stage_error = ""
                 self.run_details.set_step(step)
+            error = model_error_line(text)
+            if error and error != self._stage_error:
+                self._stage_error = error
+                if self.run_details.waiting:
+                    self._on_wait_changed(True)
         self.log_console.appendPlainText(text)
         sb = self.log_console.verticalScrollBar()
         if sb is not None:

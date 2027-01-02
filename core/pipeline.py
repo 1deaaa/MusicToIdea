@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,24 @@ SUPPORTED_AUDIO_EXTENSIONS = {
     ".aiff",
 }
 _WIENER_BLOCK_FRAMES = 2048
+
+
+_ERROR_LINE = re.compile(
+    r"^(?:[\w.]*?(?:Error|Exception)\s*:|\[(?:错误|ERROR|FATAL)\]|ERROR\b|FATAL\b)"
+    r"|CUDA (?:error:|out of memory|driver version is insufficient)"
+    r"|no kernel image is available|not compatible with the current PyTorch installation"
+    r"|CUDNN_STATUS_\w+|CUBLAS_STATUS_\w+|\[ONNXRuntimeError\]",
+    re.IGNORECASE,
+)
+
+
+def model_error_line(text: str) -> str:
+    """从当前模型输出提取明确错误，保留原文，普通警告和进度不作错误。"""
+    for line in reversed(text.splitlines()):
+        line = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line).strip()
+        if _ERROR_LINE.search(line):
+            return line[:400]
+    return ""
 
 
 class SeparationCancelledError(RuntimeError):
@@ -1248,15 +1267,19 @@ class SeparationRunner:
         # 上游会清理自定义文件名。使用稳定的临时文件名识别音轨，再按原歌名交付。
         engine_names = {stem: f"stem-{index}" for index, stem in enumerate(custom_output_names, start=1)}
         nonfinite = False
+        last_error = ""
 
         def observe(line: str) -> None:
-            nonlocal nonfinite
+            nonlocal nonfinite, last_error
+            last_error = model_error_line(line) or last_error
             if "Audio data must contain only finite values" in line:
                 nonfinite = True
             log_cb(line)
 
         with tempfile.TemporaryDirectory(prefix="_sep_", dir=target_dir) as temp_dir:
             def run(directory: Path, autocast: bool) -> int:
+                nonlocal last_error
+                last_error = ""
                 self._check_cancelled()
                 cmd = build_separator_command(
                     model_filename=spec.filename,
@@ -1285,8 +1308,9 @@ class SeparationRunner:
                 engine_dir.mkdir()
                 return_code = run(engine_dir, False)
             if return_code != 0:
+                reason = last_error or "请查看运行日志中的模型输出。"
                 raise RuntimeError(
-                    f"模型 {spec.short_name} 执行失败（退出码 {return_code}），请查看模型日志。"
+                    f"模型 {spec.short_name} 执行失败（退出码 {return_code}）。{reason}"
                 )
 
             ext = output_format.lower()

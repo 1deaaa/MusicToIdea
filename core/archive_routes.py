@@ -14,8 +14,6 @@ from core.network_routes import probe_route_metrics
 
 PROJECT = "1deaaa/MusicToIdea"
 REPO = f"https://github.com/{PROJECT}"
-GITEE_PROJECT = "aideaaa/audio-separation"
-GITEE_REPO = f"https://gitee.com/{GITEE_PROJECT}"
 MIRRORS = ("gh-proxy.com", "ghproxy.net")
 OFFICIAL = "GitHub 官方源"
 _SHA = re.compile("[0-9a-f]{40}")
@@ -51,42 +49,14 @@ def _feed_head(ref: str, timeout: float) -> str | None:
     return match[1] if match else None
 
 
-def _gitee_upgrade(ref: str, current: str, timeout: float) -> Version | None:
-    """官方不可达时，只接受项目国内仓库能证明包含本地版本的新提交，避免滞后镜像降级。"""
-    url = f"https://gitee.com/api/v5/repos/{GITEE_PROJECT}/commits?sha={ref}&per_page=100"
-    try:
-        with requests.get(url, timeout=timeout, allow_redirects=False) as response:
-            if response.status_code != 200:
-                return None
-            history = response.json()
-        head = history[0]
-        sha, tree = head["sha"], head["commit"]["tree"]["sha"]
-        if sha == current or not _SHA.fullmatch(sha) or not _SHA.fullmatch(tree):
-            return None
-        if any(entry["sha"] == current for entry in history[1:]):
-            return Version(sha, tree)
-    except (requests.RequestException, IndexError, KeyError, ValueError, TypeError):
-        pass
-    return None
-
-
-def latest(branch: str, timeout: float, *, allow_gitee: bool, current: str) -> Version | None:
+def latest(branch: str, timeout: float) -> Version | None:
+    """只让 GitHub 确定目标版本。订阅没有文件树时，源码包仅允许直连。"""
     ref = quote(branch, safe="")
     head = _commit(f"https://api.github.com/repos/{PROJECT}/commits/{ref}", timeout)
     if head:
         return head
-
-    # API 限流时用官方订阅确定提交，只有相同提交才可借用 Gitee 的文件树。
     sha = _feed_head(ref, timeout)
-    if not sha:
-        if allow_gitee and current:
-            return _gitee_upgrade(ref, current, timeout)
-        return None
-    if allow_gitee and sha != current:
-        mirror = _commit(f"https://gitee.com/api/v5/repos/{GITEE_PROJECT}/commits/{sha}", timeout)
-        if mirror and mirror.revision == sha:
-            return mirror
-    return Version(sha)
+    return Version(sha) if sha else None
 
 
 def candidates(branch: str, version: Version | None, timeout: float, *,
@@ -111,7 +81,7 @@ def candidates(branch: str, version: Version | None, timeout: float, *,
     ordered = sorted(routes, key=costs.get)
     if preference == "github":
         return [direct, *ordered]
-    if preference == "gitee":
+    if preference == "mirror":
         # 仅把测速成功的镜像提前，未通过采样的线路留在最后兜底。
         ordered.insert(sum(costs[route] < float("inf") for route in ordered), direct)
     return ordered

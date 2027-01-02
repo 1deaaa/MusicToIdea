@@ -1,4 +1,4 @@
-"""`m2i patch` — 面向 AI 乐理精修的可审计外科修谱命令（支持预演、自动声学前后对比与钢琴窗单步 Ctrl+Z 撤销）。"""
+"""`m2i patch` — 修谱、预演与整谱试听，可选谱面检查和声学对比。"""
 
 from __future__ import annotations
 
@@ -31,10 +31,12 @@ def _configure(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--brief", action="store_true", help="JSON 只列统计与操作摘要，省略逐音差量")
     parser.add_argument("--name", help="选区或整谱试听方案名")
     parser.add_argument("--apply-live", action="store_true", help="将精修结果推送至活跃钢琴窗（支持单步 Ctrl+Z 撤销）")
-    parser.add_argument("--dry-run", action="store_true", help="仅预演补丁并输出前后体检/声学对比，不写入文件或钢琴窗")
-    parser.add_argument("--audio", default=None, help="可选：对照原音频做精修前后代理听觉保真度对比")
-    parser.add_argument("--verify-bars", default=None, help="可选：限制精修前后声学对比的小节区间（如 `1-32`），加快局部精修验证")
-    parser.add_argument("--no-audit", action="store_true", help="跳过精修前后声学音频对照，仅运行确定性 lint 对比")
+    parser.add_argument("--dry-run", action="store_true", help="预演操作并报告差异，不写入文件或钢琴窗")
+    parser.add_argument("--lint", action="store_true", help="比较修改前后的谱面提示，默认不做音乐判断")
+    parser.add_argument("--audit", action="store_true", help="尝试查找关联原声并做前后声学对比，适合还原转谱")
+    parser.add_argument("--audio", help="指定原声并启用前后声学对比")
+    parser.add_argument("--verify-bars", help="限制检查范围，如 1-8。单独使用时检查谱面，不限制补丁范围")
+    parser.add_argument("--no-audit", action="store_true", help="兼容旧命令，默认已跳过声学对比")
 
 
 def _score_params(res, version):
@@ -76,7 +78,7 @@ def _send_live_patch(client, res, version, original) -> bool:
 
 @register_command(
     "patch",
-    summary="对多轨乐谱执行确定性乐理外科精修（支持 --dry-run 预演、前后代理听觉对比与钢琴窗单步撤销）",
+    summary="多轨批量修谱、预演与试听。按需加 --lint 查谱面或 --audit 对比原声",
     category="03_live_ui",
     configure_parser=_configure,
 )
@@ -119,19 +121,22 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
                      if len(target.notes) > len(source.notes)}
         events = prepare_note_edits(score.file_path, score.tracks, [], appended=additions)
 
-    # 2. 前后确定性工程体检（仅针对当前开启发声的轨道）
-    before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
-    after_active = [t for t in res.tracks if not t.default_muted] or list(res.tracks)
+    # 分析是可选的，预演和写入共用同一套补丁校验。
+    audit = args.audit or args.audio is not None
+    if args.no_audit and audit:
+        raise ValueError("--no-audit 与 --audit 或 --audio 不能同时使用")
+    lint = args.lint or (args.verify_bars is not None and not audit)
     bar_start, bar_end = parse_bar_range(args.verify_bars)
+    if lint or audit:
+        before_active = [t for t in score.tracks if not t.default_muted] or list(score.tracks)
+        after_active = [t for t in res.tracks if not t.default_muted] or list(res.tracks)
+    lint_before = lint_after = None
+    if lint:
+        lint_before = lint_midi_project(before_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
+        lint_after = lint_midi_project(after_active, res.grid, bar_start=bar_start, bar_end=bar_end)
 
-    lint_before = lint_midi_project(before_active, score.tempo_grid, bar_start=bar_start, bar_end=bar_end)
-    lint_after = lint_midi_project(after_active, res.grid, bar_start=bar_start, bar_end=bar_end)
-
-    # 3. 若具备关联原音频且未关闭审计，则自动执行精修前后代理听觉保真度对比
     audit_delta: Optional[Dict[str, Any]] = None
-    if args.no_audit and args.audio is not None:
-        raise ValueError("--no-audit 与 --audio 不能同时使用")
-    if not args.no_audit:
+    if audit:
         audio_path = reference_audio(score, args.audio)
         if audio_path is not None:
             aud_b = audit_midi_against_audio(
@@ -213,13 +218,16 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
         "notes_after": res.notes_after,
         "active_tracks_before": res.active_tracks_before,
         "active_tracks_after": res.active_tracks_after,
-        "lint_warnings_before": lint_before["warnings"],
-        "lint_warnings_after": lint_after["warnings"],
+        "lint_warnings_before": lint_before["warnings"] if lint else None,
+        "lint_warnings_after": lint_after["warnings"] if lint else None,
+        "audit_status": "completed" if audit_delta is not None else "unavailable" if audit else "skipped",
         "audit_delta": audit_delta,
         "saved_path": saved_path,
         "pushed_live": pushed_live,
     }
 
+    if lint and not args.brief:
+        data.update(lint_before=lint_before, lint_after=lint_after)
     if args.brief:
         data["changed_notes"] = len(data.pop("note_delta"))
         data["moved_notes"] = len(data.pop("moves"))
@@ -229,8 +237,14 @@ def handle_patch(ctx: CommandContext, args: argparse.Namespace) -> CommandResult
     lines = [
         f"## 乐谱外科精修报告 {mode_tag} — `{score.file_name}`",
         f"- **音符总数**：`{res.notes_before}` → `{res.notes_after}`（Δ `{res.notes_after - res.notes_before:+d}`） · **开启轨数**：`{res.active_tracks_before}` → `{res.active_tracks_after}`",
-        f"- **确定性体检警告**：`{lint_before['warnings']}` → `{lint_after['warnings']}`（Δ `{lint_after['warnings'] - lint_before['warnings']:+d}`）",
     ]
+    if lint:
+        lines.append(f"- 谱面警告 {lint_before['warnings']} → {lint_after['warnings']}，请按音乐意图判断。")
+        if not args.brief:
+            for issue in lint_after["issues"][:4]:
+                lines.append(f"  {issue['track']} @ {issue['location']} {issue['message']}")
+    if audit and audit_delta is None:
+        lines.append("- 未找到关联原声，未做声学对比。")
     if audit_delta is not None:
         lines.append(
             f"- **代理听觉前后对照**（`{audit_delta['audio_name']}` · {audit_delta['bar_range']}）："

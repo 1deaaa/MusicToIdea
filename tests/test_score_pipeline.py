@@ -115,6 +115,15 @@ class ScorePipelineTest(unittest.TestCase):
             self.assertEqual(attempts, [True, False])
             self.assertEqual(list(result), ["人声"])
             self.assertEqual(result["人声"].read_bytes(), b"complete")
+
+            def fail(cmd, report):
+                report("RuntimeError: CUDA out of memory")
+                report("worker stopped")
+                return 1
+
+            with patch.object(runner, "_run_separator_process", side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError, "退出码 1.*CUDA out of memory"):
+                    run()
             self.assertFalse((root / "out" / "鼓.wav").exists())
 
             for autocast, message, count in (

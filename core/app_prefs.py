@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PREFS_REL_PATH = Path(".music2idea") / "app_prefs.json"
-VALID_UPDATE_SOURCES = ("auto", "github", "gitee")
+VALID_UPDATE_SOURCES = ("auto", "github", "mirror")
 
 
 @dataclass
@@ -16,11 +16,13 @@ class AppPrefs:
     """跨启动器与主界面的轻量全局偏好。"""
 
     auto_update: bool = False
-    update_source: str = "auto"  # "auto" | "github" | "gitee"
+    update_source: str = "auto"
     lock_official_source: bool = False
 
     def normalized(self) -> "AppPrefs":
         src = str(self.update_source or "auto").strip().lower()
+        if src == "gitee":
+            src = "mirror"
         if src not in VALID_UPDATE_SOURCES:
             src = "auto"
         return AppPrefs(

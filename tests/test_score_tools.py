@@ -31,6 +31,41 @@ class ScoreToolsTests(unittest.TestCase):
         mapped = self.apply(dict(op="align_grid", anchors=[[2, 2.1], [4, 6.6]]))
         self.assertAlmostEqual(bar_beat_to_time(4, 1, mapped.grid), 6.6)
         self.assertEqual(mapped.tracks[0].notes, self.a.notes)
+
+    def test_local_edits_do_not_clean_other_attacks(self):
+        self.a.notes = [CanonicalNote(60, 0, .01), CanonicalNote(60, .011, .05),
+                        CanonicalNote(61, .5, 1), CanonicalNote(61, 1, 1.2)]
+        for op in [dict(op="add_notes", track=0, notes=[[3, 1, 72, 1]]),
+                   dict(op="copy_phrase", track=0, bars="1", destination=3, to_track=0)]:
+            result = self.apply(op).tracks[0]
+            self.assertEqual(result.notes[:4], self.a.notes)
+            self.assertEqual(result.notes[4].start, 4)
+
+    def test_nearby_hits_are_not_duplicates(self):
+        self.a.notes = [CanonicalNote(60, .03, .045), CanonicalNote(60, .05, .065)]
+        self.b.notes = [CanonicalNote(60, 0, .02)]
+        for kind in ("move_notes", "merge_tracks"):
+            op = dict(op=kind, from_track=0, to_track=1)
+            result = self.apply(op)
+            self.assertEqual(result.tracks[-1].notes, self.b.notes + self.a.notes)
+            self.assertEqual(result.op_results[0].metrics["deduplicated"], 0)
+            self.assertEqual(self.apply(dict(op, dedup_tol_sec=.04)).tracks[-1].notes,
+                             self.b.notes + self.a.notes[1:])
+            with self.assertRaises(ValueError):
+                self.apply(dict(op, dedup_tol_sec=-1))
+
+    def test_lint_distinguishes_doubling_and_pedal_evidence(self):
+        from core.m2i.metrics import lint_midi_project
+        parts = [voice("甲", *range(25)), voice("乙", *range(22)), voice("丙", *range(20))]
+        parts[0].control_changes = [CanonicalCC(64, 127, 0), CanonicalCC(64, 0, 4),
+                                    CanonicalCC(64, 127, 6)]
+        report = lint_midi_project(parts, self.grid)
+        hints = {item["code"]: item for item in report["issues"]}
+        self.assertEqual(hints["cross_track_bleed_duplicates"]["severity"], "info")
+        self.assertNotIn("dedup", hints["cross_track_bleed_duplicates"]["message"])
+        self.assertEqual(hints["muddy_long_pedal"]["severity"], "info")
+        scoped = lint_midi_project(parts, self.grid, bar_start=4, bar_end=5)
+        self.assertNotIn("muddy_long_pedal", [item["code"] for item in scoped["issues"]])
         with self.assertRaises(ValueError):
             self.apply(dict(op="align_grid", anchors=[[2, 2], [3, 1]]))
 

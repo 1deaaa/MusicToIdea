@@ -1,4 +1,4 @@
-"""`m2i lint` — 确定性 MIDI 工程质量体检（扒谱鬼音、音域越界、低频打架、机械力度与踏板糊音）。"""
+"""`m2i lint` 提供可选的谱面复核线索。"""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ def _configure(parser: argparse.ArgumentParser) -> None:
 
 @register_command(
     "lint",
-    summary="对当前工程或 AI 变奏草稿执行确定性质量与扒谱伪影体检",
+    summary="检查主谱或指定文件的音域、力度、踏板和重叠线索，不读取未采纳候选",
     category="02_analysis",
     configure_parser=_configure,
 )
@@ -39,12 +39,12 @@ def handle_lint(ctx: CommandContext, args: argparse.Namespace) -> CommandResult:
     report["skipped_muted_tracks"] = skipped_muted
 
     lines = [
-        f"## 音乐工程确定性体检 — `{score.file_name}`",
-        f"- **估算调性**：{report['key']} · **发现问题**：{report['issue_count']} 项（警告 {report['warnings']} / 提示 {report['infos']}）"
+        f"## 谱面复核 — `{score.file_name}`",
+        f"- **估算调性**：{report['key']} · **复核线索**：{report['issue_count']} 项（警告 {report['warnings']} / 提示 {report['infos']}）"
         + (f" · 已跳过 {skipped_muted} 条静音辅助轨" if skipped_muted else ""),
     ]
     if not report["issues"]:
-        lines.append("- **状态**：通过 ✓（未检出明显扒谱伪影、音域越界或低频打架）")
+        lines.append("- 本次规则没有命中。")
     else:
         for item in report["issues"]:
             badge = "⚠️ 警告" if item["severity"] == "warning" else "ℹ️ 提示"

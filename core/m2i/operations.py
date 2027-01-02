@@ -34,7 +34,7 @@ FIELDS = {
     "keep_bars": "track bars",
     "transpose_notes": FILTER + " semitones pitch_classes",
     "move_notes": "from_track to_track view keys bars pitches min_pitch max_pitch avoid_overlap dedup_tol_sec",
-    "merge_tracks": "from_track to_track remove_source dedup_tol_sec",
+    "merge_tracks": "from_track to_track remove_source avoid_overlap dedup_tol_sec",
     "legato_stitch": "track bars max_gap_sec",
     "add_notes": "track notes append_only",
     "dedup_against_tracks": "track bars reference_tracks onset_tol_sec inside_sustain max_velocity",
@@ -99,7 +99,7 @@ def parse_note(item, grid, default_velocity=80):
         end = beats_to_time(
             time_to_beats(start, grid) + item.get("duration_beats", 1), grid
         )
-    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end - start < 0.01:
+    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end - start < 0.01-1e-9:
         raise ValueError("起点不能为负，音长至少 10 毫秒")
     return CanonicalNote(pitch_number(item["pitch"]), start, end, vel)
 
@@ -148,9 +148,11 @@ def validate(op):
         op.get(k) for k in fields if k not in ("track", "bars")
     ):
         raise ValueError("prune_notes 需要筛选条件，整段删除请用 delete_bars")
-    for k in ("strength", "factor", "scale", "offset", "semitones", "first", "last"):
+    for k in ("strength", "factor", "scale", "offset", "semitones", "first", "last", "dedup_tol_sec"):
         if k in op and (type(op[k]) not in (int, float) or not math.isfinite(op[k])):
             raise ValueError(f"{k} 须为有限数值")
+    if op.get("dedup_tol_sec", 0) < 0:
+        raise ValueError("dedup_tol_sec 不能为负数")
     if (
         not 0 <= op.get("strength", 1) <= 1
         or not 1 <= op.get("min_vel", 1) <= op.get("max_vel", 127) <= 127

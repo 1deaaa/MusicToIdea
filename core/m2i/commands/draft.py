@@ -5,6 +5,7 @@ from pathlib import Path
 
 from core.m2i.document import load_score
 from core.m2i.json_input import load_patch_spec
+from core.m2i.metrics import lint_midi_project
 from core.m2i.patcher import DELTA_OPS, apply_score_patch
 from core.m2i.phrases import send_phrase, take_bars
 from core.m2i.registry import CommandResult, register_command
@@ -24,6 +25,7 @@ def configure(parser):
     parser.add_argument("--take-view", help="第二份候选的版本")
     parser.add_argument("--bars", help="从第二份候选取用的连续小节，沿用两份草稿的小节号")
     parser.add_argument("--view", help="修订必填，使用 draft 返回的版本")
+    parser.add_argument("--lint", action="store_true", help="只读检查当前候选整轨，包含编辑后的音，不模拟主谱")
     parser.add_argument("--name", help="新候选名称")
     parser.add_argument("--out", help="将当前草稿按工程时间轴另存为独立 MIDI")
 
@@ -53,7 +55,7 @@ def _patch(track, grid, args):
             op.setdefault("track", 0)
             if str(op["track"]) != "0":
                 raise ValueError("独立草稿的轨号为 0")
-    return apply_score_patch([track], grid, ops, preserve_draft_notes=True).tracks[0]
+    return apply_score_patch([track], grid, ops).tracks[0]
 
 
 def _derive(score, row, track, args):
@@ -96,8 +98,8 @@ def handle(ctx, args):
         raise ValueError("offset 从 0 起，limit 范围 1–512")
     if any((args.take, args.take_view, args.bars)) and not all((args.take, args.take_view, args.bars)):
         raise ValueError("拼接需要 --take、--take-view 和 --bars")
-    if sum(map(bool, [args.patch, args.take, args.out])) > 1:
-        raise ValueError("修订、拼接与导出请分开执行")
+    if sum(map(bool, [args.patch, args.take, args.out, args.lint])) > 1:
+        raise ValueError("修订、拼接、导出与只读检查请分开执行")
     if args.name is not None and not (args.patch or args.take):
         raise ValueError("--name 仅用于新候选")
     score = load_score(ctx)
@@ -110,6 +112,10 @@ def handle(ctx, args):
     if args.view and args.view != row["version"]:
         raise ValueError("草稿已变化，请重新运行 draft")
     track = _track(row)
+    if args.lint:
+        report = dict(id=row["preview_id"], view=row["version"], lint_scope="standalone",
+                      lint=lint_midi_project([track], score.tempo_grid))
+        return CommandResult(data=report, text=json.dumps(report, ensure_ascii=False))
     if args.patch or args.take:
         return _derive(score, row, track, args)
     if args.out:

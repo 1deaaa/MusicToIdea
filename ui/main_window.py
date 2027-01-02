@@ -210,7 +210,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._fit_window_to_screen()
         self._refresh_header_model_badge()
-        if self._archive_install and self._app_prefs.auto_update:
+        if self._app_prefs.auto_update:
             QTimer.singleShot(1800, lambda: self._on_check_update_clicked(automatic=True))
 
     def _fit_window_to_screen(self) -> None:
@@ -569,12 +569,9 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.aboutToShow.connect(self._sync_settings_menu_state)
 
-        self._act_auto_update = QAction("启动时自动更新", menu)
+        self._act_auto_update = QAction("启动时自动检查更新", menu)
         self._act_auto_update.setCheckable(True)
-        self._act_auto_update.setToolTip("开启后每次启动自动检查 GitHub / Gitee 上游更新，依赖变更时自动升级")
-        if self._archive_install:
-            self._act_auto_update.setText("启动时自动检查更新")
-            self._act_auto_update.setToolTip("后台检查版本，按网络偏好选择下载线路，确认后安装并重启")
+        self._act_auto_update.setToolTip("启动后在后台检查 GitHub 版本，按网络偏好选择下载线路，确认后安装")
         self._act_auto_update.toggled.connect(self._on_toggle_auto_update)
         menu.addAction(self._act_auto_update)
 
@@ -588,9 +585,9 @@ class MainWindow(QMainWindow):
         src_group.setExclusive(True)
         self._src_actions = {}
         self._source_labels = {
-            "auto": "自动测速（官方 / 国内镜像）" if self._archive_install else "自动测速（GitHub / Gitee）",
+            "auto": "自动测速（官方 / 国内镜像）",
             "github": "优先 GitHub",
-            "gitee": "优先国内镜像" if self._archive_install else "优先 Gitee",
+            "mirror": "优先国内镜像",
         }
         for key, label in self._source_labels.items():
             act = QAction(label, src_menu)
@@ -623,7 +620,7 @@ class MainWindow(QMainWindow):
         self._act_lock_official.blockSignals(True)
         self._act_lock_official.setChecked(self._app_prefs.lock_official_source)
         self._act_lock_official.blockSignals(False)
-        self._update_source_menu.setEnabled(not (self._archive_install and self._app_prefs.lock_official_source))
+        self._update_source_menu.setEnabled(not self._app_prefs.lock_official_source)
 
         for key, act in self._src_actions.items():
             act.blockSignals(True)
@@ -636,13 +633,14 @@ class MainWindow(QMainWindow):
     def _on_toggle_auto_update(self, checked: bool) -> None:
         self._app_prefs.auto_update = bool(checked)
         save_app_prefs(self.base_dir, self._app_prefs)
-        state = "已开启（下次启动自动检测 GitHub / Gitee，依赖变更时自动升级）" if checked else "已关闭（启动时不再自动检查更新）"
+        state = "已开启（下次启动自动检查 GitHub 更新）" if checked else "已关闭（启动时不再自动检查更新）"
         if checked and self._archive_install:
             state = "已开启（下次启动自动检查源码包）"
         self.workspace_page.append_log(f"[更新] 启动时自动更新{state}。")
 
     def _on_toggle_lock_official(self, checked: bool) -> None:
         self._app_prefs.lock_official_source = bool(checked)
+        self._update_source_menu.setEnabled(not checked)
         save_app_prefs(self.base_dir, self._app_prefs)
         msg = "已锁定官方源" if checked else f"已恢复选源设置：{self._source_labels[self._app_prefs.update_source]}"
         self.workspace_page.append_log(f"[网络] {msg}。")
@@ -663,7 +661,7 @@ class MainWindow(QMainWindow):
             return
         self._checking_update = True
         self._silent_update_check = automatic
-        source = "源码包" if self._archive_install else "GitHub / Gitee"
+        source = "源码包" if self._archive_install else "GitHub 更新"
         self.workspace_page.append_log(f"[更新] 正在检查 {source}...")
         prefs_snap = AppPrefs(
             auto_update=self._app_prefs.auto_update,

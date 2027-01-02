@@ -10,8 +10,8 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from core.pipeline import BatchProgress, HardwareInfo
-from ui.run_progress import StepProgress, elapsed_text, parse_step_progress
+from core.pipeline import BatchProgress, HardwareInfo, model_error_line
+from ui.run_progress import StepProgress, WAIT_SECONDS, elapsed_text, load_guide, parse_step_progress
 from ui.workspace_page import WorkspacePage
 
 
@@ -34,6 +34,64 @@ class RunProgressTests(unittest.TestCase):
     def test_long_run(self):
         self.assertEqual(elapsed_text(3599.99), "59:59")
         self.assertEqual(elapsed_text(90061), "25:01:01")
+
+    def test_zero_wait_and_error_recovery(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp, patch("ui.run_progress.time.monotonic", return_value=0) as clock:
+            root = Path(tmp)
+            hw = HardwareInfo(True, "GeForce GTX 1660 SUPER", 6, 8, True, False, "GPU")
+            page = WorkspacePage(root, root / "models", hw)
+            page._runner = Mock()
+            details = page.run_details
+            stage = BatchProgress(0, 1, 1, 1, 4, "练习", "运行模型")
+            page._set_running_state(True)
+            page._on_progress_changed(stage)
+            clock.return_value = WAIT_SECONDS-1
+            page._on_progress_changed(stage)
+            details._tick()
+            self.assertTrue(page.wait_panel.isHidden())
+            clock.return_value += 1
+            details._tick()
+            details._tick()
+            self.assertFalse(page.wait_panel.isHidden())
+            self.assertIn("如何检查", page.wait_help.text())
+            self.assertEqual(page.log_console.toPlainText().count("[进度提醒]"), 1)
+            page._runner.cancel.assert_not_called()
+            page.append_log("RuntimeError: CUDA out of memory")
+            self.assertIn("CUDA out of memory", page.wait_label.toolTip())
+            self.assertEqual(page.wait_help.text(), "查看错误")
+            page.append_log(LINE)
+            self.assertTrue(page.wait_panel.isHidden())
+            clock.return_value += WAIT_SECONDS-1
+            page.append_log("19%|██| 15/79 [02:33<03:31, 2s/it]")
+            clock.return_value += 10
+            details._tick()
+            self.assertTrue(page.wait_panel.isHidden())
+            next_stage = BatchProgress(25, 1, 1, 2, 4, "练习", "转写")
+            page._on_progress_changed(next_stage)
+            clock.return_value += WAIT_SECONDS
+            details._tick()
+            self.assertTrue(page.wait_panel.isHidden())
+            page.append_log("0%|    | 0/79 [00:00<?, ?it/s]")
+            clock.return_value += WAIT_SECONDS
+            page._on_progress_changed(next_stage)
+            details._tick()
+            self.assertIn("本轮", page.wait_label.toolTip())
+            self.assertNotIn("CUDA", page.wait_label.toolTip())
+            page._stop_separation()
+            clock.return_value += WAIT_SECONDS
+            details._tick()
+            self.assertTrue(page.wait_panel.isHidden())
+            page._cleanup_worker()
+            page.close()
+            app.processEvents()
+
+    def test_error_and_load_guidance(self):
+        self.assertFalse(model_error_line("FutureWarning: CUDA is available"))
+        self.assertIn("no kernel image", model_error_line("RuntimeError: CUDA error: no kernel image is available"))
+        self.assertIn("Ctrl + Shift + Esc", load_guide(True))
+        self.assertIn("Compute", load_guide(True))
+        self.assertIn("显卡空闲", load_guide(False))
 
     def test_batch_stage_cancel_and_restart(self):
         app = QApplication.instance() or QApplication([])

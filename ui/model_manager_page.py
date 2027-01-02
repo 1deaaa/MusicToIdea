@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set
 
-from PySide6.QtCore import QEasingCurve, QObject, QRectF, QSize, QThread, QUrl, QVariantAnimation, Qt, Signal
+from PySide6.QtCore import QEasingCurve, QObject, QRectF, QSize, QThread, QUrl, QVariantAnimation, Qt, Signal, Slot
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -1172,17 +1172,18 @@ class ModelManagerPage(QWidget):
 
         thread.started.connect(worker.run)
         worker.progress_changed.connect(self._on_progress_changed)
-        worker.finished.connect(
-            lambda mid, ok, cancelled, msg, _t=task: self._on_model_finished(_t, mid, ok, cancelled, msg)
-        )
+        # 用页面自身的槽接收完成通知，避免在下载线程操作控件。
+        worker.finished.connect(self._on_model_finished)
         worker.log_message.connect(self.log_message.emit)
         worker.finished.connect(thread.quit)
-        thread.finished.connect(lambda _th=thread, _wk=worker: self._cleanup_retired_thread(_th, _wk))
+        thread.finished.connect(worker.deleteLater)
+        thread.finished.connect(self._cleanup_retired_thread)
         thread.start()
 
-    def _cleanup_retired_thread(self, thread: QThread, worker: _ModelDownloadWorker) -> None:
+    @Slot()
+    def _cleanup_retired_thread(self) -> None:
+        thread = self.sender()
         self._retiring_threads = [(th, wk) for th, wk in self._retiring_threads if th is not thread]
-        worker.deleteLater()
         thread.deleteLater()
 
     def _on_progress_changed(self, prog: DownloadProgress) -> None:
@@ -1194,17 +1195,19 @@ class ModelManagerPage(QWidget):
         if card is not None:
             card.apply_progress(prog)
 
+    @Slot(str, bool, bool, str)
     def _on_model_finished(
         self,
-        task: _ActiveDownload,
         model_id: str,
         success: bool,
         cancelled: bool,
         message: str,
     ) -> None:
-        if self._active_tasks.get(model_id) is task:
-            self._active_tasks.pop(model_id, None)
-            self._retiring_threads.append((task.thread, task.worker))
+        task = self._active_tasks.get(model_id)
+        if task is None or task.worker is not self.sender():
+            return
+        self._active_tasks.pop(model_id)
+        self._retiring_threads.append((task.thread, task.worker))
 
         spec = MODEL_SPECS[model_id]
         if success:

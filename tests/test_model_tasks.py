@@ -164,6 +164,16 @@ class ModelTaskTests(TestCase):
         self.mp._was_busy = False
 
     def test_concurrent_downloads_and_single_pause(self):
+        ui_thread = threading.get_ident()
+        completion_threads = []
+        original = self.mp._sync_activity_state
+
+        def record_activity():
+            if not self.mp.is_downloading():
+                completion_threads.append(threading.get_ident())
+            original()
+
+        self.enterContext(mock.patch.object(self.mp, "_sync_activity_state", side_effect=record_activity))
         started = {}
         release = {}
         for mid in ("sw_fixed", "beat_this"):
@@ -205,6 +215,7 @@ class ModelTaskTests(TestCase):
         # 放行 beat_this 完成
         release["beat_this"].set()
         self.assertTrue(self._wait_until(lambda: not self.mp.is_downloading()))
+        self.assertEqual(completion_threads, [ui_thread])
         self.assertTrue(self.mp.queue_panel.isHidden())
 
     def test_multi_variant_card_allows_concurrent_sizes(self):
